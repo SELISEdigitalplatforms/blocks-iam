@@ -1702,6 +1702,7 @@ namespace Iam.DomainService.Users
 
 
             _logger.LogInformation("Update User Access Control end -- Success");
+
             return new BaseMutationResponse
             {
                 IsSuccess = true,

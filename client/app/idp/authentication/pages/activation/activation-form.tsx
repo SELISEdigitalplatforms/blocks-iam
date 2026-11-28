@@ -153,7 +153,10 @@ export const ActivationForm = ({
     reset: resetCaptcha,
   } = useCaptcha({
     siteKey: googleSiteKey,
-    type: oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox",
+    type:
+      oidcUiConfig?.captcha?.provider === "hcaptcha"
+        ? "hCaptcha"
+        : "reCaptcha-v2-checkbox",
     generator: oidcUiConfig?.captcha?.generator,
   });
   const { isPending, mutateAsync } = useAccountActivation();
@@ -376,8 +379,7 @@ export const ActivationForm = ({
         if (autoActivationError) setAutoActivationError(null);
         if (animCtx?.phase === "failed") animCtx?.resetAnimation();
       }}
-      className="flex flex-col gap-5"
-    >
+      className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
         <label className="oidc-sci-fi-label">{activationCopy.firstNameLabel}</label>
         <input
