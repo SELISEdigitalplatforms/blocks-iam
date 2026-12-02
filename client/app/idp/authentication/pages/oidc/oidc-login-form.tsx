@@ -62,6 +62,16 @@ const generatePkcePair = async () => {
   return { verifier, challenge };
 };
 
+/** True when the URL is on this page's origin, i.e. IAM itself is the relying party. */
+const isSameOriginUrl = (url: string | undefined): boolean => {
+  if (!url) return false;
+  try {
+    return new URL(url).origin === globalThis.location.origin;
+  } catch {
+    return false;
+  }
+};
+
 /** The fields of an /api/oidc/login JSON response the form acts on. */
 type OidcLoginResponseBody = {
   error?: string;
@@ -233,6 +243,15 @@ export const OidcLoginForm = ({
       };
     }
 
+    // An outside relying party that sent no challenge redeems the code with its client secret
+    // (its "PKCE Enabled" setting is off). Send no challenge for it either: one made here would
+    // bind the code to a verifier the RP never has, and the token endpoint refuses such a code
+    // without it ("PKCE code_verifier is required"). Make a pair only when IAM itself is the RP,
+    // the same rule as the consent screen.
+    if (!isSameOriginUrl(redirectUri)) {
+      return { codeChallenge: undefined, codeChallengeMethod: undefined };
+    }
+
     const existingVerifier = sessionStorage.getItem("oidc-code-verifier");
 
     if (existingVerifier && activeCodeChallenge) {
@@ -345,7 +364,7 @@ export const OidcLoginForm = ({
     animCtx?.startAnimation();
 
     try {
-      // Always provide a PKCE pair and keep the verifier in session storage for the callback exchange.
+      // The RP's own challenge, IAM's own pair when IAM is the RP, or none for an RP that sent none.
       const {
         codeChallenge: effectiveCodeChallenge,
         codeChallengeMethod: effectiveCodeChallengeMethod,

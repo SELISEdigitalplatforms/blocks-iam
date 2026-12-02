@@ -117,6 +117,14 @@ const fillValid = () => {
 
 const originalLocation = window.location;
 
+/** The origin the IAM page is served from, to tell IAM-as-RP from an outside RP. */
+const setPageOrigin = (origin: string) =>
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: { href: "", origin },
+  });
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.loginOption = undefined;
@@ -207,13 +215,44 @@ describe("OidcLoginForm", () => {
     expect(body.username).toBe("jane@company.com");
     expect(body.password).toBe("s3cret-pass");
     expect(body.client_id).toBe("client-1");
-    // No codeChallenge prop -> a PKCE verifier is generated and persisted.
-    expect(sessionStorage.getItem("oidc-code-verifier")).toBeTruthy();
-    expect(body.code_challenge).toBeTruthy();
 
     expect(
       await screen.findByText("Invalid email or password. Please try again."),
     ).toBeInTheDocument();
+  });
+
+  it("adds no challenge for an outside relying party that sent none", async () => {
+    // A secret-only client ("PKCE Enabled" off) exchanges the code without a verifier; a
+    // challenge made here would make the token endpoint refuse it. Prod regression 2026-12-02.
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    vi.stubGlobal("fetch", fetchMock);
+    setPageOrigin("https://iam.example.com");
+
+    renderForm({ redirectUri: "https://app.example.com/callback" });
+    fillValid();
+    fireEvent.click(screen.getByRole("button", { name: /login/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body).not.toHaveProperty("code_challenge");
+    expect(body).not.toHaveProperty("code_challenge_method");
+    expect(sessionStorage.getItem("oidc-code-verifier")).toBeNull();
+  });
+
+  it("makes its own PKCE pair when IAM itself is the relying party", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    vi.stubGlobal("fetch", fetchMock);
+    setPageOrigin("https://iam.example.com");
+
+    renderForm({ redirectUri: "https://iam.example.com/callback" });
+    fillValid();
+    fireEvent.click(screen.getByRole("button", { name: /login/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.code_challenge).toBeTruthy();
+    expect(body.code_challenge_method).toBe("S256");
+    expect(sessionStorage.getItem("oidc-code-verifier")).toBeTruthy();
   });
 
   it("forwards a caller-supplied code challenge verbatim without touching sessionStorage", async () => {
