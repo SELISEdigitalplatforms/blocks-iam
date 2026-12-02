@@ -186,7 +186,7 @@ jobs:
       # back empty and the gate failed on 0%. 18.x collects it there and supports .NET 10.
       DOTNET_COVERAGE_VERSION: "18.12.0"
       DOTNET_SONARSCANNER_VERSION: "5.15.0" # SonarScanner version
-      JAVA_VERSION: "17" # Java for SonarScanner
+      JAVA_VERSION: "21" # Java for SonarScanner (the SonarQube server 13.x refuses 17)
       # Optional: Skip quality gate check (default: false)
       HAS_SUBMODULES: ${{ needs.initialization.outputs.has_submodules == 'true' }}
       SKIP_QUALITY_GATE: false
