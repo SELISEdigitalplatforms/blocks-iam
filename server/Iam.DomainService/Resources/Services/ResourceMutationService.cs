@@ -553,6 +553,33 @@ namespace Iam.DomainService.Resources
             };
         }
 
+        /// <summary>Why <paramref name="permission"/> cannot be archived by this caller; null when it can.</summary>
+        private BaseMutationResponse? RefuseArchiveOf(Permission permission)
+        {
+            // GetPermissionByIdAsync matches on ItemId alone, so a default-org caller can reach a
+            // copied organization's record directly. Archiving it here would bypass the
+            // propagation-driven archive of copies, so it is refused.
+            if (!IsDefaultOrgScope(permission.OrganizationId))
+            {
+                _logger.LogInformation("Permission archive end -- Not A Default Organization Record");
+                return Failure("forbidden", "Permission_Not_A_Default_Organization_Record");
+            }
+
+            if (permission.IsArchived)
+            {
+                _logger.LogInformation("Permission archive end -- Already Archived");
+                return Failure(ArchivedKey, "Permission_Already_Archived");
+            }
+
+            if (permission.IsBuiltIn && !_identityAccessManagementService.IsRoot())
+            {
+                _logger.LogInformation("Permission archive end -- Built In Requires Root Tenant");
+                return Failure("forbidden", "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+            }
+
+            return null;
+        }
+
         /// <summary>The permission as <paramref name="command"/> would leave it, for the access grant guard.</summary>
         private static Permission ProposedPermission(Permission stored, UpdatePermissionRequest command) => new()
         {
@@ -586,25 +613,10 @@ namespace Iam.DomainService.Resources
                 return Failure(ItemIdKey, "Permission_Not_Found");
             }
 
-            // GetPermissionByIdAsync matches on ItemId alone, so a default-org caller can reach a
-            // copied organization's record directly. Archiving it here would bypass the
-            // propagation-driven archive of copies, so it is refused.
-            if (!IsDefaultOrgScope(permission.OrganizationId))
+            var refusal = RefuseArchiveOf(permission);
+            if (refusal is not null)
             {
-                _logger.LogInformation("Permission archive end -- Not A Default Organization Record");
-                return Failure("forbidden", "Permission_Not_A_Default_Organization_Record");
-            }
-
-            if (permission.IsArchived)
-            {
-                _logger.LogInformation("Permission archive end -- Already Archived");
-                return Failure(ArchivedKey, "Permission_Already_Archived");
-            }
-
-            if (permission.IsBuiltIn && !_identityAccessManagementService.IsRoot())
-            {
-                _logger.LogInformation("Permission archive end -- Built In Requires Root Tenant");
-                return Failure("forbidden", "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+                return refusal;
             }
 
             // Root tenant: the platform admin must not archive away its own power to manage it.

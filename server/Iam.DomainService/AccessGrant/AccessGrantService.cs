@@ -22,7 +22,7 @@ namespace Iam.DomainService.AccessGrant
         private readonly IAccessStampWriter? _accessStampWriter;
         private readonly IHttpContextAccessor? _httpContextAccessor;
 
-        public AccessGrantService(
+        public AccessGrantService( // NOSONAR S107 - the last three are optional, host-provided collaborators resolved by DI
             IAccessGrantRepository repository,
             ITenants tenants,
             IIdentityAccessManagementService identityAccessManagementService,
