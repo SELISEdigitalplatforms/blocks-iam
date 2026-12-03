@@ -24,6 +24,7 @@ namespace Iam.DomainService.Resources
         private const string DefaultOrganizationId = "default";
         private const string ItemIdKey = "ItemId";
         private const string ArchivedKey = "archived";
+        private const string ForbiddenKey = "forbidden";
         private const string UpdateAction = "update";
         private const string DeleteAction = "delete";
 
@@ -108,7 +109,7 @@ namespace Iam.DomainService.Resources
                     IsSuccess = false,
                     Errors = new Dictionary<string, string>
                     {
-                        { "forbidden", "Not allowed to create permission in this organization" }
+                        { ForbiddenKey, "Not allowed to create permission in this organization" }
                     }
                 };
             }
@@ -242,7 +243,7 @@ namespace Iam.DomainService.Resources
             if (!IsDefaultOrgScope(organizationId) && !await IsMultiOrgEnabledAsync())
             {
                 _logger.LogInformation("Role creation end -- Multi Org Disabled");
-                return Failure("forbidden", "Multi_Org_Required_For_Organization_Role");
+                return Failure(ForbiddenKey, "Multi_Org_Required_For_Organization_Role");
             }
 
             var nameOrSlugFailure = await CheckRoleNameAndSlugAsync(command, organizationId);
@@ -431,7 +432,7 @@ namespace Iam.DomainService.Resources
                     IsSuccess = false,
                     Errors = new Dictionary<string, string>
                     {
-                        { "forbidden", "Not allowed to update permission in this organization" }
+                        { ForbiddenKey, "Not allowed to update permission in this organization" }
                     }
                 };
             }
@@ -562,7 +563,7 @@ namespace Iam.DomainService.Resources
             if (!IsDefaultOrgScope(permission.OrganizationId))
             {
                 _logger.LogInformation("Permission archive end -- Not A Default Organization Record");
-                return Failure("forbidden", "Permission_Not_A_Default_Organization_Record");
+                return Failure(ForbiddenKey, "Permission_Not_A_Default_Organization_Record");
             }
 
             if (permission.IsArchived)
@@ -574,7 +575,7 @@ namespace Iam.DomainService.Resources
             if (permission.IsBuiltIn && !_identityAccessManagementService.IsRoot())
             {
                 _logger.LogInformation("Permission archive end -- Built In Requires Root Tenant");
-                return Failure("forbidden", "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+                return Failure(ForbiddenKey, "Only_Root_Tenant_Can_Archive_Built_In_Permission");
             }
 
             return null;
@@ -601,7 +602,7 @@ namespace Iam.DomainService.Resources
             var blocksContext = BlocksContext.GetContext();
             if (!IsDefaultOrgScope(blocksContext?.OrganizationId))
             {
-                return Failure("forbidden", "Not_Allowed_To_Archive_Permission_Outside_Default_Organization");
+                return Failure(ForbiddenKey, "Not_Allowed_To_Archive_Permission_Outside_Default_Organization");
             }
 
             _logger.LogInformation("Permission archive start");
@@ -836,7 +837,7 @@ namespace Iam.DomainService.Resources
             if (role.CreatedFromDefault && !IsDefaultOrgScope(role.OrganizationId))
             {
                 _logger.LogInformation("Role archive end -- Default Copied Role");
-                return Failure("forbidden", "Can_Not_Archive_Default_Copied_Role");
+                return Failure(ForbiddenKey, "Can_Not_Archive_Default_Copied_Role");
             }
 
             // Compared for every caller, including default-organization ones. GetRoleByIdAsync has
@@ -845,7 +846,7 @@ namespace Iam.DomainService.Resources
             if (role.OrganizationId != callerOrganizationId)
             {
                 _logger.LogInformation("Role archive end -- Role Belongs To Another Organization");
-                return Failure("forbidden", "Not_Allowed_To_Archive_Role_From_Another_Organization");
+                return Failure(ForbiddenKey, "Not_Allowed_To_Archive_Role_From_Another_Organization");
             }
 
             if (role.IsArchived)
@@ -1144,7 +1145,7 @@ namespace Iam.DomainService.Resources
             if (!IsInTokenOrganizationScope(role.OrganizationId))
             {
                 ResourceMutationLog.RoleUpdateOutsideTokenOrganization(_logger, role.ItemId);
-                return Failure("forbidden", "Not_Allowed_To_Update_Role_From_Another_Organization");
+                return Failure(ForbiddenKey, "Not_Allowed_To_Update_Role_From_Another_Organization");
             }
 
             if (role.CreatedFromDefault && !IsDefaultOrgScope(role.OrganizationId))
@@ -1153,7 +1154,7 @@ namespace Iam.DomainService.Resources
                 {
                     Errors = new Dictionary<string, string>
                         {
-                            { "forbidden", "Can_Not_Change_Default_role" }
+                            { ForbiddenKey, "Can_Not_Change_Default_role" }
                         }
                 };
             }
@@ -3472,7 +3473,7 @@ namespace Iam.DomainService.Resources
                     "Rejected a role/permission write: organization '{OrganizationId}' has no document.",
                     scope.OrganizationId);
 
-                return (null, Failure("forbidden", "Organization_Not_Found"));
+                return (null, Failure(ForbiddenKey, "Organization_Not_Found"));
             }
 
             if (organization.IsDisabled)
@@ -3481,7 +3482,7 @@ namespace Iam.DomainService.Resources
                     "Rejected a role/permission write: organization '{OrganizationId}' is disabled.",
                     scope.OrganizationId);
 
-                return (null, Failure("forbidden", "Organization_Disabled"));
+                return (null, Failure(ForbiddenKey, "Organization_Disabled"));
             }
 
             return (scope.OrganizationId, null);
