@@ -394,14 +394,15 @@ namespace Iam.DomainService.AccessGrant
         }
 
         /// <summary>
-        /// A signed-in user (not a client credential) calling the root tenant in a live API request.
-        /// A worker rebuilds the sender's context from the message, so without the request check a
-        /// background job started by a console user would change behaviour too.
+        /// A signed-in user calling the root tenant in a live API request. A user's login token also
+        /// carries the OIDC client's <c>client_id</c>, so a user id decides it, as it does in
+        /// <see cref="CurrentCaller"/>: a client-credentials token has no user. A worker rebuilds the
+        /// sender's context from the message, so without the request check a background job started
+        /// by a console user would change behaviour too.
         /// </summary>
         private bool IsRootTenantUserRequest(BlocksContext? context) =>
             context is { IsAuthenticated: true }
             && !string.IsNullOrWhiteSpace(context.UserId)
-            && string.IsNullOrWhiteSpace(context.ClientId)
             && _httpContextAccessor?.HttpContext is not null
             && IsRootTenant(context.TenantId);
 
