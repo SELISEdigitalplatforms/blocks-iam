@@ -2351,22 +2351,26 @@ namespace Iam.DomainService.Resources
             var blocksContext = BlocksContext.GetContext();
             var contextUserId = blocksContext?.UserId;
             var createdByUserId = creatorId ?? contextUserId;
+            // Who the record names as its author. Unlike createdByUserId (a user, or blank) this may be
+            // "client:<id>", so it must not feed the membership grant, the activity or the queue below.
+            var recordedCreator = creatorId ?? RecordedActorId(blocksContext);
             var organization = new Organization
             {
                 ItemId = Guid.NewGuid().ToString(),
-                CreatedBy = createdByUserId,
+                CreatedBy = recordedCreator,
                 CreatedDate = DateTime.UtcNow,
                 Name = request.Name,
                 DefaultRoleForMembers = request.DefaultRoleForMembers,
                 DefaultPermissionsForMembers = request.DefaultPermissionsForMembers,
                 LastUpdatedDate = DateTime.UtcNow,
-                LastUpdatedBy = createdByUserId,
+                LastUpdatedBy = recordedCreator,
                 Description = request.Description,
                 Email = request.Email,
                 PhoneNumber = request.PhoneNumber,
                 WebsiteUrl = request.WebsiteUrl,
                 Addresses = request.Addresses,
                 Attributes = AttributeNormalizer.Normalize(request.Attributes, AttributePolicy.Internal),
+                Tags = NormalizeTags(request.Tags),
             };
 
             // Branding and localisation are applied through the same guard the update path uses,
@@ -2427,6 +2431,35 @@ namespace Iam.DomainService.Resources
 
             return new BaseMutationResponse { IsSuccess = true, ItemId = organization.ItemId };
         }
+
+        /// <summary>
+        /// The id an organization records in <c>CreatedBy</c> / <c>LastUpdatedBy</c> for the caller:
+        /// its user id, or <c>client:&lt;clientId&gt;</c> for a client-credentials token. That token
+        /// carries no <c>user_id</c> claim, so its <c>UserId</c> is empty and the record would otherwise
+        /// name nobody. The prefix is <see cref="GrantCaller.ClientCallerPrefix"/>, so it never equals a
+        /// user id. A call with neither (workers, no context) keeps whatever <c>UserId</c> it has.
+        /// </summary>
+        private static string? RecordedActorId(BlocksContext? context)
+        {
+            if (context is null || !string.IsNullOrWhiteSpace(context.UserId) || string.IsNullOrWhiteSpace(context.ClientId))
+            {
+                return context?.UserId;
+            }
+
+            return GrantCaller.ClientCallerPrefix + context.ClientId;
+        }
+
+        /// <summary>
+        /// An organization's tags as stored: blanks dropped, the rest trimmed and de-duplicated
+        /// (ordinal), order kept. Null reads as none. Same rule as the Genesis key-value store's tags.
+        /// </summary>
+        private static List<string> NormalizeTags(IEnumerable<string?>? tags) =>
+            tags is null
+                ? []
+                : tags.Where(tag => !string.IsNullOrWhiteSpace(tag))
+                      .Select(tag => tag!.Trim())
+                      .Distinct(StringComparer.Ordinal)
+                      .ToList();
 
         /// <summary>
         /// Adds the caller who just created an organization to it, so the organization does not
@@ -2779,9 +2812,8 @@ namespace Iam.DomainService.Resources
                 }
             }
 
-            var userId = BlocksContext.GetContext()?.UserId;
             organization.LastUpdatedDate = DateTime.UtcNow;
-            organization.LastUpdatedBy = userId;
+            organization.LastUpdatedBy = RecordedActorId(BlocksContext.GetContext());
 
             ApplyProperty(request.Name, value => organization.Name = value, v => !string.IsNullOrWhiteSpace(v));
             ApplyProperty(request.Description, value => organization.Description = value, v => !string.IsNullOrWhiteSpace(v));
@@ -2806,6 +2838,12 @@ namespace Iam.DomainService.Resources
             if (request.Attributes is not null)
             {
                 organization.Attributes = AttributeNormalizer.Normalize(request.Attributes, AttributePolicy.Internal);
+            }
+            // Same tri-state as Attributes: null keeps, [] clears. Both clients' update bodies
+            // (blocks-os, IAM SPA) send only name/isEnable, so an omitted list never wipes tags.
+            if (request.Tags is not null)
+            {
+                organization.Tags = NormalizeTags(request.Tags);
             }
             ApplyProperty(request.Theme, value => organization.Theme = value, v => v != null);
             ApplyProperty(request.LogoUrl, value => organization.LogoUrl = value, v => !string.IsNullOrWhiteSpace(v));

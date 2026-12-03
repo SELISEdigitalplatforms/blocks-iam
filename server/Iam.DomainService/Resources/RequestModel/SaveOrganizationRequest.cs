@@ -19,6 +19,12 @@ namespace Iam.DomainService.Resources
         /// merge, so a client sends the complete bag it wants persisted.
         /// </summary>
         public Dictionary<string, object>? Attributes { get; set; }
+        /// <summary>
+        /// Free-form labels. Tri-state like <see cref="Attributes"/>: omitted (null) leaves the stored
+        /// tags untouched, an empty list clears them, and a populated list replaces them wholesale.
+        /// Blank entries are dropped, the rest trimmed and de-duplicated (case-sensitive).
+        /// </summary>
+        public List<string>? Tags { get; set; }
         public Theme? Theme { get; set; }
         public string? LogoUrl { get; set; }
         public string? LogoId { get; set; }

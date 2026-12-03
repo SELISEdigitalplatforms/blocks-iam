@@ -21,7 +21,11 @@ namespace Iam.DomainService.AccessGrant
     /// </param>
     public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "", bool IsRootTenantUser = false)
     {
-        private const string ClientCallerPrefix = "client:";
+        /// <summary>
+        /// Prefix that marks an id as a client credential rather than a user, wherever a client caller
+        /// has to be named in a user-id slot (logs, R3, a record's <c>CreatedBy</c>).
+        /// </summary>
+        public const string ClientCallerPrefix = "client:";
 
         /// <summary>True when the caller is a client credential, not a user.</summary>
         public bool IsClient => !string.IsNullOrWhiteSpace(ClientId);
