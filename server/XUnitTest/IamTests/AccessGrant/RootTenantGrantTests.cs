@@ -94,6 +94,28 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
+        public async Task ARealConsoleLoginTokenWithItsOidcClientIdIsARootTenantUser()
+        {
+            // A console login token carries the OIDC client's client_id next to the user. It is a
+            // user, not a client credential, and must not slip back to the system user.
+            BlocksContext.IsTestMode = true;
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: AccessGrantTestKit.Tenant, roles: null, userId: "user-1", isAuthenticated: true,
+                requestUri: "https://test", organizationId: Default, expireOn: DateTime.UtcNow.AddHours(1),
+                email: "a@b.com", permissions: null, userName: "tester", phoneNumber: null, displayName: "T",
+                oauthToken: null, originalTenantId: AccessGrantTestKit.Tenant, applicationDomain: "test",
+                clientId: "console-oidc-client"));
+            var service = _kit.Service();
+
+            var caller = service.CurrentCaller();
+
+            caller.IsSystem.Should().BeFalse();
+            caller.IsRootTenantUser.Should().BeTrue();
+            caller.ClientId.Should().BeEmpty();
+            (await MayChangeAccessAsync("user-1", ConsoleUser, Admin)).Should().BeFalse();
+        }
+
+        [Fact]
         public void AWorkerRebuildingARootUsersContextIsStillTheSystemUser()
         {
             _kit.Http = null;
