@@ -587,9 +587,20 @@ namespace Iam.DomainService.Users
         /// platform call, which the access grant reads as the system user. There the endpoint
         /// permission is the only gate, as for every other default-organization action. An
         /// organization caller removes the user from its organization (users/revoke-access) instead.
+        /// In the root tenant a top user stands in for the system user, for users it may manage.
+        /// Null when allowed; otherwise the errors to answer with.
         /// </summary>
-        private bool CallerMayChangeAccountStatus() =>
-            _accessGrant is null || _accessGrant.CurrentCaller().IsSystem;
+        private async Task<Dictionary<string, string>?> AccountStatusDenialAsync(string userId)
+        {
+            if (await _accessGrant.AuthorizeAccountStatusChangeIfWiredAsync(userId).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            return _accessGrant!.CurrentCaller().IsRootTenantUser
+                ? AccessGrantErrors.Create()
+                : AccessGrantErrors.CreateDefaultOrganizationRequired();
+        }
 
         /// <summary>
         /// True when writing these lists through <see cref="GrantOrganization"/> would take at least
@@ -1114,9 +1125,10 @@ namespace Iam.DomainService.Users
 
         public async Task<BaseResponse> DeactivateUserAsync(DeactivateUserRequest request)
         {
-            if (!CallerMayChangeAccountStatus())
+            var statusDenial = await AccountStatusDenialAsync(request.UserId).ConfigureAwait(false);
+            if (statusDenial is not null)
             {
-                return new BaseResponse { IsSuccess = false, Errors = AccessGrantErrors.CreateDefaultOrganizationRequired() };
+                return new BaseResponse { IsSuccess = false, Errors = statusDenial };
             }
 
             var user = await _userRepository.GetUserByIdAsync(request.UserId);
@@ -1204,9 +1216,10 @@ namespace Iam.DomainService.Users
 
         public async Task<BaseMutationResponse> ActivateUserAsync(ActivateUserByAdminRequest request)
         {
-            if (!CallerMayChangeAccountStatus())
+            var statusDenial = await AccountStatusDenialAsync(request.UserId).ConfigureAwait(false);
+            if (statusDenial is not null)
             {
-                return new BaseMutationResponse { Errors = AccessGrantErrors.CreateDefaultOrganizationRequired() };
+                return new BaseMutationResponse { Errors = statusDenial };
             }
 
             if (string.IsNullOrWhiteSpace(request.UserId))

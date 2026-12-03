@@ -95,7 +95,7 @@ namespace Iam.DomainService.Resources
 
         public async Task<BaseMutationResponse> CreatePermissionAsync(CreatePermissionRequest command)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/create"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/create"))
             {
                 return GrantNotAllowed();
             }
@@ -418,7 +418,7 @@ namespace Iam.DomainService.Resources
 
         public async Task<BaseMutationResponse> UpdatePermissionAsync(string id, UpdatePermissionRequest command)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/update"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/update"))
             {
                 return GrantNotAllowed();
             }
@@ -499,6 +499,14 @@ namespace Iam.DomainService.Resources
             permission.DependentPermissions = command.DependentPermissions;
             permission.PermissionSeverity = command.PermissionSeverity;
 
+            // Root tenant: renaming a manage permission's resource would strip the platform admin
+            // of its power to manage the tenant, so such an edit is refused.
+            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(permission, archived: false))
+            {
+                _logger.LogInformation("Permission update end -- Would Remove The Last Top Power");
+                return GrantNotAllowed();
+            }
+
             var result = await _resourceRepository.UpdatePermissionAsync(permission);
 
             if (!result)
@@ -546,7 +554,7 @@ namespace Iam.DomainService.Resources
 
         public async Task<BaseMutationResponse> ArchivePermissionAsync(string id, bool confirmRevokeFromUsers = false)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/delete"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/delete"))
             {
                 return GrantNotAllowed();
             }
@@ -585,6 +593,13 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogInformation("Permission archive end -- Built In Requires Root Tenant");
                 return Failure("forbidden", "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+            }
+
+            // Root tenant: the platform admin must not archive away its own power to manage it.
+            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(permission, archived: true))
+            {
+                _logger.LogInformation("Permission archive end -- Would Remove The Last Top Power");
+                return GrantNotAllowed();
             }
 
             // Only User.Permissions is scrubbed here, and only under consent. Permission.Roles is
@@ -2986,7 +3001,7 @@ namespace Iam.DomainService.Resources
             ArgumentNullException.ThrowIfNull(request);
 
             // R6: tenant configuration belongs to the system user.
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("organizations/config"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("organizations/config"))
             {
                 return new BaseResponse { IsSuccess = false, Errors = AccessGrantErrors.Create() };
             }

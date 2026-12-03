@@ -1,3 +1,4 @@
+using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.Resources.ResponseModel;
 
 namespace Iam.DomainService.AccessGrant
@@ -32,8 +33,25 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         bool Authorize(GrantScope scope, GrantDenial? denial);
 
-        /// <summary>R6 for the current caller, then refuses a denial. Needs no reads: only who the caller is matters.</summary>
-        bool AuthorizeSystemOnly(string target);
+        /// <summary>
+        /// R6 for the current caller, then refuses a denial. Reads nothing except for a root-tenant
+        /// user, whose power decides whether it stands in for the system user (a top user).
+        /// </summary>
+        Task<bool> AuthorizeSystemOnlyAsync(string target);
+
+        /// <summary>
+        /// Whether the current caller may deactivate or activate <paramref name="userId"/>'s account:
+        /// the system user always; a root-tenant top user for a user it may manage (never itself);
+        /// nobody else.
+        /// </summary>
+        Task<bool> AuthorizeAccountStatusChangeAsync(string userId);
+
+        /// <summary>
+        /// For a root-tenant caller, refuses a permission change (edit or archive) that would leave
+        /// the caller without top power, so the root tenant always keeps a user who can manage it.
+        /// True for every other caller.
+        /// </summary>
+        Task<bool> AuthorizePermissionChangeAsync(Permission changed, bool archived);
 
         /// <summary>Loads the current caller's scope, runs <paramref name="check"/>, and applies the mode.</summary>
         Task<bool> AuthorizeCurrentCallerAsync(Func<GrantScope, GrantDenial?> check);

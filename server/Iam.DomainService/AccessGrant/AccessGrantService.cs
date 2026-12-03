@@ -5,6 +5,7 @@ using Iam.DomainService.Resources.ResponseModel;
 using Iam.DomainService.Services;
 using Iam.DomainService.SignupLinks;
 using Iam.DomainService.Utilities;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
 namespace Iam.DomainService.AccessGrant
@@ -19,6 +20,7 @@ namespace Iam.DomainService.AccessGrant
         private readonly IGrantAuthorizationService _systemGrantAuthorization;
         private readonly IUserSessionTerminator? _userSessionTerminator;
         private readonly IAccessStampWriter? _accessStampWriter;
+        private readonly IHttpContextAccessor? _httpContextAccessor;
 
         public AccessGrantService(
             IAccessGrantRepository repository,
@@ -30,7 +32,10 @@ namespace Iam.DomainService.AccessGrant
             // registration. Without it R12 falls back to the logout-all queue.
             IUserSessionTerminator? userSessionTerminator = null,
             // Optional for the same reason. Without it a removal waits for the access token to expire.
-            IAccessStampWriter? accessStampWriter = null)
+            IAccessStampWriter? accessStampWriter = null,
+            // Optional: present in the API host, where it tells a live request from a worker that
+            // rebuilt a user's context from a message. Without it nothing changes for the root tenant.
+            IHttpContextAccessor? httpContextAccessor = null)
         {
             _repository = repository;
             _tenants = tenants;
@@ -39,6 +44,7 @@ namespace Iam.DomainService.AccessGrant
             _systemGrantAuthorization = systemGrantAuthorization;
             _userSessionTerminator = userSessionTerminator;
             _accessStampWriter = accessStampWriter;
+            _httpContextAccessor = httpContextAccessor;
         }
 
         public GrantCaller CurrentCaller()
@@ -57,6 +63,15 @@ namespace Iam.DomainService.AccessGrant
                 || !context.IsAuthenticated
                 || string.Equals(organizationId, IdpConstants.DefaultOrganizationId, StringComparison.Ordinal))
             {
+                // The root tenant (Blocks Cloud) has only "default", so by the rule above every
+                // console user would be the system user there and could, for example, give
+                // themselves the platform admin role. A signed-in user calling root over the API
+                // follows the rules instead; workers and platform calls keep the system user.
+                if (IsRootTenantUserRequest(context))
+                {
+                    return new GrantCaller(context!.UserId, organizationId, false, IsRootTenantUser: true);
+                }
+
                 return new GrantCaller(context?.UserId ?? string.Empty, organizationId, true);
             }
 
@@ -99,10 +114,71 @@ namespace Iam.DomainService.AccessGrant
             return false;
         }
 
-        public bool AuthorizeSystemOnly(string target)
+        public async Task<bool> AuthorizeSystemOnlyAsync(string target)
         {
-            var scope = GrantScope.WithoutPower(CurrentCaller());
+            var caller = CurrentCaller();
+
+            // Only a root-tenant user can pass R6 without being the system user, and only as a top
+            // user, so only that caller needs its power read.
+            var scope = caller.IsRootTenantUser
+                ? await GetScopeAsync(caller).ConfigureAwait(false)
+                : GrantScope.WithoutPower(caller);
             return Authorize(scope, AccessGrantRules.CheckSystemOnly(scope, target));
+        }
+
+        public async Task<bool> AuthorizeAccountStatusChangeAsync(string userId)
+        {
+            var caller = CurrentCaller();
+            if (caller.IsSystem)
+            {
+                return true;
+            }
+
+            if (!caller.IsRootTenantUser)
+            {
+                return false;
+            }
+
+            // A root top user switches accounts on and off for the system user, but only for users
+            // it may manage: never itself.
+            var scope = await GetScopeAsync(caller).ConfigureAwait(false);
+            if (!Authorize(scope, AccessGrantRules.CheckSystemOnly(scope, "users/account-status")))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return true;
+            }
+
+            var user = await _repository.GetUserAsync(userId).ConfigureAwait(false);
+            return user is null || Authorize(scope, AccessGrantRules.CheckManageUser(scope, user, requireMembership: false));
+        }
+
+        public async Task<bool> AuthorizePermissionChangeAsync(Permission changed, bool archived)
+        {
+            ArgumentNullException.ThrowIfNull(changed);
+            var caller = CurrentCaller();
+            if (!caller.IsRootTenantUser)
+            {
+                return true;
+            }
+
+            var callerUser = await _repository.GetUserAsync(caller.UserId).ConfigureAwait(false);
+            var (roles, permissions) = await GetCatalogAsync(caller.OrganizationId).ConfigureAwait(false);
+            var before = GrantScope.Build(caller, callerUser, roles, permissions);
+
+            var changedPermissions = permissions
+                .Where(p => !string.Equals(p.ItemId, changed.ItemId, StringComparison.Ordinal))
+                .ToList();
+            if (!archived)
+            {
+                changedPermissions.Add(changed);
+            }
+
+            var after = GrantScope.Build(caller, callerUser, roles, changedPermissions);
+            return Authorize(before, AccessGrantRules.CheckKeepsTopPower(before, after, changed.Resource));
         }
 
         public async Task<bool> AuthorizeCurrentCallerAsync(Func<GrantScope, GrantDenial?> check)
@@ -316,6 +392,18 @@ namespace Iam.DomainService.AccessGrant
                 LogEndSessionsQueueFailed(_logger, ex, userId);
             }
         }
+
+        /// <summary>
+        /// A signed-in user (not a client credential) calling the root tenant in a live API request.
+        /// A worker rebuilds the sender's context from the message, so without the request check a
+        /// background job started by a console user would change behaviour too.
+        /// </summary>
+        private bool IsRootTenantUserRequest(BlocksContext? context) =>
+            context is { IsAuthenticated: true }
+            && !string.IsNullOrWhiteSpace(context.UserId)
+            && string.IsNullOrWhiteSpace(context.ClientId)
+            && _httpContextAccessor?.HttpContext is not null
+            && IsRootTenant(context.TenantId);
 
         private bool IsRootTenant(string? tenantId) =>
             !string.IsNullOrWhiteSpace(tenantId) && (_tenants.GetTenantByID(tenantId)?.IsRootTenant ?? false);
