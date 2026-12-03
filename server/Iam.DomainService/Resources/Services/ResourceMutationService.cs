@@ -451,6 +451,15 @@ namespace Iam.DomainService.Resources
                 };
             }
 
+            // Root tenant: renaming a manage permission's resource would strip the platform admin
+            // of its power to manage the tenant, so such an edit is refused. Checked on the edit as
+            // proposed, before anything else in the request is looked at.
+            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(ProposedPermission(permission, command), archived: false))
+            {
+                _logger.LogInformation("Permission update end -- Would Remove The Last Top Power");
+                return GrantNotAllowed();
+            }
+
             var validationResult = await _updatepPermissionValidator.ValidateAsync(command);
             if (!validationResult.IsValid)
             {
@@ -499,14 +508,6 @@ namespace Iam.DomainService.Resources
             permission.DependentPermissions = command.DependentPermissions;
             permission.PermissionSeverity = command.PermissionSeverity;
 
-            // Root tenant: renaming a manage permission's resource would strip the platform admin
-            // of its power to manage the tenant, so such an edit is refused.
-            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(permission, archived: false))
-            {
-                _logger.LogInformation("Permission update end -- Would Remove The Last Top Power");
-                return GrantNotAllowed();
-            }
-
             var result = await _resourceRepository.UpdatePermissionAsync(permission);
 
             if (!result)
@@ -551,6 +552,17 @@ namespace Iam.DomainService.Resources
                 ItemId = permission.ItemId
             };
         }
+
+        /// <summary>The permission as <paramref name="command"/> would leave it, for the access grant guard.</summary>
+        private static Permission ProposedPermission(Permission stored, UpdatePermissionRequest command) => new()
+        {
+            ItemId = stored.ItemId,
+            Name = stored.Name,
+            Resource = string.IsNullOrWhiteSpace(command.Resource) ? stored.Resource : command.Resource.ToLower(),
+            OrganizationId = stored.OrganizationId,
+            Roles = stored.Roles,
+            IsArchived = stored.IsArchived,
+        };
 
         public async Task<BaseMutationResponse> ArchivePermissionAsync(string id, bool confirmRevokeFromUsers = false)
         {
