@@ -43,5 +43,13 @@ namespace Iam.DomainService.Dtos
         /// the same configuration document, so the flag is kept readable from this side too.
         /// </summary>
         public bool CollectPasswordOnActivation { get; set; } = true;
+
+        /// <summary>
+        /// Project default language (for example "de-CH"). New users created without a language get it,
+        /// and the mail service uses it when no template exists in the requested language. Null means
+        /// not set: "en-US" applies. The genesis IdentityConfiguration does not map this field, so IAM
+        /// reads it through this view and writes it with its own $set.
+        /// </summary>
+        public string? DefaultLanguage { get; set; }
     }
 }

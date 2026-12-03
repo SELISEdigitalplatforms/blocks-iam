@@ -79,6 +79,12 @@ namespace Authentication.DomainService.Services
         /// <summary>As the caller may see it: properties a View column rule hides are cleared. Never save it back.</summary>
         Task<IdentityConfiguration> GetAuthenticationConfigurationForViewAsync();
         Task UpdateAuthenticationConfigurationAsync(IdentityConfiguration authenticationConfiguration);
+
+        /// <summary>The project default language (IdentityConfigurations.DefaultLanguage); null when not set.</summary>
+        Task<string?> GetDefaultLanguageAsync();
+
+        /// <summary>Writes only IdentityConfigurations.DefaultLanguage with its own $set.</summary>
+        Task UpdateDefaultLanguageAsync(MongoDB.Bson.ObjectId configurationId, string defaultLanguage);
         Task<OidcClientRegistration> GetOidcClientRegistrationAsync(string clientId);
         Task<List<OidcClientRegistration>> GetOIDCCredentialsByTenantAsync();
         /// <summary>As the caller may see it: properties a View column rule hides are cleared. Never save it back.</summary>

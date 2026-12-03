@@ -57,5 +57,10 @@
         public string PasswordPolicyMessage { get; set; } = string.Empty;
 
         public bool? CollectPasswordOnActivation { get; set; }
+
+        /// <summary>
+        /// Project default language, for example "de-CH". Null or blank keeps the stored value.
+        /// </summary>
+        public string? DefaultLanguage { get; set; }
     }
 }
