@@ -1587,7 +1587,7 @@ namespace Iam.DomainService.Accounts
         {
             // R6: signup settings are tenant-wide -- they hand roles to every future signup -- so
             // they belong to the system user.
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("signup-settings"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("signup-settings"))
             {
                 return new SaveSignUpSettingResponse { IsSuccess = false, Errors = AccessGrantErrors.Create() };
             }
