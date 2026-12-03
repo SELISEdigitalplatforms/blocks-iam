@@ -67,6 +67,29 @@ namespace XUnitTest.IamTests.Batch
         }
 
         [Fact]
+        public async Task NewUser_WithoutLanguage_GetsTheProjectDefaultLanguage()
+        {
+            _h.Users.Setup(u => u.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { DefaultLanguage = "de-CH" });
+            var withoutLanguage = Item(0, "a@example.com", Membership(OrgA, ["viewer"]));
+            var withLanguage = Item(1, "b@example.com", Membership(OrgA, ["viewer"]));
+            withLanguage.Data.Language = "fr-FR";
+
+            await _h.ProcessAsync(_h.QueueJob("job-1", withoutLanguage, withLanguage));
+
+            var inserts = SingleWrite().Inserts;
+            inserts.Single(u => u.Email == "a@example.com").Language.Should().Be("de-CH");
+            inserts.Single(u => u.Email == "b@example.com").Language.Should().Be("fr-FR");
+        }
+
+        [Fact]
+        public async Task NewUser_WithoutLanguage_NoProjectDefault_GetsEnUs()
+        {
+            await _h.ProcessAsync(_h.QueueJob("job-1", Item(0, "a@example.com", Membership(OrgA, ["viewer"]))));
+
+            SingleWrite().Inserts.Should().ContainSingle().Which.Language.Should().Be("en-US");
+        }
+
+        [Fact]
         public async Task CreatedUsers_GetTheirTimelineEntriesInOneBulkInsert_AndNoPerUserQueueMessage()
         {
             var items = Enumerable.Range(0, 30).Select(i => Item(i, $"u{i}@example.com", Membership(OrgA, ["viewer"]))).ToArray();

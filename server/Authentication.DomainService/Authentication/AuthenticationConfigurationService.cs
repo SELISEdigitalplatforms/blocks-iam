@@ -71,7 +71,8 @@ namespace Authentication.DomainService.Authentication
                 config?.PasswordPolicyRequireNumbers,
                 config?.PasswordPolicyRequireSpecialChars,
                 PasswordPolicyMessage = config?.PasswordPolicyMessage ?? string.Empty,
-                config?.CollectPasswordOnActivation
+                config?.CollectPasswordOnActivation,
+                DefaultLanguage = await _authenticationRepository.GetDefaultLanguageAsync()
             });
         }
 
@@ -197,6 +198,19 @@ namespace Authentication.DomainService.Authentication
                 };
             }
 
+            var defaultLanguage = configuration.DefaultLanguage?.Trim();
+            if (!string.IsNullOrEmpty(defaultLanguage) && !LanguageDefaults.IsValidCode(defaultLanguage))
+            {
+                return new BaseResponse
+                {
+                    IsSuccess = false,
+                    Errors = new Dictionary<string, string>
+                    {
+                        { nameof(configuration.DefaultLanguage), "DefaultLanguage_Invalid_Format" }
+                    }
+                };
+            }
+
             var passwordPolicyMinLength = ResolveInt(
                 configuration.PasswordPolicyMinLength,
                 current?.PasswordPolicyMinLength,
@@ -309,6 +323,11 @@ namespace Authentication.DomainService.Authentication
             };
 
             await _authenticationRepository.UpdateAuthenticationConfigurationAsync(authConfiguration);
+
+            if (!string.IsNullOrEmpty(defaultLanguage))
+            {
+                await _authenticationRepository.UpdateDefaultLanguageAsync(authConfiguration.ItemId, defaultLanguage);
+            }
 
             return new BaseResponse
             {

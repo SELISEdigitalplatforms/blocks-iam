@@ -255,6 +255,8 @@ namespace Iam.DomainService.Users
                 };
             }
 
+            await ApplyDefaultLanguageAsync(command);
+
             // An account that appeared since the caller's own lookup is left exactly as it is: nothing is granted
             // and no second document is written for the email.
             var existingUser = await _userRepository.GetUserByEmailAsync(command.Email);
@@ -386,6 +388,8 @@ namespace Iam.DomainService.Users
         /// </summary>
         private async Task ApplyOrganizationDefaultsAsync(CreateUserRequest command)
         {
+            await ApplyDefaultLanguageAsync(command);
+
             var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
             command.OrganizationId = tenantConfig?.IsMultiOrgEnabled ?? false
             ? string.IsNullOrWhiteSpace(command.OrganizationId) ? DefaultOrganizationId : command.OrganizationId
@@ -407,6 +411,15 @@ namespace Iam.DomainService.Users
             command.Permissions ??= organization != null && organization.DefaultPermissionsForMembers != null && organization.DefaultPermissionsForMembers.Count > 0
                     ? organization.DefaultPermissionsForMembers
                     : [];
+        }
+
+        /// <summary>A user created without a language gets the project default, else "en-US".</summary>
+        private async Task ApplyDefaultLanguageAsync(CreateUserRequest command)
+        {
+            if (string.IsNullOrWhiteSpace(command.Language))
+            {
+                command.Language = LanguageDefaults.ProjectDefault(await _userRepository.GetIamConfigurationAsync());
+            }
         }
 
         /// <summary>
@@ -789,7 +802,7 @@ namespace Iam.DomainService.Users
                 PasswordChangedAtUtc = string.IsNullOrWhiteSpace(command.Password) ? null : DateTime.UtcNow,
                 LastCredentialRotationAtUtc = string.IsNullOrWhiteSpace(command.Password) ? null : DateTime.UtcNow,
                 PhoneNumber = command.PhoneNumber ?? string.Empty,
-                Language = command.Language ?? "en-US",
+                Language = LanguageDefaults.Resolve(command.Language, null),
                 Salutation = command.Salutation ?? string.Empty,
                 FirstName = command.FirstName ?? string.Empty,
                 LastName = command.LastName ?? string.Empty,
@@ -2119,6 +2132,9 @@ namespace Iam.DomainService.Users
             var tenant = !string.IsNullOrWhiteSpace(tenantId) ? _tenants.GetTenantByID(tenantId) : null;
             
             var normalizedEmail = NormalizeEmail(command.Email);
+            var language = string.IsNullOrWhiteSpace(command.Language)
+                ? LanguageDefaults.ProjectDefault(await _userRepository.GetIamConfigurationAsync())
+                : command.Language.Trim();
 
             var user = new User
             {
@@ -2134,7 +2150,7 @@ namespace Iam.DomainService.Users
                 PasswordChangedAtUtc = DateTime.UtcNow,
                 LastCredentialRotationAtUtc = DateTime.UtcNow,
                 PhoneNumber = command.PhoneNumber ?? string.Empty,
-                Language = command.Language ?? "en-US",
+                Language = language,
                 Salutation = command.Salutation ?? string.Empty,
                 FirstName = command.FirstName ?? string.Empty,
                 LastName = command.LastName ?? string.Empty,
