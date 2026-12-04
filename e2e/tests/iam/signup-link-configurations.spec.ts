@@ -28,7 +28,7 @@ type Config = {
   lastUpdatedDate?: string;
 };
 type List = { items: Config[]; totalCount: number };
-type Perm = { itemId: string; resource: string; name: string };
+type Perm = { itemId: string; resource: string; name: string; roles?: string[] };
 
 async function ensureManageSignupLinksPermission(page: import("@playwright/test").Page) {
   const listed = await iamApi<{ totalCount: number; data: Perm[] }>(page, "POST", "/api/iam/permissions", {
@@ -53,12 +53,16 @@ async function ensureManageSignupLinksPermission(page: import("@playwright/test"
     expect(created.json.isSuccess).toBe(true);
     perm = { itemId: created.json.itemId!, resource: PERM_RESOURCE, name: "Manage Signup Links" };
   }
-  const assign = await iamApi(page, "POST", "/api/iam/roles/assign-permissions", {
-    slug: "clouduser",
-    addPermissions: [perm.itemId],
-    removePermissions: [],
-  });
-  expect(assign.status).toBe(200);
+  // Since a27f0d06 (#715/#716) a clouduser in the root tenant may not edit a role it holds, so only
+  // write when the role lacks the permission (dev: clouduser already holds it).
+  if (!perm.roles?.includes("clouduser")) {
+    const assign = await iamApi(page, "POST", "/api/iam/roles/assign-permissions", {
+      slug: "clouduser",
+      addPermissions: [perm.itemId],
+      removePermissions: [],
+    });
+    expect(assign.status, assign.raw).toBe(200);
+  }
   return perm.itemId;
 }
 
