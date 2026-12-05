@@ -118,7 +118,8 @@ namespace Authentication.DomainService.Authentication
                 CodeChallenge = request.CodeChallenge,
                 CodeChallengeMethod = request.CodeChallengeMethod,
                 TenantId = request.TenantId,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.UtcNow,
+                Intent = SsoSignInIntent.Normalize(request.Intent)
             });
             await _cacheClient.AddStringValueAsync(contextKey, contextValue, IdpConstants.OidcAuthorizationCodeCacheTtlSeconds);
 

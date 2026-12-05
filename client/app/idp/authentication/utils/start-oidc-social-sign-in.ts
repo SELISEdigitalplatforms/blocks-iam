@@ -14,6 +14,12 @@ import { tStatic } from "@seliseblocks/genesis-os/i18n";
 
 const IAM_SHARED_MODULE = "iam.shared";
 
+/**
+ * Where a social sign-in started. A sign-in from the log in page that finds no account asks before one is
+ * created ("No account for this email yet"); one started on the sign-up page never asks.
+ */
+export type SsoSignInIntent = "login" | "signup";
+
 /** The OIDC request a social sign-in belongs to; the provider's callback resolves it on return. */
 export type OidcSocialSignInContext = {
   clientId?: string;
@@ -68,11 +74,13 @@ export async function startOidcSocialSignIn({
   providerClientId,
   oidcContext,
   replace = false,
+  intent = "login",
 }: {
   provider: string;
   providerClientId: string;
   oidcContext: OidcSocialSignInContext;
   replace?: boolean;
+  intent?: SsoSignInIntent;
 }): Promise<boolean> {
   try {
     const iamBaseUrl = getRuntimeEnv("BLOCKS_IAM_BASE_URL");
@@ -88,6 +96,7 @@ export async function startOidcSocialSignIn({
       tenantId: oidcContext.tenantId,
       provider_client_id: providerClientId,
       provider_redirect_uri: `${iamBaseUrl}/oidc/${provider}/callback/${oidcContext.tenantId}`,
+      intent,
     });
 
     if (res.error) {

@@ -72,7 +72,8 @@ namespace Authentication.DomainService.Authentication
                 config?.PasswordPolicyRequireSpecialChars,
                 PasswordPolicyMessage = config?.PasswordPolicyMessage ?? string.Empty,
                 config?.CollectPasswordOnActivation,
-                DefaultLanguage = await _authenticationRepository.GetDefaultLanguageAsync()
+                DefaultLanguage = await _authenticationRepository.GetDefaultLanguageAsync(),
+                ConfirmSsoSignUp = await _authenticationRepository.GetConfirmSsoSignUpAsync()
             });
         }
 
@@ -327,6 +328,11 @@ namespace Authentication.DomainService.Authentication
             if (!string.IsNullOrEmpty(defaultLanguage))
             {
                 await _authenticationRepository.UpdateDefaultLanguageAsync(authConfiguration.ItemId, defaultLanguage);
+            }
+
+            if (configuration.ConfirmSsoSignUp.HasValue)
+            {
+                await _authenticationRepository.UpdateConfirmSsoSignUpAsync(authConfiguration.ItemId, configuration.ConfirmSsoSignUp.Value);
             }
 
             return new BaseResponse

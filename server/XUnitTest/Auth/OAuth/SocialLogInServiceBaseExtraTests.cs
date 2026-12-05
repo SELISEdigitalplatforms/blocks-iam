@@ -30,7 +30,8 @@ namespace XUnitTest.Auth.OAuth
             new(NullLogger<GoogleLogInService>.Instance, _authRepo.Object, _http.Object, TestDoubles.IdentityProviderSecretTestDoubles.Resolver(_secrets));
 
         private MicrosoftLogInService CreateMicrosoft() =>
-            new(NullLogger<MicrosoftLogInService>.Instance, _authRepo.Object, _http.Object, TestDoubles.IdentityProviderSecretTestDoubles.Resolver(_secrets));
+            new(NullLogger<MicrosoftLogInService>.Instance, _authRepo.Object, _http.Object,
+                TestDoubles.IdentityProviderSecretTestDoubles.Resolver(_secrets), MicrosoftTestTokens.Validator());
 
         private static IdentityProvider Provider() => new()
         {
@@ -166,7 +167,7 @@ namespace XUnitTest.Auth.OAuth
         public async Task Callback_Microsoft_MapsUserAndMergesRolesFromIdToken()
         {
             _authRepo.Setup(r => r.GetIdentityProviderByClientIdAsync(It.IsAny<string>())).ReturnsAsync(Provider());
-            var idToken = CreateJwt(("roles", "[\"ms-role\"]"));
+            var idToken = MicrosoftTestTokens.Issue("client-1", new[] { ("roles", "ms-role") }, objectId: "mid-1");
             SetupToken(new SocialOauthAccessToken { AccessToken = "at-2", IdToken = idToken });
             SetupMicrosoftUser(new MicrosoftUserData { Email = "m@user.com", ExternalProviderUserId = "mid-1", DisplayName = "M User" });
 
@@ -181,16 +182,17 @@ namespace XUnitTest.Auth.OAuth
         }
 
         [Fact]
-        public async Task Callback_Microsoft_ReturnsEmptyUserData_WhenProfileFetchFails()
+        public async Task Callback_Microsoft_KeepsTheTokenIdentity_WhenProfileFetchFails()
         {
             _authRepo.Setup(r => r.GetIdentityProviderByClientIdAsync(It.IsAny<string>())).ReturnsAsync(Provider());
-            SetupToken(new SocialOauthAccessToken { AccessToken = "at-2", IdToken = CreateJwt(("sub", "s")) });
+            SetupToken(new SocialOauthAccessToken { AccessToken = "at-2", IdToken = MicrosoftTestTokens.Issue("client-1", objectId: "mid-1") });
             SetupMicrosoftUser(null, "graph boom");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State("microsoft"));
 
             result.ExternalUserData.Should().BeOfType<MicrosoftUserData>();
             result.ExternalUserData.Email.Should().BeNull();
+            result.ExternalUserData.ExternalProviderUserId.Should().Be("mid-1");
             result.AccessToken.Should().Be("at-2");
         }
 

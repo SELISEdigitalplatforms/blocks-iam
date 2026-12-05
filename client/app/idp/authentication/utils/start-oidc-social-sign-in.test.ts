@@ -59,7 +59,14 @@ describe("startOidcSocialSignIn", () => {
       tenantId: "tenant-1",
       provider_client_id: "ms-cid",
       provider_redirect_uri: "https://iam.test/oidc/microsoft/callback/tenant-1",
+      intent: "login",
     });
+  });
+
+  it("says when the sign-in started on the sign-up page, so no 'No account yet' question is asked", async () => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://accounts.google.com/o/oauth2/auth" });
+    await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context, intent: "signup" });
+    expect(h.signinByOidcEmail).toHaveBeenCalledWith(expect.objectContaining({ intent: "signup" }));
   });
 
   it("navigates like a link by default (the button's behaviour)", async () => {

@@ -24,6 +24,7 @@ namespace XUnitTest.Auth.Shared
         private readonly Mock<IUserRepository> _userRepository = new();
         private readonly Mock<IResourceMutationService> _resourceMutation = new();
         private readonly Mock<IResourceRepository> _resourceRepository = new();
+        private readonly Mock<IExternalIdentityLinkRepository> _links = new();
 
         private SsoUserProvisioningService Create() => new(
             NullLogger<SsoUserProvisioningService>.Instance,
@@ -31,7 +32,8 @@ namespace XUnitTest.Auth.Shared
             _resourceMutation.Object,
             _resourceRepository.Object,
             // The real shared resolver, so placement is exercised exactly as the email sign-up sees it.
-            new SignupOrganizationResolver(_resourceRepository.Object));
+            new SignupOrganizationResolver(_resourceRepository.Object),
+            _links.Object);
 
         /// <summary>
         /// The login services have already stamped the identity provider's InitialRoles /
@@ -457,6 +459,185 @@ namespace XUnitTest.Auth.Shared
 
             CapturedUser().OrganizationIds.Should().Equal(DefaultOrganizationId);
             _resourceRepository.Verify(r => r.GetOrganizationById(It.IsAny<string>()), Times.Never);
+        }
+
+        // ---------- PreviewAsync: the same decisions, nothing written ----------
+
+        private void VerifyNothingWritten()
+        {
+            _userRepository.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+            _resourceMutation.Verify(
+                r => r.CreateOrganizationAsync(It.IsAny<CreateOrganizationRequest>(), It.IsAny<string>()),
+                Times.Never);
+        }
+
+        [Fact]
+        public async Task Preview_ExistingUser_IsALogin()
+        {
+            var existing = new User { ItemId = "u1", Email = "new@example.com", Active = true };
+            _userRepository.Setup(r => r.GetUserByEmailAsync("new@example.com")).ReturnsAsync(existing);
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.ExistingUser);
+            preview.ExistingUser.Should().BeSameAs(existing);
+            VerifyNothingWritten();
+        }
+
+        [Fact]
+        public async Task Preview_SignupDisabled()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: false);
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.SignupDisabled);
+            VerifyNothingWritten();
+        }
+
+        [Fact]
+        public async Task Preview_AutoJoinTargetUnavailable()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, autoJoin: true, autoJoinTarget: "org-gone");
+            _resourceRepository.Setup(r => r.GetOrganizationById("org-gone")).ReturnsAsync((Organization?)null);
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.OrganizationUnavailable);
+            VerifyNothingWritten();
+        }
+
+        [Fact]
+        public async Task Preview_NewUser_WithPersonalOrganization_SuggestsItsName()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, orgFromSignup: true);
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.NewUser);
+            preview.CreatesOrganization.Should().BeTrue();
+            preview.SuggestedOrganizationName.Should().Be("Ada Lovelace Organization");
+            VerifyNothingWritten();
+        }
+
+        [Fact]
+        public async Task Preview_NewUser_WithoutPersonalOrganization_AsksNoName()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: false);
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.NewUser);
+            preview.CreatesOrganization.Should().BeFalse();
+            preview.SuggestedOrganizationName.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task Preview_ProviderSentNoName_SuggestsNone()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, orgFromSignup: true);
+            var nameless = new BYOSsoUserData { Email = "x@example.com", FirstName = null!, LastName = null!, DisplayName = null! };
+
+            var preview = await Create().PreviewAsync(nameless);
+
+            preview.CreatesOrganization.Should().BeTrue();
+            preview.SuggestedOrganizationName.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task Preview_NoEmail_Fails()
+        {
+            var preview = await Create().PreviewAsync(ExternalUser(email: " "));
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.Failed);
+        }
+
+        // ---------- A name the person chose ----------
+
+        [Fact]
+        public async Task ChosenOrganizationName_IsUsedForThePersonalOrganization()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, orgFromSignup: true, nameUniqueness: true);
+            _resourceRepository.Setup(r => r.GetOrganizationByNameAsync(It.IsAny<string>())).ReturnsAsync((Organization?)null);
+            _resourceMutation
+                .Setup(r => r.CreateOrganizationAsync(It.IsAny<CreateOrganizationRequest>(), It.IsAny<string>()))
+                .ReturnsAsync(new BaseMutationResponse { IsSuccess = true, ItemId = "org-acme" });
+
+            var result = await Create().ResolveOrProvisionAsync(ExternalUser(), "google", "  Acme Labs ");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.Provisioned);
+            CapturedUser().OrganizationIds.Should().Equal("org-acme");
+            _resourceMutation.Verify(
+                r => r.CreateOrganizationAsync(
+                    It.Is<CreateOrganizationRequest>(req => req.Name == "Acme Labs" && req.CreatedFrom == CreatedFrom.ConstructSignup),
+                    It.IsAny<string>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public async Task ChosenOrganizationName_Taken_WithUniqueness_IsRefusedWithNothingWritten()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, orgFromSignup: true, nameUniqueness: true);
+            _resourceRepository.Setup(r => r.GetOrganizationByNameAsync("Acme Labs"))
+                .ReturnsAsync(new Organization { ItemId = "taken", Name = "Acme Labs" });
+
+            var result = await Create().ResolveOrProvisionAsync(ExternalUser(), "google", "Acme Labs");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.OrganizationNameTaken);
+            result.User.Should().BeNull();
+            VerifyNothingWritten();
+        }
+
+        [Fact]
+        public async Task ChosenOrganizationName_Taken_WithoutUniqueness_IsStillUsed()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: true, orgFromSignup: true, nameUniqueness: false);
+            _resourceRepository.Setup(r => r.GetOrganizationByNameAsync(It.IsAny<string>()))
+                .ReturnsAsync(new Organization { ItemId = "taken", Name = "Acme Labs" });
+            _resourceMutation
+                .Setup(r => r.CreateOrganizationAsync(It.IsAny<CreateOrganizationRequest>(), It.IsAny<string>()))
+                .ReturnsAsync(new BaseMutationResponse { IsSuccess = true, ItemId = "org-acme-2" });
+
+            var result = await Create().ResolveOrProvisionAsync(ExternalUser(), "google", "Acme Labs");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.Provisioned);
+            _resourceMutation.Verify(
+                r => r.CreateOrganizationAsync(It.Is<CreateOrganizationRequest>(req => req.Name == "Acme Labs"), It.IsAny<string>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public async Task ChosenOrganizationName_IsIgnored_WhenNoPersonalOrganizationIsCreated()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true, multiOrg: false, nameUniqueness: true);
+
+            var result = await Create().ResolveOrProvisionAsync(ExternalUser(), "google", "Acme Labs");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.Provisioned);
+            CapturedUser().OrganizationIds.Should().Equal(DefaultOrganizationId);
+            _resourceRepository.Verify(r => r.GetOrganizationByNameAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(null, true, true)]          // blank: always available
+        [InlineData("Acme", false, true)]       // uniqueness off: duplicates allowed
+        [InlineData("Acme", true, false)]       // uniqueness on and taken
+        public async Task IsOrganizationNameAvailable(string? name, bool uniqueness, bool expected)
+        {
+            TenantConfig(ssoSignup: true, nameUniqueness: uniqueness);
+            _resourceRepository.Setup(r => r.GetOrganizationByNameAsync("Acme"))
+                .ReturnsAsync(new Organization { ItemId = "o", Name = "Acme" });
+
+            (await Create().IsOrganizationNameAvailableAsync(name)).Should().Be(expected);
         }
     }
 }
