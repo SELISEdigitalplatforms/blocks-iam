@@ -23,6 +23,13 @@ const IAM_SHARED_MODULE = "iam.shared";
 
 const DEFAULT_CALLBACK_ERROR = "server_error";
 
+// The callback's JSON answer when a sign-in found no account and the project asks first (its
+// redirect_uri is then the "No account for this email yet" page on this origin).
+const SIGNUP_CONFIRMATION_REQUIRED = "signup_confirmation_required";
+// ... and when a Microsoft sign-in must first prove the account the email belongs to ("This email already
+// has an account"); its redirect_uri is that page.
+const ACCOUNT_LINK_REQUIRED = "account_link_required";
+
 type CallbackErrorBody = { error?: unknown; error_description?: unknown } | null;
 
 /**
@@ -162,6 +169,17 @@ export default function SSOCallbackPage() {
           showErrorToast({
             errors: data?.error_description || tStatic(IAM_SHARED_MODULE, "SSO_CALLBACK.SOCIAL_SIGN_IN_FAILED"),
           });
+        }
+        // No account yet and the project asks first, or an account to prove first: that page finishes the
+        // sign-in, so it needs the device page to return to afterwards.
+        if (
+          response.ok &&
+          (data?.status === SIGNUP_CONFIRMATION_REQUIRED || data?.status === ACCOUNT_LINK_REQUIRED) &&
+          data?.redirect_uri
+        ) {
+          sessionStorage.setItem(OIDC_DEVICE_RETURN_URL_STORAGE_KEY, deviceReturnUrl);
+          if (!navigateToSameOrigin(data.redirect_uri)) navigateToCallbackError(null, tenantId);
+          return;
         }
         globalThis.location.href = data?.redirect_uri || deviceReturnUrl;
       })

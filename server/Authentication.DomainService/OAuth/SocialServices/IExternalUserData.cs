@@ -18,6 +18,15 @@ namespace Authentication.DomainService.OAuth
         public string UserPrincipalName { get; set; }
         public new string Department { get; set; }
         public new string EmployeeId { get; set; }
+
+        /// <summary>
+        /// The issuer of a provider identity IAM verified itself (Microsoft: the validated id_token's
+        /// tenant-specific <c>iss</c>). Together with <see cref="Platform"/> and
+        /// <see cref="ExternalProviderUserId"/> it names the identity a Blocks account is linked to. Null for
+        /// providers whose identity is not verified this way; those keep matching by email. Never read from a
+        /// provider's JSON: only server code that validated a token sets it.
+        /// </summary>
+        public string? ExternalIssuer { get => null; set { } }
     }
 
     public sealed class GoogleUserData : IExternalUserData
@@ -86,6 +95,11 @@ namespace Authentication.DomainService.OAuth
         [JsonPropertyName("roles")]
         public List<string> Roles { get; set; } = [];
         public List<string> Permissions { get; set; } = [];
+
+        /// <summary>Set from the validated id_token only; Graph's JSON can never fill it.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        public string? ExternalIssuer { get; set; }
     }
 
     public sealed class BYOSsoUserData : IExternalUserData
@@ -105,6 +119,11 @@ namespace Authentication.DomainService.OAuth
         public string UserPrincipalName { get ; set ; }
         public new string Department { get; set; }
         public new string EmployeeId { get; set; }
+
+        /// <summary>Carried for an identity a paused sign-in verified (see <see cref="IExternalUserData.ExternalIssuer"/>).</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        public string? ExternalIssuer { get; set; }
     }
 
     public sealed class GithubUserData : IExternalUserData

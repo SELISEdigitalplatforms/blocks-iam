@@ -148,6 +148,29 @@ namespace XUnitTest.Auth
             _authService.Verify(s => s.GetOidcSocialAuthorizationUrlAsync("prov-1", It.IsAny<string>(), "https://cb"), Times.Once);
         }
 
+        [Theory]
+        [InlineData("signup", "signup")]
+        [InlineData("SignUp", "signup")]
+        [InlineData("login", "login")]
+        [InlineData(null, "login")]
+        [InlineData("whatever", "login")]
+        public async Task ExecuteAsync_SocialLogin_StoresWhereTheSignInStarted(string? intent, string stored)
+        {
+            string? context = null;
+            _cache.Setup(c => c.AddStringValueAsync(It.Is<string>(k => k.StartsWith("oidc_context:")), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, value, _) => context = value)
+                .ReturnsAsync(true);
+            _authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new OkObjectResult(new { }));
+
+            await Create().ExecuteAsync(
+                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", Intent = intent }, Req(), Res());
+
+            var cached = System.Text.Json.JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(context!)!;
+            cached.Intent.Should().Be(stored);
+            cached.ProviderPrompt.Should().BeNull();
+        }
+
         // ---------- password: validation ----------
 
         [Fact]

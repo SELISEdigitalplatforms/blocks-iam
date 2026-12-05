@@ -1031,6 +1031,56 @@ namespace XUnitTest.Auth
                 .Should().NotContain("internal detail");
         }
 
+        private async Task<string> OidcSocialAuthorizationUrlFor(OidcContext context, string provider = "google")
+        {
+            _cache.Setup(c => c.GetStringValueAsync("oidc_context:state")).ReturnsAsync(JsonSerializer.Serialize(context));
+            var identityProvider = SocialProvider();
+            identityProvider.Provider = provider;
+            _repo.Setup(r => r.GetIdentityProviderByClientIdAsync("cid")).ReturnsAsync(identityProvider);
+            _cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
+
+            var result = await Create().GetOidcSocialAuthorizationUrlAsync("cid", "state", "https://app/cb");
+
+            var body = JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value);
+            return JsonDocument.Parse(body).RootElement.GetProperty("authorizationUrl").GetString()!;
+        }
+
+        [Fact]
+        public async Task GetOidcSocialAuthUrl_FirstAttempt_SendsNoPrompt()
+        {
+            var url = await OidcSocialAuthorizationUrlFor(new OidcContext { ClientId = "app-1" });
+
+            url.Should().NotContain("prompt=");
+        }
+
+        [Theory]
+        [InlineData("google")]
+        [InlineData("Microsoft")]
+        public async Task GetOidcSocialAuthUrl_UseADifferentAccount_AsksGoogleAndMicrosoftForTheirAccountChooser(string provider)
+        {
+            var url = await OidcSocialAuthorizationUrlFor(
+                new OidcContext { ClientId = "app-1", ProviderPrompt = SsoSignInIntent.SelectAccountPrompt }, provider);
+
+            url.Should().EndWith("&prompt=select_account");
+        }
+
+        [Fact]
+        public async Task GetOidcSocialAuthUrl_UseADifferentAccount_SendsNoPromptToOtherProviders()
+        {
+            var url = await OidcSocialAuthorizationUrlFor(
+                new OidcContext { ClientId = "app-1", ProviderPrompt = SsoSignInIntent.SelectAccountPrompt }, "keycloak");
+
+            url.Should().NotContain("prompt=");
+        }
+
+        [Fact]
+        public async Task GetOidcSocialAuthUrl_UnknownStoredPrompt_IsNotForwarded()
+        {
+            var url = await OidcSocialAuthorizationUrlFor(new OidcContext { ClientId = "app-1", ProviderPrompt = "consent" });
+
+            url.Should().NotContain("prompt=");
+        }
+
         // ---------- TriggerBackchannelLogoutAllAsync ----------
 
         [Fact]

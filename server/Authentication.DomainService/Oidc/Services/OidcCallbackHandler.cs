@@ -9,6 +9,7 @@ using Authentication.DomainService.Shared.Services;
 using Blocks.Genesis;
 using Iam.DomainService.Shared.Entities;
 using Microsoft.Extensions.Logging;
+using Blocks.Genesis.Entities.Iam;
 
 namespace Authentication.DomainService.Oidc.Services
 {
@@ -55,6 +56,30 @@ namespace Authentication.DomainService.Oidc.Services
         // Session/User identification for post-callback setup
         public string? BlocksUserId { get; set; }
         public string? TenantId { get; set; }
+
+        /// <summary>
+        /// Set when the sign-in found no account and the person is asked first: the controller binds
+        /// <see cref="SignupConfirmationSecret"/> to the browser and sends it to the confirmation page instead of
+        /// finishing the OIDC request. Nothing was written.
+        /// </summary>
+        public string? SignupConfirmationId { get; set; }
+
+        /// <summary>The browser-binding secret for <see cref="SignupConfirmationId"/>; never put in a URL.</summary>
+        public string? SignupConfirmationSecret { get; set; }
+
+        public bool RequiresSignupConfirmation => !string.IsNullOrEmpty(SignupConfirmationId);
+
+        /// <summary>
+        /// Set when a Microsoft sign-in matched an account by email that is not linked to the identity: the controller
+        /// binds <see cref="AccountLinkSecret"/> to the browser and sends it to "This email already has an account"
+        /// instead of finishing the OIDC request. Nothing was written and nobody is signed in.
+        /// </summary>
+        public string? AccountLinkId { get; set; }
+
+        /// <summary>The browser-binding secret for <see cref="AccountLinkId"/>; never put in a URL.</summary>
+        public string? AccountLinkSecret { get; set; }
+
+        public bool RequiresAccountLink => !string.IsNullOrEmpty(AccountLinkId);
     }
 
     public sealed class OidcCallbackHandler : IOidcCallbackHandler
@@ -65,6 +90,8 @@ namespace Authentication.DomainService.Oidc.Services
         private readonly ISocialLogInServiceProvider _socialLogInServiceProvider;
         private readonly ISsoUserProvisioningService _ssoUserProvisioningService;
         private readonly ILoginPolicyService _loginPolicy;
+        private readonly ISsoSignupConfirmationService? _signupConfirmations;
+        private readonly ISsoAccountLinkService? _accountLinks;
 
         public OidcCallbackHandler(
             ILogger<OidcCallbackHandler> logger,
@@ -72,7 +99,9 @@ namespace Authentication.DomainService.Oidc.Services
             ICacheClient cacheClient,
             ISocialLogInServiceProvider socialLogInServiceProvider,
             ISsoUserProvisioningService ssoUserProvisioningService,
-            ILoginPolicyService loginPolicy)
+            ILoginPolicyService loginPolicy,
+            ISsoSignupConfirmationService? signupConfirmations = null,
+            ISsoAccountLinkService? accountLinks = null)
         {
             _logger = logger;
             _authenticationRepository = authenticationRepository;
@@ -80,6 +109,8 @@ namespace Authentication.DomainService.Oidc.Services
             _socialLogInServiceProvider = socialLogInServiceProvider;
             _ssoUserProvisioningService = ssoUserProvisioningService;
             _loginPolicy = loginPolicy;
+            _signupConfirmations = signupConfirmations;
+            _accountLinks = accountLinks;
         }
 
         private static string UsedStateKey(string state) => $"oidc_social_state_used:{state}";
@@ -298,10 +329,61 @@ namespace Authentication.DomainService.Oidc.Services
                 var socialCallbackResult = await _socialLogInServiceProvider.HandleSocialLoginCallback(stateInfo);
                 var externalUserData = socialCallbackResult.ExternalUserData;
 
+                // The provider answered, but its identity could not be trusted (Microsoft: token validation or the
+                // directory rule). Shown as it is, not as a missing email.
+                if (!string.IsNullOrWhiteSpace(socialCallbackResult.ErrorCode))
+                {
+                    _logger.LogWarning("{Provider} sign-in refused: {ErrorCode}", provider, socialCallbackResult.ErrorCode);
+                    return Failure(socialCallbackResult.ErrorCode!, socialCallbackResult.ErrorDescription ?? socialCallbackResult.ErrorCode!);
+                }
+
                 if (externalUserData == null || string.IsNullOrWhiteSpace(externalUserData.Email))
                 {
                     _logger.LogError("Social provider callback did not return user email for provider {Provider}", provider);
                     return Failure("provider_email_missing", "Provider did not return a valid user email");
+                }
+
+                // 4. Decide before writing. A Microsoft identity whose email belongs to an account not linked to it
+                // stops at "This email already has an account": nothing is linked and nobody is signed in until the
+                // account is proven. A sign-in started from the log in page that would create an account stops at
+                // "No account for this email yet" when the project asks first. Every other outcome goes on as before.
+                var usesLinkedIdentity = ExternalIdentityLinkPolicy.UsesLinkedIdentity(provider);
+                var asksBeforeSignup = _signupConfirmations != null && await _signupConfirmations.ShouldAskAsync(context);
+                if (usesLinkedIdentity || asksBeforeSignup)
+                {
+                    var preview = await _ssoUserProvisioningService.PreviewAsync(externalUserData, provider);
+
+                    if (preview.Outcome == SsoSignupPreviewOutcome.LinkRequired && preview.ExistingUser != null)
+                    {
+                        return await PauseForAccountLinkAsync(externalUserData, provider, context, preview.ExistingUser, state, contextKey)
+                               ?? Failure(ExternalIdentityErrors.AccountLinkRequired, ExternalIdentityErrors.AccountLinkRequiredMessage);
+                    }
+
+                    if (asksBeforeSignup && preview.Outcome == SsoSignupPreviewOutcome.NewUser)
+                    {
+                        var pause = await _signupConfirmations!.PauseAsync(externalUserData, provider, context, preview);
+
+                        // The provider leg is done; the pause now carries the OIDC request.
+                        await _cacheClient.AddStringValueAsync(UsedStateKey(state), "1", IdpConstants.OidcSocialStateUsedCacheTtlSeconds);
+                        await _cacheClient.RemoveKeyAsync($"oidc_social_state:{state}");
+                        await _cacheClient.RemoveKeyAsync(contextKey);
+
+                        return new OidcCallbackResult
+                        {
+                            IsSuccess = true,
+                            IsOidcFlow = true,
+                            ClientId = context.ClientId,
+                            RedirectUri = context.RedirectUri,
+                            OriginalState = context.State,
+                            Scope = context.Scope,
+                            Nonce = context.Nonce,
+                            CodeChallenge = context.CodeChallenge,
+                            CodeChallengeMethod = context.CodeChallengeMethod,
+                            TenantId = pause.TenantId,
+                            SignupConfirmationId = pause.ConfirmationId,
+                            SignupConfirmationSecret = pause.Secret
+                        };
+                    }
                 }
 
                 // 5. Resolve the Blocks user behind the external identity, provisioning one when
@@ -323,6 +405,13 @@ namespace Authentication.DomainService.Oidc.Services
                     return Failure(
                         IdpConstants.SignupOrganizationUnavailableError,
                         IdpConstants.SignupOrganizationUnavailableOidcMessage);
+                }
+
+                // An unlinked account for this email appeared after the decision above: proven, never signed in by email.
+                if (provisioning.Outcome == SsoProvisioningOutcome.LinkRequired && provisioning.User != null)
+                {
+                    return await PauseForAccountLinkAsync(externalUserData, provider, context, provisioning.User, state, contextKey)
+                           ?? Failure(ExternalIdentityErrors.AccountLinkRequired, ExternalIdentityErrors.AccountLinkRequiredMessage);
                 }
 
                 var ssoUser = provisioning.User;
@@ -367,6 +456,41 @@ namespace Authentication.DomainService.Oidc.Services
                 _logger.LogError(ex, "Error handling OIDC social callback for provider");
                 return Failure("server_error", "An error occurred during OIDC processing");
             }
+        }
+
+        /// <summary>
+        /// Holds the sign-in at "This email already has an account" and spends the provider leg, the pause now carrying
+        /// the OIDC request. Null when no account-link step is available, so the caller refuses instead.
+        /// </summary>
+        private async Task<OidcCallbackResult?> PauseForAccountLinkAsync(
+            IExternalUserData externalUser, string provider, OidcContext context, User account, string state, string contextKey)
+        {
+            if (_accountLinks == null)
+            {
+                return null;
+            }
+
+            var pause = await _accountLinks.PauseAsync(externalUser, provider, context, account);
+
+            await _cacheClient.AddStringValueAsync(UsedStateKey(state), "1", IdpConstants.OidcSocialStateUsedCacheTtlSeconds);
+            await _cacheClient.RemoveKeyAsync($"oidc_social_state:{state}");
+            await _cacheClient.RemoveKeyAsync(contextKey);
+
+            return new OidcCallbackResult
+            {
+                IsSuccess = true,
+                IsOidcFlow = true,
+                ClientId = context.ClientId,
+                RedirectUri = context.RedirectUri,
+                OriginalState = context.State,
+                Scope = context.Scope,
+                Nonce = context.Nonce,
+                CodeChallenge = context.CodeChallenge,
+                CodeChallengeMethod = context.CodeChallengeMethod,
+                TenantId = pause.TenantId,
+                AccountLinkId = pause.LinkId,
+                AccountLinkSecret = pause.Secret
+            };
         }
 
     }
