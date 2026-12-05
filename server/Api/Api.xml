@@ -767,6 +767,30 @@
             so it falls through to the redirects above.
             </summary>
         </member>
+        <member name="F:Blocks.Api.Controllers.AuthorizationController.SignupConfirmationRequiredStatus">
+            <summary>The JSON answer's <c>status</c> when a JSON caller of the callback must open the confirmation page.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.GetSsoSignupConfirmation(System.String)">
+            <summary>What the "No account for this email yet" page shows. Only the browser holding the pause's cookie gets it.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.ConfirmSsoSignup(System.String,Authentication.DomainService.Oidc.Contracts.ConfirmSsoSignupRequest)">
+            <summary>
+            "Create account": creates the user, then finishes the paused OIDC request. Answers JSON (the page fetches
+            it): <c>{ redirect_uri }</c> for an application, <c>{ success: true }</c> for a device-flow client.
+            </summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SwitchSsoSignupAccount(System.String)">
+            <summary>
+            "Use a different account": drops the pause and starts the same provider again for the same OIDC request,
+            asking it for its account chooser. Answers <c>{ authorizationUrl }</c> as the social initiate does.
+            </summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.CancelSsoSignupConfirmation(System.String)">
+            <summary>"Back to log in": drops the pause. Nothing was written, so there is nothing else to undo.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SignupConfirmationFailure(Authentication.DomainService.Oidc.Services.SsoSignupConfirmationError,System.String)">
+            <summary>The OIDC <c>{ error, error_description }</c> shape, as the other /oidc endpoints answer.</summary>
+        </member>
         <!-- Badly formed XML comment ignored for member "T:Blocks.Api.Controllers.IdpSessionController" -->
         <member name="M:Blocks.Api.Controllers.IdpSessionController.GetSession">
             <summary>

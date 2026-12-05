@@ -55,6 +55,18 @@ namespace Authentication.DomainService.Oidc.Services
         // Session/User identification for post-callback setup
         public string? BlocksUserId { get; set; }
         public string? TenantId { get; set; }
+
+        /// <summary>
+        /// Set when the sign-in found no account and the person is asked first: the controller binds
+        /// <see cref="SignupConfirmationSecret"/> to the browser and sends it to the confirmation page instead of
+        /// finishing the OIDC request. Nothing was written.
+        /// </summary>
+        public string? SignupConfirmationId { get; set; }
+
+        /// <summary>The browser-binding secret for <see cref="SignupConfirmationId"/>; never put in a URL.</summary>
+        public string? SignupConfirmationSecret { get; set; }
+
+        public bool RequiresSignupConfirmation => !string.IsNullOrEmpty(SignupConfirmationId);
     }
 
     public sealed class OidcCallbackHandler : IOidcCallbackHandler
@@ -65,6 +77,7 @@ namespace Authentication.DomainService.Oidc.Services
         private readonly ISocialLogInServiceProvider _socialLogInServiceProvider;
         private readonly ISsoUserProvisioningService _ssoUserProvisioningService;
         private readonly ILoginPolicyService _loginPolicy;
+        private readonly ISsoSignupConfirmationService? _signupConfirmations;
 
         public OidcCallbackHandler(
             ILogger<OidcCallbackHandler> logger,
@@ -72,7 +85,8 @@ namespace Authentication.DomainService.Oidc.Services
             ICacheClient cacheClient,
             ISocialLogInServiceProvider socialLogInServiceProvider,
             ISsoUserProvisioningService ssoUserProvisioningService,
-            ILoginPolicyService loginPolicy)
+            ILoginPolicyService loginPolicy,
+            ISsoSignupConfirmationService? signupConfirmations = null)
         {
             _logger = logger;
             _authenticationRepository = authenticationRepository;
@@ -80,6 +94,7 @@ namespace Authentication.DomainService.Oidc.Services
             _socialLogInServiceProvider = socialLogInServiceProvider;
             _ssoUserProvisioningService = ssoUserProvisioningService;
             _loginPolicy = loginPolicy;
+            _signupConfirmations = signupConfirmations;
         }
 
         private static string UsedStateKey(string state) => $"oidc_social_state_used:{state}";
@@ -302,6 +317,41 @@ namespace Authentication.DomainService.Oidc.Services
                 {
                     _logger.LogError("Social provider callback did not return user email for provider {Provider}", provider);
                     return Failure("provider_email_missing", "Provider did not return a valid user email");
+                }
+
+                // 4. Decide before writing. A sign-in started from the log in page that would create an account
+                // stops here when the project asks first: nothing is written, and the person chooses on the
+                // confirmation page. Every other outcome (an existing account, sign-up off, ...) goes on exactly
+                // as before. This is also where a future "confirm it's you" step for an existing but unlinked
+                // account plugs in (SsoSignupPreviewOutcome.ExistingUser).
+                if (_signupConfirmations != null && await _signupConfirmations.ShouldAskAsync(context))
+                {
+                    var preview = await _ssoUserProvisioningService.PreviewAsync(externalUserData);
+                    if (preview.Outcome == SsoSignupPreviewOutcome.NewUser)
+                    {
+                        var pause = await _signupConfirmations.PauseAsync(externalUserData, provider, context, preview);
+
+                        // The provider leg is done; the pause now carries the OIDC request.
+                        await _cacheClient.AddStringValueAsync(UsedStateKey(state), "1", IdpConstants.OidcSocialStateUsedCacheTtlSeconds);
+                        await _cacheClient.RemoveKeyAsync($"oidc_social_state:{state}");
+                        await _cacheClient.RemoveKeyAsync(contextKey);
+
+                        return new OidcCallbackResult
+                        {
+                            IsSuccess = true,
+                            IsOidcFlow = true,
+                            ClientId = context.ClientId,
+                            RedirectUri = context.RedirectUri,
+                            OriginalState = context.State,
+                            Scope = context.Scope,
+                            Nonce = context.Nonce,
+                            CodeChallenge = context.CodeChallenge,
+                            CodeChallengeMethod = context.CodeChallengeMethod,
+                            TenantId = pause.TenantId,
+                            SignupConfirmationId = pause.ConfirmationId,
+                            SignupConfirmationSecret = pause.Secret
+                        };
+                    }
                 }
 
                 // 5. Resolve the Blocks user behind the external identity, provisioning one when

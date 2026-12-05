@@ -330,5 +330,26 @@ namespace XUnitTest.Auth.OAuth
             redirect.Should().BeEmpty();
             _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
         }
+
+        /// <summary>
+        /// The "No account for this email yet" question is for IAM's hosted pages only. An app's own login form
+        /// (the direct social grant) keeps creating the account straight away until it opts in.
+        /// </summary>
+        [Fact]
+        public async Task SocialGrant_NewUser_IsStillCreatedWithoutAsking()
+        {
+            SetupCallback(ExternalUser());
+            SetupTokenSuccess();
+            ProvisioningAnswers(SsoProvisioningResult.From(
+                SsoProvisioningOutcome.Provisioned,
+                new User { ItemId = "u-new", Active = true, IsVerified = true }));
+
+            var result = await CreateSocial().AuthenticateAsync(
+                new TokenRequest { Code = "auth-code", State = "state-1" }, new IdentityConfiguration());
+
+            result.Error.Should().BeNullOrEmpty();
+            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            _provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>()), Times.Never);
+        }
     }
 }

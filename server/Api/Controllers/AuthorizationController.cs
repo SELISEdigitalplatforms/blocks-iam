@@ -1,6 +1,7 @@
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.OAuth.RequestModel;
+using Authentication.DomainService.Oidc.Contracts;
 using Authentication.DomainService.Oidc.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -17,17 +18,20 @@ namespace Blocks.Api.Controllers
         private readonly IOidcCallbackHandler _oidcCallbackHandler;
         private readonly IAuthenticationService _authenticationService;
         private readonly DeviceAuthorizationEndpoint _deviceAuthorizationEndpoint;
+        private readonly ISsoSignupConfirmationService _signupConfirmations;
 
 
         public AuthorizationController(IAuthorizationFlowService authorizationFlowService,
                                        IOidcCallbackHandler oidcCallbackHandler,
                                        IAuthenticationService authenticationService,
-                                       DeviceAuthorizationEndpoint deviceAuthorizationEndpoint)
+                                       DeviceAuthorizationEndpoint deviceAuthorizationEndpoint,
+                                       ISsoSignupConfirmationService signupConfirmations)
         {
             _authorizationFlowService = authorizationFlowService;
             _oidcCallbackHandler = oidcCallbackHandler;
             _authenticationService = authenticationService;
             _deviceAuthorizationEndpoint = deviceAuthorizationEndpoint;
+            _signupConfirmations = signupConfirmations;
         }
 
         /// <summary>
@@ -170,6 +174,18 @@ namespace Blocks.Api.Controllers
                 Request.Headers.Accept.Any(header =>
                     header != null && header.Contains("application/json", StringComparison.OrdinalIgnoreCase)));
 
+            // No account, and the project asks first: bind the pause to this browser and show the
+            // "No account for this email yet" page instead of finishing the OIDC request.
+            if (result.RequiresSignupConfirmation)
+            {
+                _signupConfirmations.WriteBrowserBinding(Request, Response, result.SignupConfirmationSecret!);
+                var confirmationUrl = OidcRedirectUrlBuilder.BuildSsoSignupConfirmationUrl(result.SignupConfirmationId!, result.TenantId);
+
+                return returnRedirectResponse
+                    ? Redirect(confirmationUrl)
+                    : Ok(new { status = SignupConfirmationRequiredStatus, redirect_uri = confirmationUrl });
+            }
+
             return await _authorizationFlowService.AuthorizeAsync(
                 result.ClientId,
                 "code",
@@ -249,6 +265,103 @@ namespace Blocks.Api.Controllers
 
             return Request.Headers.Accept.Any(header =>
                 header != null && header.Contains("application/json", StringComparison.OrdinalIgnoreCase));
+        }
+
+        #endregion
+
+        #region SSO sign-up confirmation ("No account for this email yet")
+
+        /// <summary>The JSON answer's <c>status</c> when a JSON caller of the callback must open the confirmation page.</summary>
+        public const string SignupConfirmationRequiredStatus = "signup_confirmation_required";
+
+        /// <summary>What the "No account for this email yet" page shows. Only the browser holding the pause's cookie gets it.</summary>
+        [HttpGet("signup-confirmations/{confirmationId}")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetSsoSignupConfirmation([FromRoute] string confirmationId)
+        {
+            var outcome = await _signupConfirmations.GetAsync(confirmationId, Request);
+            return outcome.IsSuccess ? Ok(outcome.Value) : SignupConfirmationFailure(outcome.Error, outcome.Message);
+        }
+
+        /// <summary>
+        /// "Create account": creates the user, then finishes the paused OIDC request. Answers JSON (the page fetches
+        /// it): <c>{ redirect_uri }</c> for an application, <c>{ success: true }</c> for a device-flow client.
+        /// </summary>
+        [HttpPost("signup-confirmations/{confirmationId}/confirm")]
+        [AllowAnonymous]
+        public async Task<IActionResult> ConfirmSsoSignup([FromRoute] string confirmationId, [FromBody] ConfirmSsoSignupRequest? request = null)
+        {
+            var outcome = await _signupConfirmations.ConfirmAsync(confirmationId, request?.OrganizationName, Request, Response);
+            if (!outcome.IsSuccess)
+            {
+                return SignupConfirmationFailure(outcome.Error, outcome.Message);
+            }
+
+            var context = outcome.Value!.Context;
+            return await _authorizationFlowService.AuthorizeAsync(
+                context.ClientId,
+                "code",
+                context.RedirectUri,
+                string.IsNullOrWhiteSpace(context.Scope) ? "openid profile email offline_access" : context.Scope!,
+                context.State ?? string.Empty,
+                context.Nonce ?? string.Empty,
+                context.CodeChallenge ?? string.Empty,
+                string.IsNullOrWhiteSpace(context.CodeChallengeMethod) ? "S256" : context.CodeChallengeMethod!,
+                null,
+                string.IsNullOrWhiteSpace(context.TenantId) ? "default" : context.TenantId,
+                Request,
+                Response,
+                outcome.Value.UserId,
+                returnRedirectResponse: false,
+                loginMethod: LoginMethods.Social);
+        }
+
+        /// <summary>
+        /// "Use a different account": drops the pause and starts the same provider again for the same OIDC request,
+        /// asking it for its account chooser. Answers <c>{ authorizationUrl }</c> as the social initiate does.
+        /// </summary>
+        [HttpPost("signup-confirmations/{confirmationId}/switch-account")]
+        [AllowAnonymous]
+        public async Task<IActionResult> SwitchSsoSignupAccount([FromRoute] string confirmationId)
+        {
+            var outcome = await _signupConfirmations.SwitchAccountAsync(confirmationId, Request, Response);
+            return outcome.IsSuccess ? outcome.Value! : SignupConfirmationFailure(outcome.Error, outcome.Message);
+        }
+
+        /// <summary>"Back to log in": drops the pause. Nothing was written, so there is nothing else to undo.</summary>
+        [HttpDelete("signup-confirmations/{confirmationId}")]
+        [AllowAnonymous]
+        public async Task<IActionResult> CancelSsoSignupConfirmation([FromRoute] string confirmationId)
+        {
+            var outcome = await _signupConfirmations.CancelAsync(confirmationId, Request, Response);
+            return outcome.IsSuccess ? NoContent() : SignupConfirmationFailure(outcome.Error, outcome.Message);
+        }
+
+        /// <summary>The OIDC <c>{ error, error_description }</c> shape, as the other /oidc endpoints answer.</summary>
+        private ObjectResult SignupConfirmationFailure(SsoSignupConfirmationError error, string? message)
+        {
+            var (status, code, description) = error switch
+            {
+                SsoSignupConfirmationError.NotThisBrowser => (StatusCodes.Status403Forbidden, "signup_confirmation_invalid",
+                    "This sign-up can only be finished in the browser it was started in."),
+                SsoSignupConfirmationError.LoginNotAllowed => (StatusCodes.Status403Forbidden, LoginPolicyRules.Error,
+                    message ?? "This sign-in method is not allowed."),
+                SsoSignupConfirmationError.SignupDisabled => (StatusCodes.Status403Forbidden, "signup_disabled",
+                    "No account exists for this email, and signing up with SSO is turned off. Contact your administrator to get access."),
+                SsoSignupConfirmationError.OrganizationUnavailable => (StatusCodes.Status409Conflict,
+                    Iam.DomainService.Utilities.IdpConstants.SignupOrganizationUnavailableError,
+                    Iam.DomainService.Utilities.IdpConstants.SignupOrganizationUnavailableOidcMessage),
+                SsoSignupConfirmationError.OrganizationNameTaken => (StatusCodes.Status409Conflict, "organization_name_taken",
+                    "An organization with this name already exists. Choose another name."),
+                SsoSignupConfirmationError.UserInactive => (StatusCodes.Status403Forbidden, "user_inactive",
+                    "This account is not active. Contact your administrator to get access."),
+                SsoSignupConfirmationError.ProvisioningFailed => (StatusCodes.Status500InternalServerError, "user_provisioning_failed",
+                    "Failed to create user account. Please try again."),
+                _ => (StatusCodes.Status400BadRequest, "signup_confirmation_expired",
+                    "This sign-up has expired or was already finished. Start again from your application.")
+            };
+
+            return new ObjectResult(new { error = code, error_description = description }) { StatusCode = status };
         }
 
         #endregion

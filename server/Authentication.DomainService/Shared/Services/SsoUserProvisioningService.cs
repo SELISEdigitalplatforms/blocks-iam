@@ -33,7 +33,13 @@ namespace Authentication.DomainService.Shared.Services
         /// No account existed, auto-join applies, and its target organization is deleted or disabled. Nothing was
         /// written.
         /// </summary>
-        OrganizationUnavailable = 4
+        OrganizationUnavailable = 4,
+
+        /// <summary>
+        /// No account existed, the new account would get its own organization, and the name the person typed for it
+        /// is already used while the tenant enforces unique organization names. Nothing was written.
+        /// </summary>
+        OrganizationNameTaken = 5
     }
 
     public sealed class SsoProvisioningResult
@@ -45,6 +51,44 @@ namespace Authentication.DomainService.Shared.Services
             => new() { Outcome = outcome, User = user };
     }
 
+    /// <summary>What a sign-in would do, worked out without writing anything.</summary>
+    public enum SsoSignupPreviewOutcome
+    {
+        /// <summary>The email already has an account: a log in.</summary>
+        ExistingUser = 0,
+
+        /// <summary>No account, and signing it in would create one.</summary>
+        NewUser = 1,
+
+        /// <summary>No account, and the tenant has SSO sign-up switched off.</summary>
+        SignupDisabled = 2,
+
+        /// <summary>No account, and the auto-join target organization is deleted or disabled.</summary>
+        OrganizationUnavailable = 3,
+
+        /// <summary>The provider gave no email, or the lookup failed.</summary>
+        Failed = 4
+    }
+
+    public sealed class SsoSignupPreview
+    {
+        public required SsoSignupPreviewOutcome Outcome { get; init; }
+
+        /// <summary>The account the email belongs to, for <see cref="SsoSignupPreviewOutcome.ExistingUser"/>.</summary>
+        public User? ExistingUser { get; init; }
+
+        /// <summary>A new account would also get an organization of its own (the resolver's CreatePersonal).</summary>
+        public bool CreatesOrganization { get; init; }
+
+        /// <summary>
+        /// The name that organization gets when the person names none: "{First} {Last} Organization". Null when the
+        /// provider sent no name (a random one is made then) or when no organization is created.
+        /// </summary>
+        public string? SuggestedOrganizationName { get; init; }
+
+        public static SsoSignupPreview From(SsoSignupPreviewOutcome outcome) => new() { Outcome = outcome };
+    }
+
     public interface ISsoUserProvisioningService
     {
         /// <summary>
@@ -52,6 +96,26 @@ namespace Authentication.DomainService.Shared.Services
         /// allows SSO signup. Shared by both social callbacks so the two cannot drift apart.
         /// </summary>
         Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider);
+
+        /// <summary>
+        /// As <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/>, with the name the person chose for
+        /// the organization a new account gets of its own. Blank keeps today's generated name. Applies only when
+        /// <see cref="SsoSignupPreview.CreatesOrganization"/>; ignored for every other placement.
+        /// </summary>
+        Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider, string? organizationName);
+
+        /// <summary>
+        /// The same decisions <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/> takes, up to the
+        /// point it would write: whether the email has an account, whether sign-up is allowed, and whether a new
+        /// account would get an organization. Writes nothing.
+        /// </summary>
+        Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser);
+
+        /// <summary>
+        /// False only when the tenant enforces unique organization names and <paramref name="organizationName"/>
+        /// is already used. A blank name is always available (the generated one is made unique itself).
+        /// </summary>
+        Task<bool> IsOrganizationNameAvailableAsync(string? organizationName);
     }
 
     public sealed class SsoUserProvisioningService : ISsoUserProvisioningService
@@ -85,7 +149,70 @@ namespace Authentication.DomainService.Shared.Services
             _signupOrganizationResolver = signupOrganizationResolver;
         }
 
-        public async Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider)
+        public Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider)
+            => ResolveOrProvisionAsync(externalUser, provider, organizationName: null);
+
+        public async Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser)
+        {
+            try
+            {
+                var normalizedEmail = NormalizeEmail(externalUser.Email);
+                if (string.IsNullOrWhiteSpace(normalizedEmail))
+                {
+                    return SsoSignupPreview.From(SsoSignupPreviewOutcome.Failed);
+                }
+
+                var existingUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
+                if (existingUser != null)
+                {
+                    return new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.ExistingUser, ExistingUser = existingUser };
+                }
+
+                var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
+                if (!(tenantConfig?.IsSSoSignUpEnabled ?? false))
+                {
+                    return SsoSignupPreview.From(SsoSignupPreviewOutcome.SignupDisabled);
+                }
+
+                var placement = await _signupOrganizationResolver.ResolveAsync(tenantConfig, SignupRoute.Sso);
+                if (placement.Outcome == SignupOrganizationOutcome.TargetUnavailable)
+                {
+                    return SsoSignupPreview.From(SsoSignupPreviewOutcome.OrganizationUnavailable);
+                }
+
+                var createsOrganization = placement.Outcome == SignupOrganizationOutcome.CreatePersonal;
+                return new SsoSignupPreview
+                {
+                    Outcome = SsoSignupPreviewOutcome.NewUser,
+                    CreatesOrganization = createsOrganization,
+                    SuggestedOrganizationName = createsOrganization ? TryBuildOrganizationBaseName(externalUser) : null
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error previewing the SSO sign-in outcome");
+                return SsoSignupPreview.From(SsoSignupPreviewOutcome.Failed);
+            }
+        }
+
+        public async Task<bool> IsOrganizationNameAvailableAsync(string? organizationName)
+        {
+            var name = organizationName?.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                return true;
+            }
+
+            var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
+            if (!(tenantConfig?.IsOrgNameUniquenessEnabled ?? false))
+            {
+                return true;
+            }
+
+            return await _resourceRepository.GetOrganizationByNameAsync(name) == null;
+        }
+
+        public async Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider, string? organizationName)
         {
             try
             {
@@ -129,10 +256,23 @@ namespace Authentication.DomainService.Shared.Services
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.OrganizationUnavailable);
                 }
 
+                // A name the person typed is checked before anything is written, so a taken one costs nothing
+                // and they can pick another. Only the personal organization takes a name.
+                var requestedOrganizationName = placement.Outcome == SignupOrganizationOutcome.CreatePersonal
+                    ? organizationName?.Trim()
+                    : null;
+                if (!string.IsNullOrEmpty(requestedOrganizationName)
+                    && tenantConfig!.IsOrgNameUniquenessEnabled
+                    && await _resourceRepository.GetOrganizationByNameAsync(requestedOrganizationName) != null)
+                {
+                    _logger.LogInformation("SSO signup from {Provider} refused: the organization name chosen is taken", provider);
+                    return SsoProvisioningResult.From(SsoProvisioningOutcome.OrganizationNameTaken);
+                }
+
                 // Id is needed up front so the organization records this user as creator.
                 var newUserId = Guid.NewGuid().ToString();
                 var organizationId = placement.Outcome == SignupOrganizationOutcome.CreatePersonal
-                    ? await CreatePersonalOrganizationAsync(externalUser, tenantConfig!, newUserId)
+                    ? await CreatePersonalOrganizationAsync(externalUser, tenantConfig!, newUserId, requestedOrganizationName)
                     : placement.OrganizationId;
 
                 var createdUser = await CreateUserAsync(
@@ -177,13 +317,17 @@ namespace Authentication.DomainService.Shared.Services
         private async Task<string?> CreatePersonalOrganizationAsync(
             IExternalUserData externalUser,
             TenantConfiguration tenantConfig,
-            string creatorUserId)
+            string creatorUserId,
+            string? requestedName = null)
         {
             try
             {
-                var organizationName = await ResolveAvailableOrganizationNameAsync(
-                    externalUser,
-                    tenantConfig.IsOrgNameUniquenessEnabled);
+                // A name the person chose was checked for availability by the caller; otherwise generate one.
+                var organizationName = !string.IsNullOrEmpty(requestedName)
+                    ? requestedName
+                    : await ResolveAvailableOrganizationNameAsync(
+                        externalUser,
+                        tenantConfig.IsOrgNameUniquenessEnabled);
                 if (string.IsNullOrWhiteSpace(organizationName))
                 {
                     _logger.LogWarning("Could not find an available organization name; provisioning with no organization");
@@ -331,6 +475,17 @@ namespace Authentication.DomainService.Shared.Services
             }
 
             return string.Empty;
+        }
+
+        /// <summary>
+        /// "{FirstName} {LastName} Organization" when the provider sent a name, else null (where
+        /// <see cref="BuildOrganizationBaseName"/> would make a random one up).
+        /// </summary>
+        private static string? TryBuildOrganizationBaseName(IExternalUserData externalUser)
+        {
+            var hasPersonName = new[] { externalUser.FirstName ?? externalUser.DisplayName, externalUser.LastName }
+                .Any(part => !string.IsNullOrWhiteSpace(part));
+            return hasPersonName ? BuildOrganizationBaseName(externalUser) : null;
         }
 
         private static string BuildOrganizationBaseName(IExternalUserData externalUser)

@@ -140,6 +140,25 @@ describe("SSOCallbackPage", () => {
       expect(sessionStorage.getItem("oidc-device-return-url")).toBeNull();
     });
 
+    it("opens the 'No account yet' page when the project asks first, keeping the device page to return to", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            status: "signup_confirmation_required",
+            redirect_uri: "/oidc/signup-confirmation?confirmation_id=c1&tenant_id=tenant-1",
+          }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      renderAt("/sso/tenant-1/callback?code=c1&state=s1");
+
+      await waitFor(() =>
+        expect(window.location.href).toContain("/oidc/signup-confirmation?confirmation_id=c1&tenant_id=tenant-1"),
+      );
+      expect(sessionStorage.getItem("oidc-device-return-url")).toBe(deviceReturnUrl);
+    });
+
     it("falls back to the stashed returnUrl when the callback fails", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,

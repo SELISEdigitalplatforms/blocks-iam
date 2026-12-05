@@ -754,7 +754,8 @@ namespace Authentication.DomainService.Authentication
                     return new BadRequestObjectResult(new { error = "provider_inactive", error_description = $"Provider with client ID '{providerClientId}' is not active" });
 
                 // The OIDC request this social sign-in belongs to names the client whose policy applies.
-                var oidcClientId = JsonSerializer.Deserialize<OidcContext>(contextJson)?.ClientId;
+                var oidcContext = JsonSerializer.Deserialize<OidcContext>(contextJson);
+                var oidcClientId = oidcContext?.ClientId;
                 var oidcClient = string.IsNullOrWhiteSpace(oidcClientId)
                     ? null
                     : await _authenticationRepository.GetOidcClientRegistrationAsync(oidcClientId);
@@ -786,6 +787,13 @@ namespace Authentication.DomainService.Authentication
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
                 var authorizationUrl = BuildAuthorizationUrl(identityProvider, socialState, checkedRedirectUri, scope);
 
+                // "Use a different account": only then does the provider get asked for its account chooser,
+                // and only Google and Microsoft, which both define prompt=select_account.
+                if (ShouldAskProviderToSelectAccount(oidcContext, identityProvider))
+                {
+                    authorizationUrl += $"&prompt={Uri.EscapeDataString(SsoSignInIntent.SelectAccountPrompt)}";
+                }
+
                 return new OkObjectResult(new
                 {
                     authorizationUrl,
@@ -798,6 +806,11 @@ namespace Authentication.DomainService.Authentication
                 return AuthorizationUrlFailed();
             }
         }
+
+        internal static bool ShouldAskProviderToSelectAccount(OidcContext? context, IdentityProvider provider) =>
+            string.Equals(context?.ProviderPrompt, SsoSignInIntent.SelectAccountPrompt, StringComparison.Ordinal)
+            && (string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Google, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Microsoft, StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
         /// The redirect URI sent to a social provider. A caller-given URI is used only when it exactly

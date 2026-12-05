@@ -111,6 +111,25 @@ describe("SSOSigninCard", () => {
     await waitFor(() => expect(h.hrefSpy).toHaveBeenCalledWith("https://oidc.google/authorize"));
   });
 
+  it.each([
+    [undefined, "login"],
+    ["signup", "signup"],
+  ] as const)("tells IAM where the sign-in started (intent %s)", async (intent, sent) => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://oidc.google/authorize" });
+    render(
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", redirectUri: "r", tenantId: "t1" }}
+        intent={intent}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(h.signinByOidcEmail).toHaveBeenCalledWith(expect.objectContaining({ intent: sent })),
+    );
+  });
+
   describe("native-app hand-off marker", () => {
     const startOidc = async (redirectUri: string | undefined) => {
       h.signinByOidcEmail.mockImplementation(async () => {

@@ -20,6 +20,9 @@ export const AUTH_ENDPOINTS = {
   OIDC_TOKEN: `/api/oidc/token`,
   OIDC_LOGIN: `/api/oidc/login`,
   OIDC_LOGIN_SELECT_ACCOUNT: `/api/oidc/login/select-account`,
+  // The "No account for this email yet" step of a hosted SSO sign-in: GET details, POST {id}/confirm,
+  // POST {id}/switch-account, DELETE {id}.
+  OIDC_SIGNUP_CONFIRMATIONS: `/api/oidc/signup-confirmations`,
   TOKEN_EXCHANGE: `/api/token/exchange`,
   GET_LOGIN_OPTIONS: `/api/auth/login-options`,
   SIGNUP: `/api/auth/signup`,

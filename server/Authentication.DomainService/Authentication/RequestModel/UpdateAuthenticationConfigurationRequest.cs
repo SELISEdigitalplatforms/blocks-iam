@@ -62,5 +62,11 @@
         /// Project default language, for example "de-CH". Null or blank keeps the stored value.
         /// </summary>
         public string? DefaultLanguage { get; set; }
+
+        /// <summary>
+        /// Whether a hosted SSO sign-in that finds no account asks before creating one. Null keeps the
+        /// stored value; a project that never saved it asks.
+        /// </summary>
+        public bool? ConfirmSsoSignUp { get; set; }
     }
 }

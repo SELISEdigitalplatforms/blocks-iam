@@ -352,5 +352,108 @@ namespace XUnitTest.Auth.Oidc
             result.IsSuccess.Should().BeFalse();
             result.ErrorMessage.Should().Contain("error occurred");
         }
+
+        // ---------- Asking before creating an account ----------
+
+        private static OidcCallbackHandler ArrangeWithConfirmation(
+            bool asks,
+            SsoSignupPreview preview,
+            out Mock<ICacheClient> cache,
+            out Mock<ISsoUserProvisioningService> provisioning,
+            out Mock<ISsoSignupConfirmationService> confirmations)
+        {
+            var authRepo = new Mock<IAuthenticationRepository>();
+            var social = new Mock<ISocialLogInServiceProvider>();
+            cache = new Mock<ICacheClient>();
+            provisioning = new Mock<ISsoUserProvisioningService>();
+            confirmations = new Mock<ISsoSignupConfirmationService>();
+
+            cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>())).ReturnsAsync(SocialStateJson());
+            cache.Setup(c => c.GetStringValueAsync("oidc_context:oidc-state-1")).ReturnsAsync(ContextJson("tenant-1"));
+            social.Setup(s => s.HandleSocialLoginCallback(It.IsAny<StateInfo>()))
+                .ReturnsAsync(new SocialCallbackResult
+                {
+                    ExternalUserData = new BYOSsoUserData { Email = "u@example.com", FirstName = "U", LastName = "S" }
+                });
+
+            provisioning.Setup(p => p.PreviewAsync(It.IsAny<IExternalUserData>())).ReturnsAsync(preview);
+            provisioning.Setup(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()))
+                .ReturnsAsync(SsoProvisioningResult.From(SsoProvisioningOutcome.Provisioned, new User { ItemId = "u-new", Active = true }));
+
+            confirmations.Setup(c => c.ShouldAskAsync(It.IsAny<OidcContext>())).ReturnsAsync(asks);
+            confirmations
+                .Setup(c => c.PauseAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<OidcContext>(), It.IsAny<SsoSignupPreview>()))
+                .ReturnsAsync(new SsoSignupPause { ConfirmationId = "confirmation-1", Secret = "secret-1", TenantId = "tenant-1" });
+
+            return new OidcCallbackHandler(
+                NullLogger<OidcCallbackHandler>.Instance,
+                authRepo.Object, cache.Object, social.Object, provisioning.Object, new FakeLoginPolicy(), confirmations.Object);
+        }
+
+        [Fact]
+        public async Task HandleCallbackAsync_NoAccount_ProjectAsks_PausesWithoutWritingAnything()
+        {
+            var preview = new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.NewUser, CreatesOrganization = true };
+            var handler = ArrangeWithConfirmation(asks: true, preview, out var cache, out var provisioning, out var confirmations);
+
+            var result = await handler.HandleCallbackAsync("code-1", "state-1");
+
+            result.IsSuccess.Should().BeTrue();
+            result.RequiresSignupConfirmation.Should().BeTrue();
+            result.SignupConfirmationId.Should().Be("confirmation-1");
+            result.SignupConfirmationSecret.Should().Be("secret-1");
+            result.TenantId.Should().Be("tenant-1");
+            result.BlocksUserId.Should().BeNull();
+
+            provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
+            confirmations.Verify(c => c.PauseAsync(
+                It.Is<IExternalUserData>(u => u.Email == "u@example.com"),
+                "google",
+                It.Is<OidcContext>(ctx => ctx.ClientId == "client-1" && ctx.State == "state-1"),
+                preview), Times.Once);
+
+            // The provider leg is finished either way: its state is spent and the request now lives in the pause.
+            cache.Verify(c => c.AddStringValueAsync("oidc_social_state_used:state-1", "1", It.IsAny<long>()), Times.Once);
+            cache.Verify(c => c.RemoveKeyAsync("oidc_social_state:state-1"), Times.Once);
+            cache.Verify(c => c.RemoveKeyAsync("oidc_context:oidc-state-1"), Times.Once);
+        }
+
+        [Fact]
+        public async Task HandleCallbackAsync_NoAccount_ProjectDoesNotAsk_CreatesTheAccountAsBefore()
+        {
+            var handler = ArrangeWithConfirmation(
+                asks: false, new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.NewUser },
+                out _, out var provisioning, out var confirmations);
+
+            var result = await handler.HandleCallbackAsync("code-1", "state-1");
+
+            result.RequiresSignupConfirmation.Should().BeFalse();
+            result.BlocksUserId.Should().Be("u-new");
+            provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>()), Times.Never);
+            provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            confirmations.Verify(c => c.PauseAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<OidcContext>(), It.IsAny<SsoSignupPreview>()), Times.Never);
+        }
+
+        /// <summary>
+        /// Only "would create an account" pauses. An existing account, sign-up switched off, an unavailable
+        /// auto-join target or a failed lookup all go on exactly as before, with their own answers.
+        /// </summary>
+        [Theory]
+        [InlineData(SsoSignupPreviewOutcome.ExistingUser)]
+        [InlineData(SsoSignupPreviewOutcome.SignupDisabled)]
+        [InlineData(SsoSignupPreviewOutcome.OrganizationUnavailable)]
+        [InlineData(SsoSignupPreviewOutcome.Failed)]
+        public async Task HandleCallbackAsync_ProjectAsks_ButNothingWouldBeCreated_GoesOnAsBefore(SsoSignupPreviewOutcome outcome)
+        {
+            var handler = ArrangeWithConfirmation(
+                asks: true, new SsoSignupPreview { Outcome = outcome },
+                out _, out var provisioning, out var confirmations);
+
+            var result = await handler.HandleCallbackAsync("code-1", "state-1");
+
+            result.RequiresSignupConfirmation.Should().BeFalse();
+            provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            confirmations.Verify(c => c.PauseAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<OidcContext>(), It.IsAny<SsoSignupPreview>()), Times.Never);
+        }
     }
 }

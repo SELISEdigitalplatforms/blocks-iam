@@ -7,5 +7,20 @@
   "SSO_ACTIVATE.SIGNING_IN_WITH": "Signing in with {{provider}} account ({{username}})",
   "SSO_ACTIVATE.SOMETHING_WENT_WRONG": "Something went wrong",
   "SSO_ACTIVATE.TERMS_LINK": "Terms of Services",
-  "SSO_ACTIVATE.USE_DIFFERENT_ACCOUNT": "Use a different {{provider}} account"
+  "SSO_ACTIVATE.USE_DIFFERENT_ACCOUNT": "Use a different {{provider}} account",
+  "SSO_SIGNUP_CONFIRMATION.BACK_TO_LOG_IN": "Back to log in",
+  "SSO_SIGNUP_CONFIRMATION.CREATE_ACCOUNT": "Create account",
+  "SSO_SIGNUP_CONFIRMATION.CREATING_ACCOUNT": "Creating account...",
+  "SSO_SIGNUP_CONFIRMATION.DESCRIPTION": "You signed in with {{provider}} as {{email}}, but there's no account for it yet. Nothing has been created.",
+  "SSO_SIGNUP_CONFIRMATION.EXPIRED": "This sign-up has expired or was already finished. Start again from your application.",
+  "SSO_SIGNUP_CONFIRMATION.LOADING": "Loading",
+  "SSO_SIGNUP_CONFIRMATION.NO_REDIRECT_TARGET": "Your account was created, but there is no application to return to. Open your application and sign in.",
+  "SSO_SIGNUP_CONFIRMATION.ORGANIZATION_NAME_HINT": "Your team will see this name. Leave it blank to use \"{{name}}\".",
+  "SSO_SIGNUP_CONFIRMATION.ORGANIZATION_NAME_HINT_GENERATED": "Your team will see this name. Leave it blank and one is made for you.",
+  "SSO_SIGNUP_CONFIRMATION.ORGANIZATION_NAME_LABEL": "Organization name",
+  "SSO_SIGNUP_CONFIRMATION.ORGANIZATION_NAME_TAKEN": "An organization with this name already exists. Choose another name.",
+  "SSO_SIGNUP_CONFIRMATION.OTHER_EMAIL_HINT": "Already have an account under another email? Use that account instead.",
+  "SSO_SIGNUP_CONFIRMATION.SOMETHING_WENT_WRONG": "Something went wrong. Please try again.",
+  "SSO_SIGNUP_CONFIRMATION.TITLE": "No account for this email yet",
+  "SSO_SIGNUP_CONFIRMATION.USE_DIFFERENT_ACCOUNT": "Use a different {{provider}} account"
 }

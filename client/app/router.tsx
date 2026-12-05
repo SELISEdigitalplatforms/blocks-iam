@@ -16,6 +16,7 @@ import ActivateSuccessPage from "./routes/auth/activate-success";
 import ForgotEmailSentPage from "./routes/auth/forgot-email-sent";
 import ForgotPasswordPage from "./routes/auth/forgot-password";
 import MfaCheckPage from "./routes/auth/mfa-check";
+import SsoSignupConfirmationPage from "./routes/auth/sso-signup-confirmation";
 import ResetPasswordSuccessPage from "./routes/auth/reset-password-success";
 import ResetPasswordPage from "./routes/auth/resetpassword";
 import SignupEmailSentPage from "./routes/auth/signup-email-sent";
@@ -88,6 +89,8 @@ export const router = createBrowserRouter([
             element: <ResetPasswordSuccessPage />,
           },
           { path: "mfa-check", element: <MfaCheckPage /> },
+          // "No account for this email yet": a hosted SSO sign-in that would create an account asks first.
+          { path: "signup-confirmation", element: <SsoSignupConfirmationPage /> },
           { path: ":provider/callback/:tenantId", element: <SSOCallbackPage  /> },
         ],
       },

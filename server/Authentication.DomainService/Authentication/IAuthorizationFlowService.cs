@@ -40,6 +40,13 @@ namespace Authentication.DomainService.Authentication
         [System.Text.Json.Serialization.JsonPropertyName("provider_redirect_uri")]
         public string? ProviderRedirectUri { get; set; }
 
+        /// <summary>
+        /// With <see cref="ProviderClientId"/>: "signup" when the social sign-in starts on the sign-up page,
+        /// anything else (or nothing) when it starts on the log in page.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("intent")]
+        public string? Intent { get; set; }
+
         [System.Text.Json.Serialization.JsonPropertyName("mfa_id")]
         public string? MfaId { get; set; }
 

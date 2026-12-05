@@ -86,6 +86,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IJwksService, JwksService>();
             serviceCollection.AddSingleton<IOidcCallbackHandler, OidcCallbackHandler>();
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
+            serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
 
             serviceCollection.AddSingleton<AuthorizationCodeRepository>();
             serviceCollection.AddSingleton<IAuthorizationCodeRepository, RedisAuthorizationCodeStore>();

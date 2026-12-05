@@ -128,6 +128,23 @@ namespace Authentication.DomainService.Authentication
         }
 
         /// <summary>
+        /// The hosted "No account for this email yet" page for a paused SSO sign-up. A same-origin path, like
+        /// <see cref="BuildErrorPageUrl"/>. It carries only the confirmation id and tenant; the page reads the rest
+        /// from the server, which answers only the browser holding the confirmation's cookie.
+        /// </summary>
+        public static string BuildSsoSignupConfirmationUrl(string confirmationId, string? tenantId)
+        {
+            var parameters = new Dictionary<string, string> { { "confirmation_id", confirmationId } };
+
+            if (!string.IsNullOrWhiteSpace(tenantId))
+            {
+                parameters["tenant_id"] = tenantId;
+            }
+
+            return BuildRedirectUri("/oidc/signup-confirmation", parameters);
+        }
+
+        /// <summary>
         /// Link to the signup page for a tenant, used by <c>/api/idp/initiate?flow=signup</c>.
         ///
         /// <para>

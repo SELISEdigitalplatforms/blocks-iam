@@ -64,6 +64,19 @@ namespace Iam.DomainService.Utilities
                 : $"{LinkSessionCookieName}-{tenantId}";
         }
 
+        /// <summary>
+        /// Binds a paused SSO sign-up ("No account for this email yet") to the browser that started it: the
+        /// confirmation id travels in the page URL, the matching secret only in this HttpOnly cookie.
+        /// </summary>
+        public const string SsoSignupCookieName = "blocks-sso-signup";
+
+        public static string BuildSsoSignupCookieKey(string? tenantId)
+        {
+            return string.IsNullOrWhiteSpace(tenantId)
+                ? SsoSignupCookieName
+                : $"{SsoSignupCookieName}-{tenantId}";
+        }
+
         #endregion
 
         #region Providers / Protocols
@@ -179,6 +192,10 @@ namespace Iam.DomainService.Utilities
         // How long a finished social callback is remembered, so opening it again (Back, refresh)
         // gets "already completed" rather than "invalid or expired".
         public const int OidcSocialStateUsedCacheTtlSeconds = 600;
+
+        // How long a paused SSO sign-up waits for "Create account" (or "Use a different account"). Same as the
+        // OIDC request it resumes, so the request is never the part that expires first.
+        public const int OidcSsoSignupConfirmationCacheTtlSeconds = OidcAuthorizationCodeCacheTtlSeconds;
 
         #endregion
 

@@ -6,6 +6,7 @@ import { useCallback, useMemo } from "react";
 import {
   startOidcSocialSignIn,
   type OidcSocialSignInContext,
+  type SsoSignInIntent,
 } from "@blocks-idp/authentication/utils/start-oidc-social-sign-in";
 import { tStatic, useT } from "@seliseblocks/genesis-os/i18n";
 
@@ -19,6 +20,8 @@ type SSOSigninCardProps = {
   oidcContext?: OidcSocialSignInContext;
   // Set while this sign-in is already under way (e.g. the page started it for the user).
   disabled?: boolean;
+  // Where the button sits: the sign-up page sends "signup", so a new account is created without asking.
+  intent?: SsoSignInIntent;
 };
 
 export const SSOSigninCard = ({
@@ -28,6 +31,7 @@ export const SSOSigninCard = ({
   mode = "default",
   oidcContext,
   disabled = false,
+  intent = "login",
 }: SSOSigninCardProps) => {
   const { t } = useT(IAM_SHARED_MODULE);
   const { resolvedTheme } = useTheme();
@@ -42,6 +46,7 @@ export const SSOSigninCard = ({
         provider: providerConfig.provider,
         providerClientId: providerConfig.clientId,
         oidcContext,
+        intent,
       });
       return;
     }
@@ -49,7 +54,7 @@ export const SSOSigninCard = ({
     // No OIDC request on this page, so there is nothing for the provider callback to return
     // to. IAM's own /login starts one and shows these same buttons inside it.
     window.location.href = "/login";
-  }, [mode, providerConfig, oidcContext]);
+  }, [mode, providerConfig, oidcContext, intent]);
 
   const imageSrc = useMemo(() => {
     return resolvedTheme === "light"
