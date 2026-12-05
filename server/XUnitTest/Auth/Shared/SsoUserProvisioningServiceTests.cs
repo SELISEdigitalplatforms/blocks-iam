@@ -24,6 +24,7 @@ namespace XUnitTest.Auth.Shared
         private readonly Mock<IUserRepository> _userRepository = new();
         private readonly Mock<IResourceMutationService> _resourceMutation = new();
         private readonly Mock<IResourceRepository> _resourceRepository = new();
+        private readonly Mock<IExternalIdentityLinkRepository> _links = new();
 
         private SsoUserProvisioningService Create() => new(
             NullLogger<SsoUserProvisioningService>.Instance,
@@ -31,7 +32,8 @@ namespace XUnitTest.Auth.Shared
             _resourceMutation.Object,
             _resourceRepository.Object,
             // The real shared resolver, so placement is exercised exactly as the email sign-up sees it.
-            new SignupOrganizationResolver(_resourceRepository.Object));
+            new SignupOrganizationResolver(_resourceRepository.Object),
+            _links.Object);
 
         /// <summary>
         /// The login services have already stamped the identity provider's InitialRoles /

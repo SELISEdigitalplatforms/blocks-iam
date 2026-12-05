@@ -17,6 +17,7 @@ import ForgotEmailSentPage from "./routes/auth/forgot-email-sent";
 import ForgotPasswordPage from "./routes/auth/forgot-password";
 import MfaCheckPage from "./routes/auth/mfa-check";
 import SsoSignupConfirmationPage from "./routes/auth/sso-signup-confirmation";
+import SsoAccountLinkPage from "./routes/auth/sso-account-link";
 import ResetPasswordSuccessPage from "./routes/auth/reset-password-success";
 import ResetPasswordPage from "./routes/auth/resetpassword";
 import SignupEmailSentPage from "./routes/auth/signup-email-sent";
@@ -91,6 +92,8 @@ export const router = createBrowserRouter([
           { path: "mfa-check", element: <MfaCheckPage /> },
           // "No account for this email yet": a hosted SSO sign-in that would create an account asks first.
           { path: "signup-confirmation", element: <SsoSignupConfirmationPage /> },
+          // "This email already has an account": a Microsoft identity is connected only after the account is proven.
+          { path: "account-link", element: <SsoAccountLinkPage /> },
           { path: ":provider/callback/:tenantId", element: <SSOCallbackPage  /> },
         ],
       },

@@ -69,8 +69,17 @@ namespace Authentication.DomainService.Oidc.Services
 
     public sealed class SsoSignupConfirmed
     {
-        public required string UserId { get; init; }
+        /// <summary>The account to sign in. Empty when <see cref="AccountLink"/> is set.</summary>
+        public string UserId { get; init; } = string.Empty;
+
         public required OidcContext Context { get; init; }
+
+        /// <summary>
+        /// Set when a Microsoft account for this email appeared meanwhile and is not linked to this identity: no account
+        /// was created, nobody is signed in, and the person goes on to prove that account ("This email already has an
+        /// account"). The controller binds this pause to the browser and sends the page there.
+        /// </summary>
+        public SsoAccountLinkPause? AccountLink { get; init; }
     }
 
     /// <summary>Why a confirmation call stopped. <see cref="None"/> means it went through.</summary>
@@ -89,7 +98,10 @@ namespace Authentication.DomainService.Oidc.Services
         OrganizationUnavailable,
         OrganizationNameTaken,
         UserInactive,
-        ProvisioningFailed
+        ProvisioningFailed,
+
+        /// <summary>The email has an account not linked to this identity, and it cannot be proven here.</summary>
+        AccountLinkRequired
     }
 
     public sealed class SsoSignupConfirmationOutcome<T>
@@ -117,6 +129,7 @@ namespace Authentication.DomainService.Oidc.Services
         private readonly ILoginPolicyService _loginPolicy;
         private readonly ITenants _tenants;
         private readonly ILogger<SsoSignupConfirmationService> _logger;
+        private readonly ISsoAccountLinkService? _accountLinks;
 
         public SsoSignupConfirmationService(
             ICacheClient cacheClient,
@@ -125,7 +138,8 @@ namespace Authentication.DomainService.Oidc.Services
             IAuthenticationService authenticationService,
             ILoginPolicyService loginPolicy,
             ITenants tenants,
-            ILogger<SsoSignupConfirmationService> logger)
+            ILogger<SsoSignupConfirmationService> logger,
+            ISsoAccountLinkService? accountLinks = null)
         {
             _cacheClient = cacheClient;
             _authenticationRepository = authenticationRepository;
@@ -134,6 +148,7 @@ namespace Authentication.DomainService.Oidc.Services
             _loginPolicy = loginPolicy;
             _tenants = tenants;
             _logger = logger;
+            _accountLinks = accountLinks;
         }
 
         public static string CacheKey(string confirmationId) => CacheKeyPrefix + confirmationId;
@@ -255,9 +270,10 @@ namespace Authentication.DomainService.Oidc.Services
             }
 
             // Re-runs every decision, the email lookup included: an account made for this email meanwhile is
-            // signed in rather than duplicated.
+            // signed in rather than duplicated (for Microsoft only when it is linked to this identity).
+            var externalUser = pending.ExternalUser.ToExternalUserData();
             var provisioning = await _ssoUserProvisioningService.ResolveOrProvisionAsync(
-                pending.ExternalUser.ToExternalUserData(), pending.Provider, requestedName);
+                externalUser, pending.Provider, requestedName);
 
             if (provisioning.Outcome == SsoProvisioningOutcome.OrganizationNameTaken)
             {
@@ -274,6 +290,13 @@ namespace Authentication.DomainService.Oidc.Services
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.SignupDisabled);
                 case SsoProvisioningOutcome.OrganizationUnavailable:
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.OrganizationUnavailable);
+                case SsoProvisioningOutcome.LinkRequired when provisioning.User != null && _accountLinks != null:
+                    // An account for this email appeared while the person read the page, and it is not linked to this
+                    // Microsoft identity: never signed in by the email. The person proves it instead.
+                    var link = await _accountLinks.PauseAsync(externalUser, pending.Provider, context, provisioning.User);
+                    return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Success(new SsoSignupConfirmed { Context = context, AccountLink = link });
+                case SsoProvisioningOutcome.LinkRequired:
+                    return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.AccountLinkRequired);
             }
 
             var user = provisioning.User;
@@ -407,7 +430,7 @@ namespace Authentication.DomainService.Oidc.Services
             SsoSignupCookie.Clear(request, response, _tenants.GetTenantByID(tenantId ?? string.Empty), tenantId);
         }
 
-        private static string BuildLoginUrl(OidcContext context) =>
+        internal static string BuildLoginUrl(OidcContext context) =>
             OidcRedirectUrlBuilder.BuildLoginUrl(
                 context.ClientId,
                 "code",
@@ -429,14 +452,14 @@ namespace Authentication.DomainService.Oidc.Services
             return name.Length == 0 ? null : name;
         }
 
-        private static bool IsWellFormedId(string? confirmationId) =>
+        internal static bool IsWellFormedId(string? confirmationId) =>
             confirmationId is { Length: 32 } && confirmationId.All(Uri.IsHexDigit);
 
         /// <summary>What the cache keeps instead of the browser secret.</summary>
         public static string Hash(string secret) =>
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret))).ToLowerInvariant();
 
-        private static bool HashMatches(string secret, string storedHash) =>
+        internal static bool HashMatches(string secret, string storedHash) =>
             CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(Hash(secret)),
                 Encoding.ASCII.GetBytes(storedHash));
@@ -483,6 +506,9 @@ namespace Authentication.DomainService.Oidc.Services
         [JsonPropertyName("lastName")] public string? LastName { get; set; }
         [JsonPropertyName("email")] public string Email { get; set; } = string.Empty;
         [JsonPropertyName("externalProviderUserId")] public string? ExternalProviderUserId { get; set; }
+
+        /// <summary>The verified issuer (Microsoft: tenant-specific), so a resumed sign-in still names the same identity.</summary>
+        [JsonPropertyName("externalIssuer")] public string? ExternalIssuer { get; set; }
         [JsonPropertyName("phoneNumber")] public string? PhoneNumber { get; set; }
         [JsonPropertyName("profileImageUrl")] public string? ProfileImageUrl { get; set; }
         [JsonPropertyName("userPrincipalName")] public string? UserPrincipalName { get; set; }
@@ -499,6 +525,7 @@ namespace Authentication.DomainService.Oidc.Services
             LastName = user.LastName,
             Email = user.Email ?? string.Empty,
             ExternalProviderUserId = user.ExternalProviderUserId,
+            ExternalIssuer = user.ExternalIssuer,
             PhoneNumber = user.PhoneNumber,
             ProfileImageUrl = user.ProfileImageUrl,
             UserPrincipalName = user.UserPrincipalName,
@@ -523,6 +550,7 @@ namespace Authentication.DomainService.Oidc.Services
                 LastName = LastName!,
                 Email = Email,
                 ExternalProviderUserId = ExternalProviderUserId!,
+                ExternalIssuer = ExternalIssuer,
                 PhoneNumber = PhoneNumber!,
                 ProfileImageUrl = ProfileImageUrl!,
                 UserPrincipalName = UserPrincipalName!,

@@ -39,7 +39,14 @@ namespace Authentication.DomainService.Shared.Services
         /// No account existed, the new account would get its own organization, and the name the person typed for it
         /// is already used while the tenant enforces unique organization names. Nothing was written.
         /// </summary>
-        OrganizationNameTaken = 5
+        OrganizationNameTaken = 5,
+
+        /// <summary>
+        /// A provider that signs in by linked identity (Microsoft): the email belongs to an account that is not linked
+        /// to this identity yet, and the account must be proven before the link is made. <see cref="SsoProvisioningResult.User"/>
+        /// is that account. Nothing was written, and the caller must not sign it in.
+        /// </summary>
+        LinkRequired = 6
     }
 
     public sealed class SsoProvisioningResult
@@ -67,14 +74,23 @@ namespace Authentication.DomainService.Shared.Services
         OrganizationUnavailable = 3,
 
         /// <summary>The provider gave no email, or the lookup failed.</summary>
-        Failed = 4
+        Failed = 4,
+
+        /// <summary>
+        /// Linked-identity provider (Microsoft): the email's account is not linked to this identity yet. See
+        /// <see cref="SsoProvisioningOutcome.LinkRequired"/>. <see cref="SsoSignupPreview.ExistingUser"/> is that account.
+        /// </summary>
+        LinkRequired = 5
     }
 
     public sealed class SsoSignupPreview
     {
         public required SsoSignupPreviewOutcome Outcome { get; init; }
 
-        /// <summary>The account the email belongs to, for <see cref="SsoSignupPreviewOutcome.ExistingUser"/>.</summary>
+        /// <summary>
+        /// The account the sign-in resolves to, for <see cref="SsoSignupPreviewOutcome.ExistingUser"/> (by link, or by
+        /// email for other providers) and <see cref="SsoSignupPreviewOutcome.LinkRequired"/> (the email's account).
+        /// </summary>
         public User? ExistingUser { get; init; }
 
         /// <summary>A new account would also get an organization of its own (the resolver's CreatePersonal).</summary>
@@ -107,9 +123,17 @@ namespace Authentication.DomainService.Shared.Services
         /// <summary>
         /// The same decisions <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/> takes, up to the
         /// point it would write: whether the email has an account, whether sign-up is allowed, and whether a new
-        /// account would get an organization. Writes nothing.
+        /// account would get an organization. Writes nothing. The provider is the external user's
+        /// <see cref="IExternalUserData.Platform"/>.
         /// </summary>
         Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser);
+
+        /// <summary>
+        /// As <see cref="PreviewAsync(IExternalUserData)"/> for this provider. For a linked-identity provider
+        /// (Microsoft) an account is found by its link first; an unlinked account with the same email answers
+        /// <see cref="SsoSignupPreviewOutcome.LinkRequired"/>, unless rule (b) would link it (then ExistingUser).
+        /// </summary>
+        Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser, string? provider);
 
         /// <summary>
         /// False only when the tenant enforces unique organization names and <paramref name="organizationName"/>
@@ -134,25 +158,31 @@ namespace Authentication.DomainService.Shared.Services
         private readonly IResourceMutationService _resourceMutationService;
         private readonly IResourceRepository _resourceRepository;
         private readonly ISignupOrganizationResolver _signupOrganizationResolver;
+        private readonly IExternalIdentityLinkRepository _externalIdentityLinks;
 
         public SsoUserProvisioningService(
             ILogger<SsoUserProvisioningService> logger,
             IUserRepository userRepository,
             IResourceMutationService resourceMutationService,
             IResourceRepository resourceRepository,
-            ISignupOrganizationResolver signupOrganizationResolver)
+            ISignupOrganizationResolver signupOrganizationResolver,
+            IExternalIdentityLinkRepository externalIdentityLinks)
         {
             _logger = logger;
             _userRepository = userRepository;
             _resourceMutationService = resourceMutationService;
             _resourceRepository = resourceRepository;
             _signupOrganizationResolver = signupOrganizationResolver;
+            _externalIdentityLinks = externalIdentityLinks;
         }
 
         public Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider)
             => ResolveOrProvisionAsync(externalUser, provider, organizationName: null);
 
-        public async Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser)
+        public Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser)
+            => PreviewAsync(externalUser, externalUser.Platform);
+
+        public async Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser, string? provider)
         {
             try
             {
@@ -162,10 +192,26 @@ namespace Authentication.DomainService.Shared.Services
                     return SsoSignupPreview.From(SsoSignupPreviewOutcome.Failed);
                 }
 
-                var existingUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
-                if (existingUser != null)
+                if (ExternalIdentityLinkPolicy.UsesLinkedIdentity(provider))
                 {
-                    return new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.ExistingUser, ExistingUser = existingUser };
+                    var linked = await ResolveLinkedIdentityAsync(externalUser, provider!, normalizedEmail, write: false);
+                    switch (linked.Outcome)
+                    {
+                        case LinkedIdentityOutcome.Account:
+                            return new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.ExistingUser, ExistingUser = linked.User };
+                        case LinkedIdentityOutcome.LinkRequired:
+                            return new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.LinkRequired, ExistingUser = linked.User };
+                        case LinkedIdentityOutcome.Failed:
+                            return SsoSignupPreview.From(SsoSignupPreviewOutcome.Failed);
+                    }
+                }
+                else
+                {
+                    var existingUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
+                    if (existingUser != null)
+                    {
+                        return new SsoSignupPreview { Outcome = SsoSignupPreviewOutcome.ExistingUser, ExistingUser = existingUser };
+                    }
                 }
 
                 var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
@@ -223,12 +269,30 @@ namespace Authentication.DomainService.Shared.Services
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.Failed);
                 }
 
-                var existingUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
-                if (existingUser != null)
+                var usesLink = ExternalIdentityLinkPolicy.UsesLinkedIdentity(provider);
+                if (usesLink)
                 {
-                    // Existing members keep the organizations they already belong to --
-                    // this is a login, not a signup.
-                    return SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, existingUser);
+                    // Microsoft: found by its link, never by the (admin-settable) email alone.
+                    var linked = await ResolveLinkedIdentityAsync(externalUser, provider, normalizedEmail, write: true);
+                    switch (linked.Outcome)
+                    {
+                        case LinkedIdentityOutcome.Account:
+                            return SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, linked.User);
+                        case LinkedIdentityOutcome.LinkRequired:
+                            return SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, linked.User);
+                        case LinkedIdentityOutcome.Failed:
+                            return SsoProvisioningResult.From(SsoProvisioningOutcome.Failed);
+                    }
+                }
+                else
+                {
+                    var existingUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
+                    if (existingUser != null)
+                    {
+                        // Existing members keep the organizations they already belong to --
+                        // this is a login, not a signup.
+                        return SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, existingUser);
+                    }
                 }
 
                 var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
@@ -287,6 +351,20 @@ namespace Authentication.DomainService.Shared.Services
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.Failed);
                 }
 
+                if (!createdUser.wasCreated && usesLink)
+                {
+                    // An account for this email appeared while this one was being made. For a linked-identity provider
+                    // it is signed in only if it is (or may be) linked to this identity; otherwise it must be proven.
+                    var identity = ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider)!;
+                    var raced = await ResolveExistingAccountAsync(createdUser.user, identity, provider, write: true);
+                    return raced.Outcome switch
+                    {
+                        LinkedIdentityOutcome.Account => SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, raced.User),
+                        LinkedIdentityOutcome.LinkRequired => SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, raced.User),
+                        _ => SsoProvisioningResult.From(SsoProvisioningOutcome.Failed)
+                    };
+                }
+
                 if (createdUser.wasCreated)
                 {
                     _logger.LogInformation(
@@ -306,6 +384,92 @@ namespace Authentication.DomainService.Shared.Services
                 _logger.LogError(ex, "Error resolving or provisioning SSO user for provider {Provider}", provider);
                 return SsoProvisioningResult.From(SsoProvisioningOutcome.Failed);
             }
+        }
+
+        private enum LinkedIdentityOutcome
+        {
+            /// <summary>The sign-in resolves to <see cref="LinkedIdentityResolution.User"/>.</summary>
+            Account,
+
+            /// <summary>The email's account exists but is not linked to this identity.</summary>
+            LinkRequired,
+
+            /// <summary>Neither the identity nor the email has an account.</summary>
+            NoAccount,
+
+            /// <summary>The identity is not verified, or the link could not be written.</summary>
+            Failed
+        }
+
+        private sealed record LinkedIdentityResolution(LinkedIdentityOutcome Outcome, User? User = null);
+
+        /// <summary>
+        /// Finds the account of a linked-identity sign-in: the account linked to this identity; else the email's
+        /// account, which is linked now under rule (b) (when <paramref name="write"/>) or needs proving.
+        /// </summary>
+        private async Task<LinkedIdentityResolution> ResolveLinkedIdentityAsync(
+            IExternalUserData externalUser, string provider, string normalizedEmail, bool write)
+        {
+            var identity = ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider);
+            if (identity == null)
+            {
+                _logger.LogError("A {Provider} sign-in reached provisioning without a verified identity; refusing it", provider);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
+            }
+
+            var linked = await _externalIdentityLinks.FindUserAsync(identity.Provider, identity.Issuer!, identity.ProviderUserId);
+            if (linked != null)
+            {
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, linked);
+            }
+
+            var emailUser = await _userRepository.GetUserByEmailAsync(normalizedEmail);
+            if (emailUser == null)
+            {
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.NoAccount);
+            }
+
+            return await ResolveExistingAccountAsync(emailUser, identity, provider, write);
+        }
+
+        /// <summary>An existing account met through its email: already linked, linkable under rule (b), or to be proven.</summary>
+        private async Task<LinkedIdentityResolution> ResolveExistingAccountAsync(User user, ExternalIdentity identity, string provider, bool write)
+        {
+            if (user.ExternalIdentities?.Any(e =>
+                    string.Equals(e.Provider, identity.Provider, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(e.Issuer, identity.Issuer, StringComparison.Ordinal)
+                    && string.Equals(e.ProviderUserId, identity.ProviderUserId, StringComparison.OrdinalIgnoreCase)) == true)
+            {
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+            }
+
+            // An account that cannot sign in is refused by the caller exactly as before; there is nothing to prove or link.
+            if (!user.Active)
+            {
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+            }
+
+            if (ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, provider, identity.ProviderUserId))
+            {
+                if (!write)
+                {
+                    return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+                }
+
+                if (await _externalIdentityLinks.AddAsync(user.ItemId, identity))
+                {
+                    _logger.LogInformation(
+                        "Linked {Provider} identity to user {UserId}, which SSO sign-up created from it",
+                        provider,
+                        user.ItemId);
+                    return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+                }
+
+                _logger.LogError("Could not link the {Provider} identity to user {UserId}", provider, user.ItemId);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
+            }
+
+            return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
         }
 
         /// <summary>
@@ -429,6 +593,13 @@ namespace Authentication.DomainService.Shared.Services
                         { "ExternalProviderUserId", externalUser.ExternalProviderUserId }
                     }
                     : new Dictionary<string, object>(),
+
+                // A linked-identity provider's account is linked from its first moment, so its next sign-in finds it
+                // by the identity rather than the email.
+                ExternalIdentities = ExternalIdentityLinkPolicy.UsesLinkedIdentity(provider)
+                    && ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider) is { } link
+                    ? new List<ExternalIdentity> { link }
+                    : new List<ExternalIdentity>(),
 
                 CreatedDate = DateTime.UtcNow,
                 LastUpdatedDate = DateTime.UtcNow

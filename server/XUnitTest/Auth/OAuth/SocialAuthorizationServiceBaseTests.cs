@@ -350,6 +350,49 @@ namespace XUnitTest.Auth.OAuth
             result.Error.Should().BeNullOrEmpty();
             _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
             _provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>()), Times.Never);
+            _provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>(), It.IsAny<string?>()), Times.Never);
+        }
+    
+        // ---------- Microsoft: linked identity on the app's own form ----------
+
+        /// <summary>
+        /// The email has an account not linked to this Microsoft identity. The app's own form has no page to prove it
+        /// on, so the sign-in is refused, never completed by the email alone.
+        /// </summary>
+        [Fact]
+        public async Task SocialGrant_UnlinkedAccountForTheEmail_IsRefusedWithAccountLinkRequired()
+        {
+            SetupCallback(ExternalUser());
+            ProvisioningAnswers(SsoProvisioningResult.From(
+                SsoProvisioningOutcome.LinkRequired,
+                new User { ItemId = "u-existing", Active = true, IsVerified = true }));
+
+            var result = await CreateSocial().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be(ExternalIdentityErrors.AccountLinkRequired);
+            result.ErrorDescription.Should().Be(ExternalIdentityErrors.AccountLinkRequiredMessage);
+            result.StatusCode.Should().Be(400);
+            result.AccessToken.Should().BeNullOrEmpty();
+            _tokenManager.Verify(t => t.ManageTokenAsync(
+                It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>(), It.IsAny<StateInfo>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(ExternalIdentityErrors.MicrosoftTokenInvalid, ExternalIdentityErrors.MicrosoftTokenInvalidMessage)]
+        [InlineData(ExternalIdentityErrors.MicrosoftDirectoryNotAllowed, ExternalIdentityErrors.MicrosoftDirectoryNotAllowedMessage)]
+        public async Task SocialGrant_ProviderIdentityNotTrusted_IsReportedAsIs_BeforeAnyLookup(string code, string description)
+        {
+            _cache.Setup(c => c.GetStringValueAsync("state-1")).ReturnsAsync(ValidStateJson());
+            _cache.Setup(c => c.RemoveKeyAsync(It.IsAny<string>())).ReturnsAsync(true);
+            _provider.Setup(p => p.HandleSocialLoginCallback(It.IsAny<StateInfo>()))
+                .ReturnsAsync(new SocialCallbackResult { ExternalUserData = new MicrosoftUserData(), ErrorCode = code, ErrorDescription = description });
+
+            var result = await CreateSocial().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be(code);
+            result.ErrorDescription.Should().Be(description);
+            result.StatusCode.Should().Be(400);
+            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
         }
     }
 }

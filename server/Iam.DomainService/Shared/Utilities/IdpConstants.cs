@@ -77,6 +77,19 @@ namespace Iam.DomainService.Utilities
                 : $"{SsoSignupCookieName}-{tenantId}";
         }
 
+        /// <summary>
+        /// Binds a paused account link ("This email already has an account") to the browser that started it, the same
+        /// way <see cref="SsoSignupCookieName"/> binds a paused sign-up.
+        /// </summary>
+        public const string SsoAccountLinkCookieName = "blocks-sso-link";
+
+        public static string BuildSsoAccountLinkCookieKey(string? tenantId)
+        {
+            return string.IsNullOrWhiteSpace(tenantId)
+                ? SsoAccountLinkCookieName
+                : $"{SsoAccountLinkCookieName}-{tenantId}";
+        }
+
         #endregion
 
         #region Providers / Protocols
@@ -196,6 +209,13 @@ namespace Iam.DomainService.Utilities
         // How long a paused SSO sign-up waits for "Create account" (or "Use a different account"). Same as the
         // OIDC request it resumes, so the request is never the part that expires first.
         public const int OidcSsoSignupConfirmationCacheTtlSeconds = OidcAuthorizationCodeCacheTtlSeconds;
+
+        // How long a paused account link ("confirm it's you") waits for the password, second factor or email code.
+        public const int OidcSsoAccountLinkCacheTtlSeconds = OidcAuthorizationCodeCacheTtlSeconds;
+
+        // Email codes one paused account link may send (the first included), and wrong codes it accepts per code.
+        public const int SsoAccountLinkMaxCodeSends = 5;
+        public const int SsoAccountLinkMaxCodeAttempts = 5;
 
         #endregion
 

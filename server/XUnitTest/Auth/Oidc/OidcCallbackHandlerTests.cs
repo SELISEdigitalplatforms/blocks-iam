@@ -376,7 +376,7 @@ namespace XUnitTest.Auth.Oidc
                     ExternalUserData = new BYOSsoUserData { Email = "u@example.com", FirstName = "U", LastName = "S" }
                 });
 
-            provisioning.Setup(p => p.PreviewAsync(It.IsAny<IExternalUserData>())).ReturnsAsync(preview);
+            provisioning.Setup(p => p.PreviewAsync(It.IsAny<IExternalUserData>(), It.IsAny<string?>())).ReturnsAsync(preview);
             provisioning.Setup(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()))
                 .ReturnsAsync(SsoProvisioningResult.From(SsoProvisioningOutcome.Provisioned, new User { ItemId = "u-new", Active = true }));
 
@@ -429,7 +429,7 @@ namespace XUnitTest.Auth.Oidc
 
             result.RequiresSignupConfirmation.Should().BeFalse();
             result.BlocksUserId.Should().Be("u-new");
-            provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>()), Times.Never);
+            provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>(), It.IsAny<string?>()), Times.Never);
             provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
             confirmations.Verify(c => c.PauseAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<OidcContext>(), It.IsAny<SsoSignupPreview>()), Times.Never);
         }

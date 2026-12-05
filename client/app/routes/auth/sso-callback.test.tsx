@@ -159,6 +159,25 @@ describe("SSOCallbackPage", () => {
       expect(sessionStorage.getItem("oidc-device-return-url")).toBe(deviceReturnUrl);
     });
 
+    it("opens the 'This email already has an account' page, keeping the device page to return to", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            status: "account_link_required",
+            redirect_uri: "/oidc/account-link?link_id=l1&tenant_id=tenant-1",
+          }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      renderAt("/sso/tenant-1/callback?code=c1&state=s1");
+
+      await waitFor(() =>
+        expect(window.location.href).toContain("/oidc/account-link?link_id=l1&tenant_id=tenant-1"),
+      );
+      expect(sessionStorage.getItem("oidc-device-return-url")).toBe(deviceReturnUrl);
+    });
+
     it("falls back to the stashed returnUrl when the callback fails", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,

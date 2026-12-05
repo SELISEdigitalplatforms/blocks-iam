@@ -144,6 +144,19 @@ namespace Authentication.DomainService.Authentication
             return BuildRedirectUri("/oidc/signup-confirmation", parameters);
         }
 
+        /// <summary>The hosted "This email already has an account" page of a paused account link.</summary>
+        public static string BuildSsoAccountLinkUrl(string linkId, string? tenantId)
+        {
+            var parameters = new Dictionary<string, string> { { "link_id", linkId } };
+
+            if (!string.IsNullOrWhiteSpace(tenantId))
+            {
+                parameters["tenant_id"] = tenantId;
+            }
+
+            return BuildRedirectUri("/oidc/account-link", parameters);
+        }
+
         /// <summary>
         /// Link to the signup page for a tenant, used by <c>/api/idp/initiate?flow=signup</c>.
         ///

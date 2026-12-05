@@ -136,6 +136,22 @@ describe("SsoSignupConfirmation", () => {
     expect(h.setAuthenticated).toHaveBeenCalled();
   });
 
+  it("moves on to the account-link page when an account for the email appeared meanwhile", async () => {
+    answers[`POST ${BASE}/confirm`] = {
+      status: 200,
+      body: { status: "account_link_required", redirect_uri: "/oidc/account-link?link_id=l1&tenant_id=tenant-1" },
+    };
+    await renderLoaded();
+
+    fireEvent.click(screen.getByRole("button", { name: /Create account/ }));
+
+    await waitFor(() =>
+      expect(h.navigateToSameOrigin).toHaveBeenCalledWith("/oidc/account-link?link_id=l1&tenant_id=tenant-1"),
+    );
+    expect(h.setAuthenticated).not.toHaveBeenCalled();
+    expect(h.navigateToUrl).not.toHaveBeenCalled();
+  });
+
   it("asks the organization name when one is created, and sends the trimmed name", async () => {
     answers[`GET ${BASE}`] = {
       status: 200,

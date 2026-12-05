@@ -38,6 +38,7 @@ type ErrorBody = { error?: unknown; error_description?: unknown } | null;
 // help, so the person is sent to the standalone error page, which offers the way back to the application.
 const ENDED_ERRORS = new Set(["signup_confirmation_expired", "signup_confirmation_invalid"]);
 const ORGANIZATION_NAME_TAKEN = "organization_name_taken";
+const ACCOUNT_LINK_REQUIRED = "account_link_required";
 
 type Busy = "create" | "switch" | "back" | null;
 
@@ -163,6 +164,14 @@ export const SsoSignupConfirmation = () => {
         organization_name: details?.asks_organization_name ? organizationName.trim() || null : null,
       });
       const body = await readJson(response);
+      // An account for this email appeared meanwhile and must be proven first: nobody is signed in yet.
+      if (response.ok && body?.status === ACCOUNT_LINK_REQUIRED && typeof body.redirect_uri === "string") {
+        if (!navigateToSameOrigin(body.redirect_uri)) {
+          setBusy(null);
+          showEnded(null);
+        }
+        return;
+      }
       if (response.ok) {
         finish(body);
         return;

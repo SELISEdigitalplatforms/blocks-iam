@@ -87,6 +87,10 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IOidcCallbackHandler, OidcCallbackHandler>();
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
             serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
+            serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();
+            serviceCollection.AddSingleton<IExternalIdentityLinkRepository, ExternalIdentityLinkRepository>();
+            serviceCollection.AddSingleton<IMicrosoftOpenIdMetadataProvider, MicrosoftOpenIdMetadataProvider>();
+            serviceCollection.AddSingleton<IMicrosoftIdTokenValidator, MicrosoftIdTokenValidator>();
 
             serviceCollection.AddSingleton<AuthorizationCodeRepository>();
             serviceCollection.AddSingleton<IAuthorizationCodeRepository, RedisAuthorizationCodeStore>();

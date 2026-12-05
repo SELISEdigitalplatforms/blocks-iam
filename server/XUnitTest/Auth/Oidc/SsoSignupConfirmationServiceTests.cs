@@ -547,5 +547,57 @@ namespace XUnitTest.Auth.Oidc
             outcome.Error.Should().Be(SsoSignupConfirmationError.NotThisBrowser);
             PendingStillThere().Should().BeTrue();
         }
+    
+        // ---------- A Microsoft account appearing before "Create account" ----------
+
+        [Fact]
+        public async Task Confirm_MicrosoftAccountAppearedMeanwhile_MovesToTheLinkStep_WithoutSigningIn()
+        {
+            var pending = new PendingSsoSignup
+            {
+                SecretHash = SsoSignupConfirmationService.Hash(Secret),
+                TenantId = TenantId,
+                Provider = "microsoft",
+                ExternalUser = PendingExternalUser.From(new BYOSsoUserData
+                {
+                    Email = "jane@acme.com",
+                    ExternalProviderUserId = "oid-1",
+                    ExternalIssuer = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+                }),
+                Context = Context(),
+                CreatedAt = DateTime.UtcNow
+            };
+            _store[SsoSignupConfirmationService.CacheKey(ConfirmationId)] = JsonSerializer.Serialize(pending);
+            var appeared = new User { ItemId = "u-appeared", Active = true };
+            IExternalUserData? handed = null;
+            _provisioning.Setup(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "microsoft", It.IsAny<string?>()))
+                .Callback<IExternalUserData, string, string?>((u, _, _) => handed = u)
+                .ReturnsAsync(SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, appeared));
+            var accountLinks = new Mock<ISsoAccountLinkService>();
+            accountLinks.Setup(a => a.PauseAsync(It.IsAny<IExternalUserData>(), "microsoft", It.IsAny<OidcContext>(), appeared))
+                .ReturnsAsync(new SsoAccountLinkPause { LinkId = "link-1", Secret = "link-secret", TenantId = TenantId });
+            var service = new SsoSignupConfirmationService(
+                _cache.Object, _authRepo.Object, _provisioning.Object, _authService.Object,
+                new FakeLoginPolicy(), _tenants.Object, NullLogger<SsoSignupConfirmationService>.Instance, accountLinks.Object);
+
+            var outcome = await service.ConfirmAsync(ConfirmationId, null, Http().Request, Http().Response);
+
+            outcome.IsSuccess.Should().BeTrue();
+            outcome.Value!.AccountLink!.LinkId.Should().Be("link-1");
+            outcome.Value.UserId.Should().BeEmpty("nobody is signed in by the email");
+            handed!.ExternalIssuer.Should().Be(pending.ExternalUser.ExternalIssuer, "the paused identity keeps its verified issuer");
+        }
+
+        [Fact]
+        public async Task Confirm_LinkRequired_WithoutTheLinkStep_IsRefused()
+        {
+            StorePending();
+            _provisioning.Setup(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, new User { ItemId = "u", Active = true }));
+
+            var outcome = await Create().ConfirmAsync(ConfirmationId, null, Http().Request, Http().Response);
+
+            outcome.Error.Should().Be(SsoSignupConfirmationError.AccountLinkRequired);
+        }
     }
 }

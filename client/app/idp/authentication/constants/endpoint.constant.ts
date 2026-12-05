@@ -23,6 +23,9 @@ export const AUTH_ENDPOINTS = {
   // The "No account for this email yet" step of a hosted SSO sign-in: GET details, POST {id}/confirm,
   // POST {id}/switch-account, DELETE {id}.
   OIDC_SIGNUP_CONFIRMATIONS: `/api/oidc/signup-confirmations`,
+  // "This email already has an account": GET details, POST {id}/password, POST {id}/code, POST {id}/code/verify,
+  // POST {id}/mfa, POST {id}/switch-account, DELETE {id}.
+  OIDC_ACCOUNT_LINKS: `/api/oidc/account-links`,
   TOKEN_EXCHANGE: `/api/token/exchange`,
   GET_LOGIN_OPTIONS: `/api/auth/login-options`,
   SIGNUP: `/api/auth/signup`,
