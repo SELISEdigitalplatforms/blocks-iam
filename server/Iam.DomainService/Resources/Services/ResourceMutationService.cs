@@ -24,6 +24,7 @@ namespace Iam.DomainService.Resources
         private const string DefaultOrganizationId = "default";
         private const string ItemIdKey = "ItemId";
         private const string ArchivedKey = "archived";
+        private const string ForbiddenKey = "forbidden";
         private const string UpdateAction = "update";
         private const string DeleteAction = "delete";
 
@@ -95,7 +96,7 @@ namespace Iam.DomainService.Resources
 
         public async Task<BaseMutationResponse> CreatePermissionAsync(CreatePermissionRequest command)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/create"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/create"))
             {
                 return GrantNotAllowed();
             }
@@ -108,7 +109,7 @@ namespace Iam.DomainService.Resources
                     IsSuccess = false,
                     Errors = new Dictionary<string, string>
                     {
-                        { "forbidden", "Not allowed to create permission in this organization" }
+                        { ForbiddenKey, "Not allowed to create permission in this organization" }
                     }
                 };
             }
@@ -242,7 +243,7 @@ namespace Iam.DomainService.Resources
             if (!IsDefaultOrgScope(organizationId) && !await IsMultiOrgEnabledAsync())
             {
                 _logger.LogInformation("Role creation end -- Multi Org Disabled");
-                return Failure("forbidden", "Multi_Org_Required_For_Organization_Role");
+                return Failure(ForbiddenKey, "Multi_Org_Required_For_Organization_Role");
             }
 
             var nameOrSlugFailure = await CheckRoleNameAndSlugAsync(command, organizationId);
@@ -418,7 +419,7 @@ namespace Iam.DomainService.Resources
 
         public async Task<BaseMutationResponse> UpdatePermissionAsync(string id, UpdatePermissionRequest command)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/update"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/update"))
             {
                 return GrantNotAllowed();
             }
@@ -431,7 +432,7 @@ namespace Iam.DomainService.Resources
                     IsSuccess = false,
                     Errors = new Dictionary<string, string>
                     {
-                        { "forbidden", "Not allowed to update permission in this organization" }
+                        { ForbiddenKey, "Not allowed to update permission in this organization" }
                     }
                 };
             }
@@ -449,6 +450,15 @@ namespace Iam.DomainService.Resources
                         { ItemIdKey, "Permission_Not_Found" }
                     }
                 };
+            }
+
+            // Root tenant: renaming a manage permission's resource would strip the platform admin
+            // of its power to manage the tenant, so such an edit is refused. Checked on the edit as
+            // proposed, before anything else in the request is looked at.
+            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(ProposedPermission(permission, command), archived: false))
+            {
+                _logger.LogInformation("Permission update end -- Would Remove The Last Top Power");
+                return GrantNotAllowed();
             }
 
             var validationResult = await _updatepPermissionValidator.ValidateAsync(command);
@@ -544,35 +554,16 @@ namespace Iam.DomainService.Resources
             };
         }
 
-        public async Task<BaseMutationResponse> ArchivePermissionAsync(string id, bool confirmRevokeFromUsers = false)
+        /// <summary>Why <paramref name="permission"/> cannot be archived by this caller; null when it can.</summary>
+        private BaseMutationResponse? RefuseArchiveOf(Permission permission)
         {
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("permissions/delete"))
-            {
-                return GrantNotAllowed();
-            }
-
-            var blocksContext = BlocksContext.GetContext();
-            if (!IsDefaultOrgScope(blocksContext?.OrganizationId))
-            {
-                return Failure("forbidden", "Not_Allowed_To_Archive_Permission_Outside_Default_Organization");
-            }
-
-            _logger.LogInformation("Permission archive start");
-
-            var permission = await _resourceRepository.GetPermissionByIdAsync(id);
-            if (permission == null)
-            {
-                _logger.LogInformation("Permission archive end -- Not Found");
-                return Failure(ItemIdKey, "Permission_Not_Found");
-            }
-
             // GetPermissionByIdAsync matches on ItemId alone, so a default-org caller can reach a
             // copied organization's record directly. Archiving it here would bypass the
             // propagation-driven archive of copies, so it is refused.
             if (!IsDefaultOrgScope(permission.OrganizationId))
             {
                 _logger.LogInformation("Permission archive end -- Not A Default Organization Record");
-                return Failure("forbidden", "Permission_Not_A_Default_Organization_Record");
+                return Failure(ForbiddenKey, "Permission_Not_A_Default_Organization_Record");
             }
 
             if (permission.IsArchived)
@@ -584,7 +575,56 @@ namespace Iam.DomainService.Resources
             if (permission.IsBuiltIn && !_identityAccessManagementService.IsRoot())
             {
                 _logger.LogInformation("Permission archive end -- Built In Requires Root Tenant");
-                return Failure("forbidden", "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+                return Failure(ForbiddenKey, "Only_Root_Tenant_Can_Archive_Built_In_Permission");
+            }
+
+            return null;
+        }
+
+        /// <summary>The permission as <paramref name="command"/> would leave it, for the access grant guard.</summary>
+        private static Permission ProposedPermission(Permission stored, UpdatePermissionRequest command) => new()
+        {
+            ItemId = stored.ItemId,
+            Name = stored.Name,
+            Resource = string.IsNullOrWhiteSpace(command.Resource) ? stored.Resource : command.Resource.ToLower(),
+            OrganizationId = stored.OrganizationId,
+            Roles = stored.Roles,
+            IsArchived = stored.IsArchived,
+        };
+
+        public async Task<BaseMutationResponse> ArchivePermissionAsync(string id, bool confirmRevokeFromUsers = false)
+        {
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("permissions/delete"))
+            {
+                return GrantNotAllowed();
+            }
+
+            var blocksContext = BlocksContext.GetContext();
+            if (!IsDefaultOrgScope(blocksContext?.OrganizationId))
+            {
+                return Failure(ForbiddenKey, "Not_Allowed_To_Archive_Permission_Outside_Default_Organization");
+            }
+
+            _logger.LogInformation("Permission archive start");
+
+            var permission = await _resourceRepository.GetPermissionByIdAsync(id);
+            if (permission == null)
+            {
+                _logger.LogInformation("Permission archive end -- Not Found");
+                return Failure(ItemIdKey, "Permission_Not_Found");
+            }
+
+            var refusal = RefuseArchiveOf(permission);
+            if (refusal is not null)
+            {
+                return refusal;
+            }
+
+            // Root tenant: the platform admin must not archive away its own power to manage it.
+            if (!await _accessGrant.AuthorizePermissionChangeIfWiredAsync(permission, archived: true))
+            {
+                _logger.LogInformation("Permission archive end -- Would Remove The Last Top Power");
+                return GrantNotAllowed();
             }
 
             // Only User.Permissions is scrubbed here, and only under consent. Permission.Roles is
@@ -797,7 +837,7 @@ namespace Iam.DomainService.Resources
             if (role.CreatedFromDefault && !IsDefaultOrgScope(role.OrganizationId))
             {
                 _logger.LogInformation("Role archive end -- Default Copied Role");
-                return Failure("forbidden", "Can_Not_Archive_Default_Copied_Role");
+                return Failure(ForbiddenKey, "Can_Not_Archive_Default_Copied_Role");
             }
 
             // Compared for every caller, including default-organization ones. GetRoleByIdAsync has
@@ -806,7 +846,7 @@ namespace Iam.DomainService.Resources
             if (role.OrganizationId != callerOrganizationId)
             {
                 _logger.LogInformation("Role archive end -- Role Belongs To Another Organization");
-                return Failure("forbidden", "Not_Allowed_To_Archive_Role_From_Another_Organization");
+                return Failure(ForbiddenKey, "Not_Allowed_To_Archive_Role_From_Another_Organization");
             }
 
             if (role.IsArchived)
@@ -1105,7 +1145,7 @@ namespace Iam.DomainService.Resources
             if (!IsInTokenOrganizationScope(role.OrganizationId))
             {
                 ResourceMutationLog.RoleUpdateOutsideTokenOrganization(_logger, role.ItemId);
-                return Failure("forbidden", "Not_Allowed_To_Update_Role_From_Another_Organization");
+                return Failure(ForbiddenKey, "Not_Allowed_To_Update_Role_From_Another_Organization");
             }
 
             if (role.CreatedFromDefault && !IsDefaultOrgScope(role.OrganizationId))
@@ -1114,7 +1154,7 @@ namespace Iam.DomainService.Resources
                 {
                     Errors = new Dictionary<string, string>
                         {
-                            { "forbidden", "Can_Not_Change_Default_role" }
+                            { ForbiddenKey, "Can_Not_Change_Default_role" }
                         }
                 };
             }
@@ -2311,22 +2351,26 @@ namespace Iam.DomainService.Resources
             var blocksContext = BlocksContext.GetContext();
             var contextUserId = blocksContext?.UserId;
             var createdByUserId = creatorId ?? contextUserId;
+            // Who the record names as its author. Unlike createdByUserId (a user, or blank) this may be
+            // "client:<id>", so it must not feed the membership grant, the activity or the queue below.
+            var recordedCreator = creatorId ?? RecordedActorId(blocksContext);
             var organization = new Organization
             {
                 ItemId = Guid.NewGuid().ToString(),
-                CreatedBy = createdByUserId,
+                CreatedBy = recordedCreator,
                 CreatedDate = DateTime.UtcNow,
                 Name = request.Name,
                 DefaultRoleForMembers = request.DefaultRoleForMembers,
                 DefaultPermissionsForMembers = request.DefaultPermissionsForMembers,
                 LastUpdatedDate = DateTime.UtcNow,
-                LastUpdatedBy = createdByUserId,
+                LastUpdatedBy = recordedCreator,
                 Description = request.Description,
                 Email = request.Email,
                 PhoneNumber = request.PhoneNumber,
                 WebsiteUrl = request.WebsiteUrl,
                 Addresses = request.Addresses,
                 Attributes = AttributeNormalizer.Normalize(request.Attributes, AttributePolicy.Internal),
+                Tags = NormalizeTags(request.Tags),
             };
 
             // Branding and localisation are applied through the same guard the update path uses,
@@ -2387,6 +2431,35 @@ namespace Iam.DomainService.Resources
 
             return new BaseMutationResponse { IsSuccess = true, ItemId = organization.ItemId };
         }
+
+        /// <summary>
+        /// The id an organization records in <c>CreatedBy</c> / <c>LastUpdatedBy</c> for the caller:
+        /// its user id, or <c>client:&lt;clientId&gt;</c> for a client-credentials token. That token
+        /// carries no <c>user_id</c> claim, so its <c>UserId</c> is empty and the record would otherwise
+        /// name nobody. The prefix is <see cref="GrantCaller.ClientCallerPrefix"/>, so it never equals a
+        /// user id. A call with neither (workers, no context) keeps whatever <c>UserId</c> it has.
+        /// </summary>
+        private static string? RecordedActorId(BlocksContext? context)
+        {
+            if (context is null || !string.IsNullOrWhiteSpace(context.UserId) || string.IsNullOrWhiteSpace(context.ClientId))
+            {
+                return context?.UserId;
+            }
+
+            return GrantCaller.ClientCallerPrefix + context.ClientId;
+        }
+
+        /// <summary>
+        /// An organization's tags as stored: blanks dropped, the rest trimmed and de-duplicated
+        /// (ordinal), order kept. Null reads as none. Same rule as the Genesis key-value store's tags.
+        /// </summary>
+        private static List<string> NormalizeTags(IEnumerable<string?>? tags) =>
+            tags is null
+                ? []
+                : tags.Where(tag => !string.IsNullOrWhiteSpace(tag))
+                      .Select(tag => tag!.Trim())
+                      .Distinct(StringComparer.Ordinal)
+                      .ToList();
 
         /// <summary>
         /// Adds the caller who just created an organization to it, so the organization does not
@@ -2739,9 +2812,8 @@ namespace Iam.DomainService.Resources
                 }
             }
 
-            var userId = BlocksContext.GetContext()?.UserId;
             organization.LastUpdatedDate = DateTime.UtcNow;
-            organization.LastUpdatedBy = userId;
+            organization.LastUpdatedBy = RecordedActorId(BlocksContext.GetContext());
 
             ApplyProperty(request.Name, value => organization.Name = value, v => !string.IsNullOrWhiteSpace(v));
             ApplyProperty(request.Description, value => organization.Description = value, v => !string.IsNullOrWhiteSpace(v));
@@ -2766,6 +2838,12 @@ namespace Iam.DomainService.Resources
             if (request.Attributes is not null)
             {
                 organization.Attributes = AttributeNormalizer.Normalize(request.Attributes, AttributePolicy.Internal);
+            }
+            // Same tri-state as Attributes: null keeps, [] clears. Both clients' update bodies
+            // (blocks-os, IAM SPA) send only name/isEnable, so an omitted list never wipes tags.
+            if (request.Tags is not null)
+            {
+                organization.Tags = NormalizeTags(request.Tags);
             }
             ApplyProperty(request.Theme, value => organization.Theme = value, v => v != null);
             ApplyProperty(request.LogoUrl, value => organization.LogoUrl = value, v => !string.IsNullOrWhiteSpace(v));
@@ -2986,7 +3064,7 @@ namespace Iam.DomainService.Resources
             ArgumentNullException.ThrowIfNull(request);
 
             // R6: tenant configuration belongs to the system user.
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("organizations/config"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("organizations/config"))
             {
                 return new BaseResponse { IsSuccess = false, Errors = AccessGrantErrors.Create() };
             }
@@ -3433,7 +3511,7 @@ namespace Iam.DomainService.Resources
                     "Rejected a role/permission write: organization '{OrganizationId}' has no document.",
                     scope.OrganizationId);
 
-                return (null, Failure("forbidden", "Organization_Not_Found"));
+                return (null, Failure(ForbiddenKey, "Organization_Not_Found"));
             }
 
             if (organization.IsDisabled)
@@ -3442,7 +3520,7 @@ namespace Iam.DomainService.Resources
                     "Rejected a role/permission write: organization '{OrganizationId}' is disabled.",
                     scope.OrganizationId);
 
-                return (null, Failure("forbidden", "Organization_Disabled"));
+                return (null, Failure(ForbiddenKey, "Organization_Disabled"));
             }
 
             return (scope.OrganizationId, null);

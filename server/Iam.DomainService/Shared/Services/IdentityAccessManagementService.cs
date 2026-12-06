@@ -11,7 +11,6 @@ namespace Iam.DomainService.Services
 {
     public class IdentityAccessManagementService : IIdentityAccessManagementService
     {
-        private const string DefaultMailLanguage = "en-US";
 
         private readonly ILogger<IdentityAccessManagementService> _logger;
         private readonly ITenants _tenants;
@@ -115,8 +114,7 @@ namespace Iam.DomainService.Services
                 Cc = Array.Empty<string>(),
                 Bcc = Array.Empty<string>(),
                 BodyDataContext = bodyContext,
-                // A blank language is rejected by the mail service, so it falls back like null does.
-                Language = string.IsNullOrWhiteSpace(user.Language) ? DefaultMailLanguage : user.Language,
+                Language = await MailLanguageOfAsync(user),
                 Purpose = emailPurpose,
                 To = new string[] { to }
             };
@@ -149,6 +147,12 @@ namespace Iam.DomainService.Services
         }
 
 
+        /// <summary>The user's language, else the project default language, else "en-US".</summary>
+        private async Task<string> MailLanguageOfAsync(User user) =>
+            string.IsNullOrWhiteSpace(user.Language)
+                ? LanguageDefaults.ProjectDefault(await _userRepository.GetIamConfigurationAsync())
+                : user.Language;
+
         public async Task<bool> SendAccountActivationEmailAsync(User user, string mailPurpose)
         {
             var sendMailCommand = new SendMail
@@ -165,7 +169,7 @@ namespace Iam.DomainService.Services
                     { "CreatedUser.LastName" , user.LastName},
                     { "CreatedUser.Email" , user.Email},
                 },
-                Language = user.Language ?? DefaultMailLanguage,
+                Language = await MailLanguageOfAsync(user),
                 Purpose = string.IsNullOrWhiteSpace(mailPurpose) ? "AccountActivated" : mailPurpose,
                 To = new string[] { NormalizeEmail(user.Email) }
             };

@@ -47,6 +47,18 @@ namespace Authentication.DomainService.OAuth.Services
             var externalUser = socialCallbackResult.ExternalUserData;
             await _cacheClient.RemoveKeyAsync(request.State!);
 
+            // The provider answered, but its identity could not be trusted (Microsoft's token failed validation, or
+            // its directory is not allowed). Said as it is: 400, so the app shows it rather than restarting sign-in.
+            if (!string.IsNullOrWhiteSpace(socialCallbackResult.ErrorCode))
+            {
+                return new TokenResponse
+                {
+                    Error = socialCallbackResult.ErrorCode,
+                    ErrorDescription = socialCallbackResult.ErrorDescription,
+                    StatusCode = 400
+                };
+            }
+
             NormalizeExternalUserEmail(externalUser);
             externalUser.Email = NormalizeEmail(externalUser.Email);
 

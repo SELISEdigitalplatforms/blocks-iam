@@ -30,7 +30,7 @@ vi.mock("@blocks-idp/authentication/pages/oidc/oidc-auth-shell", () => ({
   useOidcAuthAnimation: () => null,
 }));
 vi.mock("../login/sso-signin", () => ({
-  SsoSignin: () => <div data-testid="sso-signin" />,
+  SsoSignin: ({ intent }: { intent?: string }) => <div data-testid="sso-signin" data-intent={intent} />,
 }));
 
 import { SignupForm } from "./signup-form";
@@ -116,6 +116,14 @@ describe("SignupForm", () => {
       loginOption: { ssoInfo: [{ provider: "google" }] } as unknown as Parameters<typeof SignupForm>[0]["loginOption"],
     });
     expect(screen.getByTestId("sso-signin")).toBeInTheDocument();
+  });
+
+  it("marks its social buttons as a sign-up, so no 'No account yet' question is asked", () => {
+    renderForm({
+      ssoSignUpEnabled: true,
+      loginOption: { ssoInfo: [{ provider: "google" }] } as unknown as Parameters<typeof SignupForm>[0]["loginOption"],
+    });
+    expect(screen.getByTestId("sso-signin")).toHaveAttribute("data-intent", "signup");
   });
 
   it("submits the registration and navigates to the confirmation page", async () => {

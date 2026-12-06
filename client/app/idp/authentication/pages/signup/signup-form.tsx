@@ -528,7 +528,8 @@ export const SignupForm = ({
       )}
 
       {showSocialLogin && loginOption && (
-        <SsoSignin loginOption={loginOption} />
+        // On the sign-up page the person has already said they want an account: no "No account yet" question.
+        <SsoSignin loginOption={loginOption} intent="signup" />
       )}
     </div>
   );

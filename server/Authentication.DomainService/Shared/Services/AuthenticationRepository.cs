@@ -557,6 +557,56 @@ namespace Authentication.DomainService.Services
                 "AuthenticationRepository.UpdateAuthenticationConfigurationAsync");
         }
 
+        // The genesis IdentityConfiguration does not map DefaultLanguage, so it is read through IAM's own
+        // view of the same document and written with a single-field $set (no genesis package release).
+        private const string IdentityConfigurationsCollectionName = "IdentityConfigurations";
+
+        public async Task<string?> GetDefaultLanguageAsync()
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            var configuration = await _dataAccess.FindFirstAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Empty,
+                "AuthenticationRepository.GetDefaultLanguageAsync");
+            return configuration?.DefaultLanguage;
+        }
+
+        public async Task UpdateDefaultLanguageAsync(ObjectId configurationId, string defaultLanguage)
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            await _dataAccess.UpdateOneAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Eq("_id", configurationId),
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Update.Set(x => x.DefaultLanguage, defaultLanguage),
+                "AuthenticationRepository.UpdateDefaultLanguageAsync");
+        }
+
+        // Same route as DefaultLanguage: not mapped by the genesis IdentityConfiguration, so read through IAM's
+        // view and written with a single-field $set. An unset value allows automatic creation.
+        public async Task<bool> GetConfirmSsoSignUpAsync()
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            var configuration = await _dataAccess.FindFirstAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Empty,
+                "AuthenticationRepository.GetConfirmSsoSignUpAsync");
+            return configuration?.ConfirmSsoSignUp ?? false;
+        }
+
+        public async Task UpdateConfirmSsoSignUpAsync(ObjectId configurationId, bool confirmSsoSignUp)
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            await _dataAccess.UpdateOneAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Eq("_id", configurationId),
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Update.Set(x => x.ConfirmSsoSignUp, confirmSsoSignUp),
+                "AuthenticationRepository.UpdateConfirmSsoSignUpAsync");
+        }
+
         public async Task<OidcClientRegistration> GetOidcClientRegistrationAsync(string clientId)
         {
             var collection = GetCollectionByName<OidcClientRegistration>(OidcClientRegistrationsCollectionName);

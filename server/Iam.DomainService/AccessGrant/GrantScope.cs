@@ -13,9 +13,19 @@ namespace Iam.DomainService.AccessGrant
     /// The client credential behind a client-credentials token with no user; empty for a user or
     /// the system user.
     /// </param>
-    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "")
+    /// <param name="IsRootTenantUser">
+    /// True for a signed-in user calling the root tenant (Blocks Cloud) over IAM's API, impersonated
+    /// or not. Root has only the <c>default</c> organization, so without this every console user
+    /// would be the system user there and no rule would apply. Such a caller follows the rules like
+    /// any organization member, and only a top user among them may do the system-only actions (R6).
+    /// </param>
+    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "", bool IsRootTenantUser = false)
     {
-        private const string ClientCallerPrefix = "client:";
+        /// <summary>
+        /// Prefix that marks an id as a client credential rather than a user, wherever a client caller
+        /// has to be named in a user-id slot (logs, R3, a record's <c>CreatedBy</c>).
+        /// </summary>
+        public const string ClientCallerPrefix = "client:";
 
         /// <summary>True when the caller is a client credential, not a user.</summary>
         public bool IsClient => !string.IsNullOrWhiteSpace(ClientId);

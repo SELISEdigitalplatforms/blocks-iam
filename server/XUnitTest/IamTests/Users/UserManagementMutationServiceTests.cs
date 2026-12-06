@@ -409,6 +409,33 @@ namespace XUnitTest.IamTests.Users
             command.Permissions.Should().Contain("read");
         }
 
+        [Theory]
+        [InlineData(null, "de-CH", "de-CH")]
+        [InlineData("  ", "de-CH", "de-CH")]
+        [InlineData(null, null, "en-US")]
+        [InlineData("fr-FR", "de-CH", "fr-FR")]
+        public async Task ProcessCreateUser_Language_FallsBackToProjectDefault(string? requested, string? projectDefault, string expected)
+        {
+            _userRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { DefaultLanguage = projectDefault });
+
+            await Create().ProcessCreateUserAsync(new CreateUserRequest { Email = "lang@test.com", Language = requested });
+
+            _userRepo.Verify(r => r.CreateUserAsync(It.Is<User>(u => u.Language == expected)), Times.Once);
+        }
+
+        [Fact]
+        public async Task ProcessSsoUser_NoLanguage_UsesProjectDefaultLanguage()
+        {
+            _userRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { DefaultLanguage = "de-CH" });
+
+            await Create().ProcessSsoUserAsync(new CreateUserViaSsoRequest
+            {
+                Email = "sso-lang@test.com", Platform = "github", OrganizationId = "default"
+            });
+
+            _userRepo.Verify(r => r.CreateUserAsync(It.Is<User>(u => u.Language == "de-CH")), Times.Once);
+        }
+
         [Fact]
         public void MapUser_NoPassword_LeavesPasswordEmpty_AndPendingVerification()
         {

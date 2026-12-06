@@ -61,9 +61,15 @@ namespace XUnitTest.TestSupport
 
         public HashSet<string> PolicyRoles { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// The API host's request accessor; null (the default) reads as a worker or a test with no
+        /// live request. Set it to a request to exercise the root-tenant rules.
+        /// </summary>
+        public Microsoft.AspNetCore.Http.IHttpContextAccessor? Http { get; set; }
+
         public AccessGrantService Service() =>
             new(Repository.Object, Tenants.Object, Iam.Object, Logger,
-                new GrantAuthorizationService(LegacyResources.Object), Terminator.Object, Stamps.Object);
+                new GrantAuthorizationService(LegacyResources.Object), Terminator.Object, Stamps.Object, Http);
 
         public AccessGrantTestKit WithRole(string slug, string? parent = null, string organizationId = Org)
         {

@@ -425,5 +425,113 @@ namespace XUnitTest.Mfa.EmailOTP
             first.IsValid.Should().BeTrue();
             second.IsValid.Should().BeFalse();
         }
+
+        // ---------- A code sent with a chosen template (account verification) ----------
+
+        [Fact]
+        public async Task GenerateWithTemplateAsync_SendsInThatTemplate_NotTheMfaTemplate()
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            var user = new UserInfo { ItemId = "u1", Email = "u1@e.com", Language = "en-US" };
+            string? storedValue = null;
+            cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, v, _) => storedValue = v)
+                .ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration { MfaTemplate = new MfaTemplate { TemplateName = "CustomTemplate" } });
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.GenerateWithTemplateAsync(user, "AccountVerification");
+
+            result.IsSuccess.Should().BeTrue();
+            result.MfaId.Should().NotBeNullOrEmpty();
+            captured!.Payload.Purpose.Should().Be("AccountVerification");
+            captured.Payload.To.Should().ContainSingle().Which.Should().Be("u1@e.com");
+            captured.Payload.BodyDataContext.Should().ContainKey("TwoFactorCode");
+            MfaAuthenticationContext.Deserialize(storedValue!).MailPurpose.Should().Be("AccountVerification");
+            config.Verify(c => c.GetAsync(), Times.Never);
+        }
+
+        [Fact]
+        public async Task GenerateAsync_KeepsNoTemplateOnTheCode()
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            string? storedValue = null;
+            cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, v, _) => storedValue = v)
+                .ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration());
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>())).Returns(Task.CompletedTask);
+
+            await service.GenerateAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" });
+
+            MfaAuthenticationContext.Deserialize(storedValue!).MailPurpose.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task ResendAsync_OfACodeSentInATemplate_ResendsInThatTemplate()
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            var context = MfaAuthenticationContext.Create("m1", "u1", UserMfaType.Email);
+            context.LastSentUtc = DateTime.UtcNow.AddSeconds(-120);
+            context.MailPurpose = "AccountVerification";
+            cache.Setup(c => c.KeyExistsAsync("m1")).ReturnsAsync(true);
+            cache.Setup(c => c.GetStringValueAsync("m1")).ReturnsAsync(context.Sterilize());
+            string? storedValue = null;
+            cache.Setup(c => c.AddStringValueAsync("m1", It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, v, _) => storedValue = v)
+                .ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration { MfaTemplate = new MfaTemplate { TemplateName = "CustomTemplate" } });
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com", Language = "en-US" });
+
+            result.IsSuccess.Should().BeTrue();
+            captured!.Payload.Purpose.Should().Be("AccountVerification");
+            MfaAuthenticationContext.Deserialize(storedValue!).MailPurpose.Should().Be("AccountVerification");
+        }
+
+        [Fact]
+        public async Task ResendAsync_OfACodeWrittenBeforeTemplatesWereKept_UsesTheMfaTemplate()
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            var context = MfaAuthenticationContext.Create("m1", "u1", UserMfaType.Email);
+            context.LastSentUtc = DateTime.UtcNow.AddSeconds(-120);
+            // The JSON a code written before this field existed has: no MailPurpose at all.
+            var legacy = System.Text.Json.Nodes.JsonNode.Parse(context.Sterilize())!.AsObject();
+            legacy.Remove(nameof(MfaAuthenticationContext.MailPurpose));
+            cache.Setup(c => c.KeyExistsAsync("m1")).ReturnsAsync(true);
+            cache.Setup(c => c.GetStringValueAsync("m1")).ReturnsAsync(legacy.ToJsonString());
+            cache.Setup(c => c.AddStringValueAsync("m1", It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration());
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com" });
+
+            result.IsSuccess.Should().BeTrue();
+            captured!.Payload.Purpose.Should().Be("MfaViaEmail");
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("  ")]
+        public async Task GenerateWithTemplateAsync_WithoutATemplate_Throws(string template)
+        {
+            var service = CreateService(out _, out _, out var message);
+
+            var act = () => service.GenerateWithTemplateAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" }, template);
+
+            await act.Should().ThrowAsync<ArgumentException>();
+            message.Verify(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()), Times.Never);
+        }
+
     }
 }

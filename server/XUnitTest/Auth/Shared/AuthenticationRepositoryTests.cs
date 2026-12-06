@@ -70,6 +70,17 @@ namespace XUnitTest.Auth.Shared
 
         private static User MakeUser(string id = "u1") => new() { ItemId = id, Email = "user@x.com", UserName = "user" };
 
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        public async Task GetConfirmSsoSignUpAsync_UsesProjectChoice(bool? stored, bool expected)
+        {
+            Register(new[] { new Iam.DomainService.Dtos.IamConfiguration { ConfirmSsoSignUp = stored } });
+
+            (await Sut().GetConfirmSsoSignUpAsync()).Should().Be(expected);
+        }
+
         [Fact]
         public async Task GetUserByEmailAsync_NormalizesAndReturnsMatch()
         {
