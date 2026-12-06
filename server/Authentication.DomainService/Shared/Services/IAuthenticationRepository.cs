@@ -88,7 +88,7 @@ namespace Authentication.DomainService.Services
 
         /// <summary>
         /// Whether a hosted SSO sign-in with no account asks before creating one
-        /// (IdentityConfigurations.ConfirmSsoSignUp). A value never saved reads as true.
+        /// (IdentityConfigurations.ConfirmSsoSignUp). A value never saved reads as false.
         /// </summary>
         Task<bool> GetConfirmSsoSignUpAsync();
 

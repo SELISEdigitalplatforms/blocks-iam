@@ -7,8 +7,7 @@ namespace XUnitTest.IamTests.Shared
 {
     /// <summary>
     /// IdentityConfigurations.ConfirmSsoSignUp is read through IAM's own view of the document. A project that
-    /// never saved it has no field at all, which must read as "not set" (the repository then asks, true), never
-    /// as false, which would silently keep today's auto-create.
+    /// never saved it has no field at all. The repository treats the missing value as automatic creation.
     /// </summary>
     public class IamConfigurationConfirmSsoSignUpTests
     {

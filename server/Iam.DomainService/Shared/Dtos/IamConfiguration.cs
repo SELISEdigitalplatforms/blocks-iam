@@ -54,7 +54,7 @@ namespace Iam.DomainService.Dtos
 
         /// <summary>
         /// Whether a hosted SSO sign-in that finds no account asks the person before one is created
-        /// ("No account for this email yet"). Null means never saved, which is treated as true (ask).
+        /// ("No account for this email yet"). Null means never saved, which is treated as false (create automatically).
         /// Only sign-ins started from the log in page are asked; the sign-up page never is. Like
         /// <see cref="DefaultLanguage"/>, the genesis IdentityConfiguration does not map it, so IAM
         /// reads it through this view and writes it with its own $set.
