@@ -767,6 +767,63 @@
             so it falls through to the redirects above.
             </summary>
         </member>
+        <member name="F:Blocks.Api.Controllers.AuthorizationController.SignupConfirmationRequiredStatus">
+            <summary>The JSON answer's <c>status</c> when a JSON caller of the callback must open the confirmation page.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.GetSsoSignupConfirmation(System.String)">
+            <summary>What the "No account for this email yet" page shows. Only the browser holding the pause's cookie gets it.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.ConfirmSsoSignup(System.String,Authentication.DomainService.Oidc.Contracts.ConfirmSsoSignupRequest)">
+            <summary>
+            "Create account": creates the user, then finishes the paused OIDC request. Answers JSON (the page fetches
+            it): <c>{ redirect_uri }</c> for an application, <c>{ success: true }</c> for a device-flow client.
+            </summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SwitchSsoSignupAccount(System.String)">
+            <summary>
+            "Use a different account": drops the pause and starts the same provider again for the same OIDC request,
+            asking it for its account chooser. Answers <c>{ authorizationUrl }</c> as the social initiate does.
+            </summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.CancelSsoSignupConfirmation(System.String)">
+            <summary>"Back to log in": drops the pause. Nothing was written, so there is nothing else to undo.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SignupConfirmationFailure(Authentication.DomainService.Oidc.Services.SsoSignupConfirmationError,System.String)">
+            <summary>The OIDC <c>{ error, error_description }</c> shape, as the other /oidc endpoints answer.</summary>
+        </member>
+        <member name="F:Blocks.Api.Controllers.AuthorizationController.AccountLinkRequiredStatus">
+            <summary>The JSON <c>status</c> when a JSON caller must open the account-link page.</summary>
+        </member>
+        <member name="F:Blocks.Api.Controllers.AuthorizationController.AccountLinkMfaRequiredStatus">
+            <summary>The JSON <c>status</c> when the account's second factor is the next step.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.GetSsoAccountLink(System.String)">
+            <summary>What the "This email already has an account" page shows. Only the browser holding the link's cookie gets it.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkPassword(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest)">
+            <summary>
+            The account's password. Answers <c>{ status: "mfa_required", mfa_type }</c> when the account's second factor is
+            next, otherwise links and finishes the paused OIDC request (<c>{ redirect_uri }</c> or <c>{ success: true }</c>).
+            </summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SendSsoAccountLinkCode(System.String)">
+            <summary>Sends (or re-sends) a code to the account's email. Answers <c>{ sent: true }</c>.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkCode(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest)">
+            <summary>The emailed code. Answers like <see cref="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkPassword(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest)"/>.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkMfa(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest)">
+            <summary>The account's second factor, after the password or email code. Links and finishes the OIDC request.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.SwitchSsoAccountLinkAccount(System.String)">
+            <summary>"Use a different Microsoft account": answers <c>{ authorizationUrl }</c> as the social initiate does.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.CancelSsoAccountLink(System.String)">
+            <summary>"Back to log in": drops the pause. Nothing was linked, so there is nothing else to undo.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.AccountLinkFailure(Authentication.DomainService.Oidc.Services.SsoAccountLinkError,System.String,System.Nullable{System.Int32})">
+            <summary>The OIDC <c>{ error, error_description }</c> shape, as the other /oidc endpoints answer.</summary>
+        </member>
         <!-- Badly formed XML comment ignored for member "T:Blocks.Api.Controllers.IdpSessionController" -->
         <member name="M:Blocks.Api.Controllers.IdpSessionController.GetSession">
             <summary>

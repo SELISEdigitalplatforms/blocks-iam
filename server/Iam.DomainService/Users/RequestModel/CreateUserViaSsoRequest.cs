@@ -6,7 +6,8 @@ namespace Iam.DomainService.Users
     public class CreateUserViaSsoRequest
     {
         public string? UserId { get; set; }
-        public string? Language { get; set; } = "en-US";
+        /// <summary>Null or blank: the project default language (IdentityConfigurations.DefaultLanguage), else "en-US".</summary>
+        public string? Language { get; set; }
         public required string Email { get; set; }
         public string? PhoneNumber { get; set; }
         public string? Salutation { get; set; }

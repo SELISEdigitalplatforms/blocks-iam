@@ -64,6 +64,32 @@ namespace Iam.DomainService.Utilities
                 : $"{LinkSessionCookieName}-{tenantId}";
         }
 
+        /// <summary>
+        /// Binds a paused SSO sign-up ("No account for this email yet") to the browser that started it: the
+        /// confirmation id travels in the page URL, the matching secret only in this HttpOnly cookie.
+        /// </summary>
+        public const string SsoSignupCookieName = "blocks-sso-signup";
+
+        public static string BuildSsoSignupCookieKey(string? tenantId)
+        {
+            return string.IsNullOrWhiteSpace(tenantId)
+                ? SsoSignupCookieName
+                : $"{SsoSignupCookieName}-{tenantId}";
+        }
+
+        /// <summary>
+        /// Binds a paused account link ("This email already has an account") to the browser that started it, the same
+        /// way <see cref="SsoSignupCookieName"/> binds a paused sign-up.
+        /// </summary>
+        public const string SsoAccountLinkCookieName = "blocks-sso-link";
+
+        public static string BuildSsoAccountLinkCookieKey(string? tenantId)
+        {
+            return string.IsNullOrWhiteSpace(tenantId)
+                ? SsoAccountLinkCookieName
+                : $"{SsoAccountLinkCookieName}-{tenantId}";
+        }
+
         #endregion
 
         #region Providers / Protocols
@@ -179,6 +205,21 @@ namespace Iam.DomainService.Utilities
         // How long a finished social callback is remembered, so opening it again (Back, refresh)
         // gets "already completed" rather than "invalid or expired".
         public const int OidcSocialStateUsedCacheTtlSeconds = 600;
+
+        // How long a paused SSO sign-up waits for "Create account" (or "Use a different account"). Same as the
+        // OIDC request it resumes, so the request is never the part that expires first.
+        public const int OidcSsoSignupConfirmationCacheTtlSeconds = OidcAuthorizationCodeCacheTtlSeconds;
+
+        // How long a paused account link ("confirm it's you") waits for the password, second factor or email code.
+        public const int OidcSsoAccountLinkCacheTtlSeconds = OidcAuthorizationCodeCacheTtlSeconds;
+
+        // Email codes one paused account link may send (the first included), and wrong codes it accepts per code.
+        public const int SsoAccountLinkMaxCodeSends = 5;
+        public const int SsoAccountLinkMaxCodeAttempts = 5;
+
+        // The mail template of the account-link email code (EmailTemplates.Name). A tenant without it yet gets the code
+        // in its MFA template instead. Placeholder: {{TwoFactorCode}}.
+        public const string AccountVerificationMailTemplate = "AccountVerification";
 
         #endregion
 

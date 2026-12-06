@@ -5,7 +5,6 @@ using Authentication.DomainService.Shared;
 using Blocks.Genesis;
 using Microsoft.Extensions.Logging;
 using System.IdentityModel.Tokens.Jwt;
-using System.Text.Json;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Authentication.DomainService.OAuth
@@ -28,17 +27,34 @@ namespace Authentication.DomainService.OAuth
         private const string MicrosoftConsumerProfileSelect =
             "displayName,mail,givenName,userPrincipalName,surname,officeLocation,preferredLanguage,mobilePhone,id";
 
+        /// <summary>
+        /// Validates Microsoft's id_token before its identity or roles are used. Only the Microsoft service sets it;
+        /// without it a Microsoft sign-in fails closed.
+        /// </summary>
+        private readonly IMicrosoftIdTokenValidator? _microsoftIdTokenValidator;
+
         protected SocialLogInServiceBase(
             ILogger logger,
             IAuthenticationRepository authenticationRepository,
             IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver
+        ) : this(logger, authenticationRepository, httpService, secretResolver, microsoftIdTokenValidator: null)
+        {
+        }
+
+        protected SocialLogInServiceBase(
+            ILogger logger,
+            IAuthenticationRepository authenticationRepository,
+            IHttpService httpService,
+            IIdentityProviderSecretResolver secretResolver,
+            IMicrosoftIdTokenValidator? microsoftIdTokenValidator
         )
         {
             _logger = logger;
             _authenticationRepository = authenticationRepository;
             _httpService = httpService;
             _secretResolver = secretResolver;
+            _microsoftIdTokenValidator = microsoftIdTokenValidator;
         }
 
         public virtual async Task<SocialCallbackResult> HandleSocialLoginCallback(StateInfo stateInfo)
@@ -76,12 +92,31 @@ namespace Authentication.DomainService.OAuth
                 return new SocialCallbackResult { ExternalUserData = CreateEmptyUserData() };
             }
 
-            var externalUser = stateInfo.Provider switch
+            IExternalUserData externalUser;
+            switch (stateInfo.Provider)
             {
-                GoogleProvider => await GetGoogleProfileVerification(identityProvider.UserInfoUrl, response.AccessToken),
-                MicrosoftProvider => await GetMicrosoftProfileVerification(identityProvider, response.AccessToken, response.IdToken),
-                _ => CreateEmptyUserData()
-            };
+                case GoogleProvider:
+                    externalUser = await GetGoogleProfileVerification(identityProvider.UserInfoUrl, response.AccessToken);
+                    break;
+                case MicrosoftProvider:
+                    var microsoft = await GetMicrosoftProfileVerification(identityProvider, response.AccessToken, response.IdToken);
+                    if (microsoft.ErrorCode != null)
+                    {
+                        // An identity that could not be verified is no identity: nothing from it is used.
+                        return new SocialCallbackResult
+                        {
+                            ExternalUserData = CreateEmptyUserData(),
+                            ErrorCode = microsoft.ErrorCode,
+                            ErrorDescription = microsoft.ErrorDescription
+                        };
+                    }
+
+                    externalUser = microsoft.User;
+                    break;
+                default:
+                    externalUser = CreateEmptyUserData();
+                    break;
+            }
 
             externalUser.Permissions = identityProvider.InitialPermissions;
 
@@ -124,20 +159,48 @@ namespace Authentication.DomainService.OAuth
 
             return externalUser;
         }
-        private async Task<IExternalUserData> GetMicrosoftProfileVerification(IdentityProvider identityProvider, string accessToken, string idToken)
+        private async Task<(IExternalUserData User, string? ErrorCode, string? ErrorDescription)> GetMicrosoftProfileVerification(
+            IdentityProvider identityProvider, string accessToken, string idToken)
         {
+            if (_microsoftIdTokenValidator == null)
+            {
+                _logger.LogError("No Microsoft id_token validator is configured; refusing the Microsoft sign-in");
+                return (CreateEmptyUserData(), ExternalIdentityErrors.MicrosoftTokenInvalid, ExternalIdentityErrors.MicrosoftTokenInvalidMessage);
+            }
+
+            // The identity (directory + object id) and the roles come only from a validated id_token. Graph is asked
+            // for the profile alone.
+            var validation = await _microsoftIdTokenValidator.ValidateAsync(idToken, identityProvider);
+            if (!validation.IsValid)
+            {
+                return validation.Failure == MicrosoftIdTokenFailure.DirectoryNotAllowed
+                    ? (CreateEmptyUserData(), ExternalIdentityErrors.MicrosoftDirectoryNotAllowed, ExternalIdentityErrors.MicrosoftDirectoryNotAllowedMessage)
+                    : (CreateEmptyUserData(), ExternalIdentityErrors.MicrosoftTokenInvalid, ExternalIdentityErrors.MicrosoftTokenInvalidMessage);
+            }
+
             var headers = new Dictionary<string, string> { { "Authorization", $"bearer {accessToken}" } };
 
             var externalUser = await GetMicrosoftGraphProfile(identityProvider.UserInfoUrl, headers) ?? CreateEmptyUserData();
 
-            // Graph is best-effort for Microsoft: personal accounts can fail it outright. The
-            // id_token from the token exchange carries the same identity, so fill the gaps from
-            // there rather than rejecting the login for a missing email.
-            ApplyMicrosoftIdTokenFallbacks(externalUser, idToken, identityProvider);
+            // Graph's id is the same object id the token names. A different one means the two answers describe
+            // different people, so neither is trusted.
+            if (!string.IsNullOrWhiteSpace(externalUser.ExternalProviderUserId)
+                && !string.Equals(externalUser.ExternalProviderUserId, validation.ObjectId, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Microsoft Graph returned a different object id than the validated id_token; refusing the sign-in");
+                return (CreateEmptyUserData(), ExternalIdentityErrors.MicrosoftTokenInvalid, ExternalIdentityErrors.MicrosoftTokenInvalidMessage);
+            }
 
-            externalUser.Roles = ExtractRolesFromJwtOrEmpty(idToken);
+            externalUser.ExternalProviderUserId = validation.ObjectId!;
+            externalUser.ExternalIssuer = validation.Issuer;
 
-            return externalUser;
+            // Graph is best-effort for Microsoft: personal accounts can fail it outright. The validated id_token
+            // carries the same person, so the profile gaps are filled from there.
+            ApplyMicrosoftIdTokenFallbacks(externalUser, validation.Token!);
+
+            externalUser.Roles = new List<string>(validation.Roles);
+
+            return (externalUser, null, null);
         }
 
         private async Task<IExternalUserData?> GetMicrosoftGraphProfile(string profileURL, Dictionary<string, string> headers)
@@ -167,23 +230,11 @@ namespace Authentication.DomainService.OAuth
             return null;
         }
 
-        private void ApplyMicrosoftIdTokenFallbacks(IExternalUserData externalUser, string idToken, IdentityProvider identityProvider)
+        private static void ApplyMicrosoftIdTokenFallbacks(IExternalUserData externalUser, JwtSecurityToken token)
         {
-            var token = ReadTrustedIdToken(idToken, identityProvider);
-
-            if (token == null)
-            {
-                return;
-            }
-
             if (string.IsNullOrWhiteSpace(externalUser.Email) && string.IsNullOrWhiteSpace(externalUser.UserPrincipalName))
             {
                 SetIfEmpty(FirstClaim(token, "preferred_username", "email", "upn"), v => externalUser.Email = v);
-            }
-
-            if (string.IsNullOrWhiteSpace(externalUser.ExternalProviderUserId))
-            {
-                SetIfEmpty(FirstClaim(token, "oid", "sub"), v => externalUser.ExternalProviderUserId = v);
             }
 
             if (string.IsNullOrWhiteSpace(externalUser.DisplayName))
@@ -200,53 +251,6 @@ namespace Authentication.DomainService.OAuth
             {
                 SetIfEmpty(FirstClaim(token, "family_name"), v => externalUser.LastName = v);
             }
-        }
-
-        /// <summary>
-        /// Reads the id_token without validating its signature — it arrives back-channel over TLS
-        /// straight from the configured token endpoint (OIDC Core 3.1.3.7). aud and iss are still
-        /// checked, because these claims decide which user is signed in rather than merely what
-        /// roles they receive.
-        /// </summary>
-        private JwtSecurityToken? ReadTrustedIdToken(string idToken, IdentityProvider identityProvider)
-        {
-            if (string.IsNullOrWhiteSpace(idToken))
-            {
-                return null;
-            }
-
-            JwtSecurityToken token;
-
-            try
-            {
-                token = new JwtSecurityTokenHandler().ReadJwtToken(idToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Microsoft id_token could not be parsed, skipping claim fallback");
-                return null;
-            }
-
-            if (!token.Audiences.Contains(identityProvider.ClientId, StringComparer.OrdinalIgnoreCase))
-            {
-                _logger.LogWarning("Microsoft id_token audience does not match the configured client, skipping claim fallback");
-                return null;
-            }
-
-            if (!IssuerMatchesTokenEndpoint(token.Issuer, identityProvider.TokenUrl))
-            {
-                _logger.LogWarning("Microsoft id_token issuer {Issuer} does not match the configured token endpoint, skipping claim fallback", token.Issuer);
-                return null;
-            }
-
-            return token;
-        }
-
-        private static bool IssuerMatchesTokenEndpoint(string issuer, string tokenUrl)
-        {
-            return Uri.TryCreate(issuer, UriKind.Absolute, out var issuerUri)
-                && Uri.TryCreate(tokenUrl, UriKind.Absolute, out var tokenUri)
-                && string.Equals(issuerUri.Host, tokenUri.Host, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string FirstClaim(JwtSecurityToken token, params string[] claimTypes)
@@ -270,47 +274,6 @@ namespace Authentication.DomainService.OAuth
             {
                 assign(value);
             }
-        }
-
-        private List<string> ExtractRolesFromJwtOrEmpty(string jwt)
-        {
-            if (string.IsNullOrWhiteSpace(jwt))
-            {
-                return [];
-            }
-
-            try
-            {
-                return ExtractRolesFromJwt(jwt);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Microsoft id_token roles could not be read");
-                return [];
-            }
-        }
-
-
-        public static List<string> ExtractRolesFromJwt(string jwt)
-        {
-            var handler = new JwtSecurityTokenHandler();
-            var token = handler.ReadJwtToken(jwt); // NOTE: this does NOT validate signature
-
-            // Look for "roles" claim (your token uses "roles")
-            var rolesClaim = token.Claims.FirstOrDefault(c => c.Type == "roles")?.Value;
-
-            if (string.IsNullOrWhiteSpace(rolesClaim))
-                return new List<string>();
-
-            // If roles is a JSON array, parse it; otherwise treat as single role string
-            rolesClaim = rolesClaim.Trim();
-
-            if (rolesClaim.StartsWith("["))
-            {
-                return JsonSerializer.Deserialize<List<string>>(rolesClaim) ?? new List<string>();
-            }
-
-            return new List<string> { rolesClaim };
         }
     }
 }

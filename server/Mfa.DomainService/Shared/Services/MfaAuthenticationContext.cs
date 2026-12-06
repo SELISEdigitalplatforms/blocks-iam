@@ -30,6 +30,10 @@ namespace Mfa.DomainService.Services
         // Persisted so a resend re-routes to SMS without the caller re-supplying the domain.
         public string? SendPhoneNumberAsEmailDomain { get; set; }
 
+        // The mail template the code is sent with when the caller chose one (an account verification code).
+        // Null: the tenant's MFA template. Persisted so a resend uses the same template.
+        public string? MailPurpose { get; set; }
+
         public static MfaAuthenticationContext Create(string mfaId, string userId, UserMfaType mfaType)
         {
             return new MfaAuthenticationContext

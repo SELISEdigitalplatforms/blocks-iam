@@ -22,6 +22,7 @@ namespace Mfa.DomainService.Utilities
             serviceCollection.AddSingleton<TotpService>();
             serviceCollection.AddSingleton<ITotpSecretResolver, TotpSecretResolver>();
             serviceCollection.AddSingleton<EmailOtpService>();
+            serviceCollection.AddSingleton<IEmailCodeSender>(sp => sp.GetRequiredService<EmailOtpService>());
             serviceCollection.AddHttpContextAccessor();
             #endregion
 

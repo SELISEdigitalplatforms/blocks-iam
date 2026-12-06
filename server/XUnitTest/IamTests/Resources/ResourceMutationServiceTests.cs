@@ -56,14 +56,15 @@ namespace XUnitTest.IamTests.Resources
             _users.Setup(u => u.UpdateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
         }
 
-        private static void InstallContext(string userId = "actor-1", string orgId = "default", bool impersonated = false)
+        private static void InstallContext(string userId = "actor-1", string orgId = "default", bool impersonated = false, string? clientId = null)
         {
             BlocksContext.SetContext(BlocksContext.Create(
                 tenantId: "tenant-1", roles: null, userId: userId, impersonated: impersonated,
                 isAuthenticated: true, requestUri: "https://test", organizationId: orgId,
                 permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: "a@b.com",
                 userName: "tester", phoneNumber: null, displayName: "T", oauthToken: null,
-                originalTenantId: "tenant-1", impersonationSessionId: null, applicationDomain: "test"));
+                originalTenantId: "tenant-1", impersonationSessionId: null, applicationDomain: "test",
+                clientId: clientId));
         }
 
         public void Dispose()
@@ -593,7 +594,154 @@ namespace XUnitTest.IamTests.Resources
             _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<UpdateOrganizationUserEvent>()), Times.Never);
         }
 
+        /// <summary>
+        /// Arranges organization creation from every source and captures the saved organization.
+        /// </summary>
+        private Func<Organization?> ArrangeCreateCapture()
+        {
+            _repo.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration
+            {
+                IsMultiOrgEnabled = true,
+                AllowOrgCreationFromCloud = true,
+                AllowOrgCreationFromPortal = true,
+            });
+            Organization? saved = null;
+            _repo.Setup(r => r.SaveOrganizationAsync(It.IsAny<Organization>()))
+                .Callback<Organization>(o => saved = o)
+                .Returns(Task.CompletedTask);
+            return () => saved;
+        }
+
+        /// <summary>
+        /// A client-credentials token carries no user_id, so the organization names the client as
+        /// "client:&lt;id&gt;" instead of an empty creator. The membership grant, the activity and the
+        /// provisioning event still see no user: the client id must not be looked up as one.
+        /// </summary>
+        [Theory]
+        [InlineData(CreatedFrom.Cloud)]
+        [InlineData(CreatedFrom.ConstructPortal)]
+        public async Task CreateOrganization_ClientCredentialsCaller_RecordsClientAsCreator(CreatedFrom createdFrom)
+        {
+            InstallContext(userId: "", clientId: "client-123");
+            var saved = ArrangeCreateCapture();
+
+            var result = await Create().CreateOrganizationAsync(new CreateOrganizationRequest { Name = "Org", CreatedFrom = createdFrom });
+
+            result.IsSuccess.Should().BeTrue();
+            saved()!.CreatedBy.Should().Be("client:client-123");
+            saved()!.LastUpdatedBy.Should().Be("client:client-123");
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == "ORGANIZATION_CREATED" && e.UserId == string.Empty)), Times.Once);
+            _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.Is<OrganizationProvisioningEvent>(e => e.UserId == string.Empty)), Times.Once);
+            _users.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task CreateOrganization_UserCaller_RecordsUserEvenWhenTokenNamesAClient()
+        {
+            InstallContext(userId: "actor-1", clientId: "client-123");
+            var saved = ArrangeCreateCapture();
+
+            await Create().CreateOrganizationAsync(new CreateOrganizationRequest { Name = "Org", CreatedFrom = CreatedFrom.Cloud });
+
+            saved()!.CreatedBy.Should().Be("actor-1");
+            saved()!.LastUpdatedBy.Should().Be("actor-1");
+        }
+
+        [Fact]
+        public async Task CreateOrganization_ExplicitCreator_WinsOverClientCaller()
+        {
+            InstallContext(userId: "", clientId: "client-123");
+            var saved = ArrangeCreateCapture();
+
+            await Create().CreateOrganizationAsync(new CreateOrganizationRequest { Name = "Org", CreatedFrom = CreatedFrom.Cloud }, "creator-9");
+
+            saved()!.CreatedBy.Should().Be("creator-9");
+            saved()!.LastUpdatedBy.Should().Be("creator-9");
+        }
+
+        [Fact]
+        public async Task CreateOrganization_NoUserAndNoClient_KeepsBlankCreator()
+        {
+            InstallContext(userId: "");
+            var saved = ArrangeCreateCapture();
+
+            await Create().CreateOrganizationAsync(new CreateOrganizationRequest { Name = "Org", CreatedFrom = CreatedFrom.Cloud });
+
+            saved()!.CreatedBy.Should().BeEmpty();
+            saved()!.LastUpdatedBy.Should().BeEmpty();
+        }
+
         // ---------- UpdateOrganizationAsync ----------
+
+        [Theory]
+        [InlineData("", "client-123", "client:client-123")]
+        [InlineData("actor-1", "client-123", "actor-1")]
+        [InlineData("actor-1", null, "actor-1")]
+        public async Task UpdateOrganization_RecordsTheCallerAsLastUpdater(string userId, string? clientId, string expected)
+        {
+            InstallContext(userId: userId, clientId: clientId);
+            _repo.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration { IsMultiOrgEnabled = true });
+            var org = new Organization { ItemId = "id1", Name = "Old", CreatedBy = "original" };
+            _repo.Setup(r => r.GetOrganizationById("id1")).ReturnsAsync(org);
+            _repo.Setup(r => r.GetOrganizationByIdForView("id1")).ReturnsAsync(org);
+            _repo.Setup(r => r.SaveOrganizationAsync(It.IsAny<Organization>())).Returns(Task.CompletedTask);
+
+            var result = await Create().UpdateOrganizationAsync("id1", new SaveOrganizationRequest { Name = "New" });
+
+            result.IsSuccess.Should().BeTrue();
+            org.LastUpdatedBy.Should().Be(expected);
+            org.CreatedBy.Should().Be("original");
+        }
+
+        // ---------- Organization tags ----------
+
+        [Fact]
+        public async Task CreateOrganization_Tags_AreStoredTrimmedWithoutBlanksOrDuplicates()
+        {
+            var saved = ArrangeCreateCapture();
+
+            var result = await Create().CreateOrganizationAsync(new CreateOrganizationRequest
+            {
+                Name = "Org",
+                CreatedFrom = CreatedFrom.Cloud,
+                Tags = [" vip ", "", "vip", "beta", "   ", null!, "Beta"],
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            saved()!.Tags.Should().Equal("vip", "beta", "Beta");
+        }
+
+        [Fact]
+        public async Task CreateOrganization_NoTags_StoresAnEmptyList()
+        {
+            var saved = ArrangeCreateCapture();
+
+            await Create().CreateOrganizationAsync(new CreateOrganizationRequest { Name = "Org", CreatedFrom = CreatedFrom.Cloud });
+
+            saved()!.Tags.Should().NotBeNull().And.BeEmpty();
+        }
+
+        /// <summary>
+        /// Omitted keeps the stored tags (both UIs update with name/isEnable only), an empty list
+        /// clears them, and a list replaces them wholesale.
+        /// </summary>
+        [Theory]
+        [InlineData(null, new[] { "old-1", "old-2" })]
+        [InlineData(new string[0], new string[0])]
+        [InlineData(new[] { " new ", "new", "" }, new[] { "new" })]
+        public async Task UpdateOrganization_Tags_NullKeeps_EmptyClears_ListReplaces(string[]? sent, string[] expected)
+        {
+            _repo.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration { IsMultiOrgEnabled = true });
+            var org = new Organization { ItemId = "id1", Name = "Old", Tags = ["old-1", "old-2"] };
+            _repo.Setup(r => r.GetOrganizationById("id1")).ReturnsAsync(org);
+            _repo.Setup(r => r.GetOrganizationByIdForView("id1")).ReturnsAsync(org);
+            _repo.Setup(r => r.SaveOrganizationAsync(It.IsAny<Organization>())).Returns(Task.CompletedTask);
+
+            var result = await Create().UpdateOrganizationAsync("id1", new SaveOrganizationRequest { Name = "Old", Tags = sent?.ToList() });
+
+            result.IsSuccess.Should().BeTrue();
+            org.Tags.Should().Equal(expected);
+        }
 
         [Fact]
         public async Task UpdateOrganization_MultiOrgDisabled_ReturnsError()

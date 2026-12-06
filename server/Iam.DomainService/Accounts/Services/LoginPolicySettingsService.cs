@@ -41,7 +41,7 @@ namespace Iam.DomainService.Accounts
         public async Task<BaseResponse> SaveAsync(TenantLoginPolicy request)
         {
             // Tenant-wide, like the signup settings next to it, so it belongs to the system user.
-            if (!_accessGrant.AuthorizeSystemOnlyIfWired("login-policy"))
+            if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("login-policy"))
             {
                 return new BaseResponse { IsSuccess = false, Errors = AccessGrantErrors.Create() };
             }

@@ -1,36 +1,32 @@
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Services;
 using Blocks.Genesis;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.IdentityModel.Tokens;
 using Moq;
 using Blocks.Genesis.Entities.Iam;
 
 namespace XUnitTest.Auth.OAuth
 {
     /// <summary>
-    /// Covers Microsoft profile resolution for personal (MSA) accounts: the consumer-safe Graph
-    /// retry and the id_token claim fallback that keeps login working when Graph rejects the
-    /// request outright. Organizational-account behaviour must stay byte-for-byte identical.
+    /// Covers Microsoft profile resolution: the consumer-safe Graph retry, the profile gaps filled from the validated
+    /// id_token, and the identity (directory + object id) and roles taken only from a token the real validator accepted.
     /// </summary>
     public class MicrosoftProfileEnrichmentTests
     {
         private const string ClientId = "client-1";
         private const string TokenUrl = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
         private const string GraphUrl = "https://graph.microsoft.com/v1.0/me";
-        private const string MicrosoftIssuer = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
+        private const string Consumer = MicrosoftTestTokens.ConsumerTenantId;
 
         private readonly Mock<IAuthenticationRepository> _authRepo = new();
         private readonly Mock<IHttpService> _http = new();
         private readonly List<string> _graphCalls = [];
 
         private MicrosoftLogInService CreateMicrosoft() =>
-            new(NullLogger<MicrosoftLogInService>.Instance, _authRepo.Object, _http.Object, TestDoubles.IdentityProviderSecretTestDoubles.Resolver());
+            new(NullLogger<MicrosoftLogInService>.Instance, _authRepo.Object, _http.Object,
+                TestDoubles.IdentityProviderSecretTestDoubles.Resolver(), MicrosoftTestTokens.Validator());
 
         private static IdentityProvider Provider() => new()
         {
@@ -78,15 +74,18 @@ namespace XUnitTest.Auth.OAuth
                 });
         }
 
+        private static string Token(string objectId, string tenantId = Consumer, params (string Key, string Value)[] claims) =>
+            MicrosoftTestTokens.Issue(ClientId, claims, tenantId: tenantId, objectId: objectId);
+
         private const string Graph403 =
             "{\"error\":{\"code\":\"UnknownError\",\"message\":\"\",\"innerError\":{\"date\":\"2026-08-16T10:47:19\"}}}";
 
-        // ---------- FIX A: consumer-safe Graph projection (H1, H7) ----------
+        // ---------- consumer-safe Graph projection ----------
 
         [Fact]
         public async Task Callback_RetriesWithoutDirectoryAttributes_WhenGraphRejectsProjection()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "user@outlook.com")));
+            SetupProviderAndToken(Token("msa-1", Consumer, ("preferred_username", "user@outlook.com")));
             SetupGraph(null, Graph403, new MicrosoftUserData { UserPrincipalName = "user@outlook.com", ExternalProviderUserId = "msa-1" }, "");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -101,7 +100,7 @@ namespace XUnitTest.Auth.OAuth
         [Fact]
         public async Task Callback_CompletesWithEmptyDirectoryAttributes_WhenRetryPathUsed()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "user@outlook.com")));
+            SetupProviderAndToken(Token("msa-1", Consumer, ("preferred_username", "user@outlook.com")));
             SetupGraph(null, Graph403, new MicrosoftUserData { UserPrincipalName = "user@outlook.com", ExternalProviderUserId = "msa-1" }, "");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -111,12 +110,12 @@ namespace XUnitTest.Auth.OAuth
             result.ExternalUserData.UserPrincipalName.Should().Be("user@outlook.com");
         }
 
-        // ---------- Organizational accounts unchanged (H4) ----------
+        // ---------- organizational accounts ----------
 
         [Fact]
         public async Task Callback_OrgAccount_MakesSingleGraphCall_AndKeepsDirectoryAttributes()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "other@outlook.com")));
+            SetupProviderAndToken(Token("aad-1", MicrosoftTestTokens.OrgTenantId, ("preferred_username", "other@outlook.com")));
             SetupGraph(
                 new MicrosoftUserData
                 {
@@ -131,6 +130,7 @@ namespace XUnitTest.Auth.OAuth
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
 
             _graphCalls.Should().ContainSingle();
+            result.ErrorCode.Should().BeNull();
             result.ExternalUserData.Email.Should().Be("user@company.com");
             result.ExternalUserData.Department.Should().Be("Engineering");
             result.ExternalUserData.EmployeeId.Should().Be("E-42");
@@ -140,7 +140,7 @@ namespace XUnitTest.Auth.OAuth
         [Fact]
         public async Task Callback_OrgAccount_GraphEmailWins_OverIdTokenClaim()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "claim@outlook.com"), ("oid", "claim-oid")));
+            SetupProviderAndToken(Token("aad-1", MicrosoftTestTokens.OrgTenantId, ("preferred_username", "claim@outlook.com")));
             SetupGraph(new MicrosoftUserData { Email = "user@company.com", ExternalProviderUserId = "aad-1" }, "", null, "");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -149,15 +149,40 @@ namespace XUnitTest.Auth.OAuth
             result.ExternalUserData.ExternalProviderUserId.Should().Be("aad-1");
         }
 
-        // ---------- FIX B: id_token fallback (H2, H3, H6) ----------
+        [Fact]
+        public async Task Callback_SetsTheTenantSpecificIssuer_FromTheValidatedToken()
+        {
+            SetupProviderAndToken(Token("aad-1", MicrosoftTestTokens.OrgTenantId, ("preferred_username", "user@company.com")));
+            SetupGraph(new MicrosoftUserData { Email = "user@company.com", ExternalProviderUserId = "aad-1" }, "", null, "");
 
-        /// <summary>Regression test for the reported bug: Graph 403 on both projections, identity from id_token.</summary>
+            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
+
+            result.ExternalUserData.ExternalIssuer.Should().Be(MicrosoftTestTokens.IssuerFor(MicrosoftTestTokens.OrgTenantId));
+        }
+
+        [Fact]
+        public async Task Callback_Refuses_WhenGraphNamesADifferentObjectIdThanTheToken()
+        {
+            SetupProviderAndToken(Token("token-oid", MicrosoftTestTokens.OrgTenantId, ("preferred_username", "user@company.com")));
+            SetupGraph(new MicrosoftUserData { Email = "user@company.com", ExternalProviderUserId = "graph-oid" }, "", null, "");
+
+            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
+
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
+            result.ExternalUserData.Email.Should().BeNullOrEmpty();
+            result.ExternalUserData.ExternalProviderUserId.Should().BeNullOrEmpty();
+        }
+
+        // ---------- profile gaps filled from the validated id_token ----------
+
+        /// <summary>Graph 403 on both projections: the person comes from the validated token alone.</summary>
         [Fact]
         public async Task Callback_ResolvesEmailAndUserIdFromIdToken_WhenGraphFailsEntirely()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId,
-                ("preferred_username", "user@outlook.com"), ("oid", "msa-oid"), ("name", "MSA User"),
-                ("given_name", "MSA"), ("family_name", "User")));
+            SetupProviderAndToken(Token("msa-oid", Consumer, new[]
+            {
+                ("preferred_username", "user@outlook.com"), ("name", "MSA User"), ("given_name", "MSA"), ("family_name", "User")
+            }));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -170,20 +195,22 @@ namespace XUnitTest.Auth.OAuth
         }
 
         [Fact]
-        public async Task Callback_FallsBackToSubClaim_WhenOidAbsent()
+        public async Task Callback_Refuses_WhenTheTokenHasNoObjectId()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "user@outlook.com"), ("sub", "msa-sub")));
+            SetupProviderAndToken(MicrosoftTestTokens.Issue(ClientId, new[] { ("preferred_username", "user@outlook.com"), ("sub", "msa-sub") },
+                tenantId: Consumer, objectId: null));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
 
-            result.ExternalUserData.ExternalProviderUserId.Should().Be("msa-sub");
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
+            result.ExternalUserData.ExternalProviderUserId.Should().BeNullOrEmpty();
         }
 
         [Fact]
         public async Task Callback_ResolvesEmailFromEmailClaim_WhenGraphReturnsNullEmailFields()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("email", "live.user@hotmail.com")));
+            SetupProviderAndToken(Token("msa-1", Consumer, ("email", "live.user@hotmail.com")));
             SetupGraph(new MicrosoftUserData { Email = null!, UserPrincipalName = null!, ExternalProviderUserId = "msa-1" }, "", null, "");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -196,7 +223,7 @@ namespace XUnitTest.Auth.OAuth
         [Fact]
         public async Task Callback_ResolvesEmailFromUpnClaim_WhenPreferredUsernameAndEmailAbsent()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("upn", "upn.user@company.com")));
+            SetupProviderAndToken(Token("oid-1", MicrosoftTestTokens.OrgTenantId, ("upn", "upn.user@company.com")));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -207,7 +234,7 @@ namespace XUnitTest.Auth.OAuth
         [Fact]
         public async Task Callback_DoesNotOverrideGraphUserPrincipalName_WithIdTokenClaim()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "claim@outlook.com")));
+            SetupProviderAndToken(Token("aad-1", MicrosoftTestTokens.OrgTenantId, ("preferred_username", "claim@outlook.com")));
             SetupGraph(new MicrosoftUserData { Email = null!, UserPrincipalName = "graph@company.com", ExternalProviderUserId = "aad-1" }, "", null, "");
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -217,7 +244,7 @@ namespace XUnitTest.Auth.OAuth
             result.ExternalUserData.UserPrincipalName.Should().Be("graph@company.com");
         }
 
-        // ---------- C1: malformed / absent id_token must not throw ----------
+        // ---------- an unusable id_token ends the sign-in: no Graph-only identity ----------
 
         [Theory]
         [InlineData(null)]
@@ -225,73 +252,77 @@ namespace XUnitTest.Auth.OAuth
         [InlineData("   ")]
         [InlineData("not-a-jwt")]
         [InlineData("aaa.bbb.ccc")]
-        public async Task Callback_DoesNotThrow_WhenIdTokenUnusable(string? idToken)
+        public async Task Callback_RefusesWithoutThrowing_WhenIdTokenUnusable(string? idToken)
         {
             SetupProviderAndToken(idToken!);
-            SetupGraph(null, Graph403, null, Graph403);
+            SetupGraph(new MicrosoftUserData { Email = "user@company.com", ExternalProviderUserId = "aad-1" }, "", null, "");
 
             var act = async () => await CreateMicrosoft().HandleSocialLoginCallback(State());
 
             var result = await act.Should().NotThrowAsync();
+            result.Subject.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
             result.Subject.ExternalUserData.Email.Should().BeNullOrEmpty();
-            result.Subject.ExternalUserData.Roles.Should().BeEquivalentTo(new[] { "init-role" });
+            result.Subject.ExternalUserData.Roles.Should().BeNullOrEmpty();
+            _graphCalls.Should().BeEmpty("Graph is never asked for an identity the token could not vouch for");
         }
 
         [Fact]
-        public async Task Callback_DoesNotThrow_WhenIdTokenUnusable_AndGraphSucceeds()
+        public async Task Callback_Refuses_WhenAudienceDoesNotMatchClientId()
         {
-            SetupProviderAndToken("not-a-jwt");
-            SetupGraph(new MicrosoftUserData { Email = "user@company.com", ExternalProviderUserId = "aad-1" }, "", null, "");
-
-            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
-
-            result.ExternalUserData.Email.Should().Be("user@company.com");
-        }
-
-        // ---------- C2: aud / iss must match before a claim establishes identity ----------
-
-        [Fact]
-        public async Task Callback_IgnoresIdTokenClaims_WhenAudienceDoesNotMatchClientId()
-        {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, "some-other-client", ("preferred_username", "attacker@evil.com"), ("oid", "x")));
+            SetupProviderAndToken(MicrosoftTestTokens.Issue("some-other-client", new[] { ("preferred_username", "attacker@evil.com") }));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
 
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
             result.ExternalUserData.Email.Should().BeNullOrEmpty();
             result.ExternalUserData.ExternalProviderUserId.Should().BeNullOrEmpty();
         }
 
         [Fact]
-        public async Task Callback_IgnoresIdTokenClaims_WhenIssuerHostDoesNotMatchTokenEndpoint()
+        public async Task Callback_Refuses_WhenIssuerIsNotMicrosoft()
         {
-            SetupProviderAndToken(CreateJwt("https://evil.example.com/v2.0", ClientId, ("preferred_username", "attacker@evil.com"), ("oid", "x")));
+            SetupProviderAndToken(MicrosoftTestTokens.Issue(ClientId, new[] { ("preferred_username", "attacker@evil.com") },
+                issuer: "https://evil.example.com/v2.0"));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
 
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
             result.ExternalUserData.Email.Should().BeNullOrEmpty();
-            result.ExternalUserData.ExternalProviderUserId.Should().BeNullOrEmpty();
         }
 
         [Fact]
-        public async Task Callback_AcceptsIdTokenClaims_WhenIssuerHostMatchesTokenEndpoint()
+        public async Task Callback_Refuses_WhenSignedWithAKeyMicrosoftNeverPublished()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId, ("preferred_username", "user@outlook.com"), ("oid", "msa-oid")));
+            SetupProviderAndToken(MicrosoftTestTokens.Issue(ClientId, new[] { ("preferred_username", "user@outlook.com"), ("roles", "admin") },
+                signingKey: MicrosoftTestTokens.OtherKey));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
 
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
+            result.ExternalUserData.Roles.Should().NotContain("admin");
+        }
+
+        [Fact]
+        public async Task Callback_AcceptsAValidToken_WithAMicrosoftIssuer()
+        {
+            SetupProviderAndToken(Token("msa-oid", Consumer, ("preferred_username", "user@outlook.com")));
+            SetupGraph(null, Graph403, null, Graph403);
+
+            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
+
+            result.ErrorCode.Should().BeNull();
             result.ExternalUserData.Email.Should().Be("user@outlook.com");
         }
 
-        // ---------- roles keep working across both branches ----------
+        // ---------- roles come from the validated token ----------
 
         [Fact]
         public async Task Callback_StillExtractsRoles_WhenGraphFails()
         {
-            SetupProviderAndToken(CreateJwt(MicrosoftIssuer, ClientId,
-                ("preferred_username", "user@outlook.com"), ("roles", "[\"ms-role\"]")));
+            SetupProviderAndToken(Token("msa-oid", Consumer, new[] { ("preferred_username", "user@outlook.com"), ("roles", "ms-role") }));
             SetupGraph(null, Graph403, null, Graph403);
 
             var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
@@ -299,17 +330,17 @@ namespace XUnitTest.Auth.OAuth
             result.ExternalUserData.Roles.Should().BeEquivalentTo(new[] { "ms-role", "init-role" });
         }
 
-        private static string CreateJwt(string issuer, string audience, params (string Key, string Value)[] claims)
+        [Fact]
+        public async Task Callback_FailsClosed_WhenNoValidatorIsConfigured()
         {
-            var handler = new JwtSecurityTokenHandler();
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(
-                "test-key-with-sufficient-length-for-hmacsha256-algorithm"));
-            var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-            var jwtClaims = claims.Select(c => new Claim(c.Key, c.Value)).ToList();
-            var token = new JwtSecurityToken(
-                issuer: issuer, audience: audience, claims: jwtClaims,
-                expires: DateTime.UtcNow.AddHours(1), signingCredentials: creds);
-            return handler.WriteToken(token);
+            SetupProviderAndToken(Token("msa-oid", Consumer, ("preferred_username", "user@outlook.com")));
+            SetupGraph(null, Graph403, null, Graph403);
+            var service = new MicrosoftLogInService(NullLogger<MicrosoftLogInService>.Instance, _authRepo.Object, _http.Object,
+                TestDoubles.IdentityProviderSecretTestDoubles.Resolver(), null!);
+
+            var result = await service.HandleSocialLoginCallback(State());
+
+            result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
         }
     }
 }

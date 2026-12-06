@@ -456,7 +456,13 @@ namespace Iam.DomainService.Batch
                 .GroupBy(u => UserIdentityRules.NormalizeEmail(u.Email), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            return new BatchPreload(multiOrg, organizationsById, liveRoles, usersByEmail, await BuildCallerAsync(job));
+            return new BatchPreload(
+                multiOrg,
+                organizationsById,
+                liveRoles,
+                usersByEmail,
+                await BuildCallerAsync(job),
+                LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()));
         }
 
         private async Task<Dictionary<string, IReadOnlySet<string>>> LoadLiveRolesAsync(

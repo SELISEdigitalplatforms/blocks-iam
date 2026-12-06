@@ -74,6 +74,18 @@ namespace Authentication.DomainService.OAuth
                 });
             }
 
+            // The email has an account that is not linked to this Microsoft identity. An app's own form has no page to
+            // prove the account on, so it is refused, never signed in by the email alone.
+            if (result.Outcome == SsoProvisioningOutcome.LinkRequired)
+            {
+                return new SocialUserResolution(null, string.Empty, new TokenResponse
+                {
+                    Error = ExternalIdentityErrors.AccountLinkRequired,
+                    ErrorDescription = ExternalIdentityErrors.AccountLinkRequiredMessage,
+                    StatusCode = 400
+                });
+            }
+
             return new SocialUserResolution(result.User, string.Empty);
         }
     }

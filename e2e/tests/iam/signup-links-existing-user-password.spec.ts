@@ -22,7 +22,7 @@ const IAM_REDIRECT = `${BASE}/login/callback`;
 type Mutation = { isSuccess?: boolean; itemId?: string; errors?: Record<string, string> | null };
 type Config = { itemId: string; requireExistingUserPassword: boolean };
 type Generate = { linkId: string; url: string; emailAlreadyExists: boolean };
-type Perm = { itemId: string; resource: string };
+type Perm = { itemId: string; resource: string; roles?: string[] };
 
 async function ensureManageSignupLinksPermission(page: Page) {
   const listed = await iamApi<{ data: Perm[] }>(page, "POST", "/api/iam/permissions", {
@@ -32,12 +32,16 @@ async function ensureManageSignupLinksPermission(page: Page) {
   expect(listed.status).toBe(200);
   const perm = (listed.json.data || []).find((p) => p.resource === PERM_RESOURCE);
   expect(perm, "manage-signup-links permission must exist on the preview tenant").toBeTruthy();
-  const assign = await iamApi(page, "POST", "/api/iam/roles/assign-permissions", {
-    slug: "clouduser",
-    addPermissions: [perm!.itemId],
-    removePermissions: [],
-  });
-  expect(assign.status).toBe(200);
+  // Since a27f0d06 (#715/#716) a clouduser in the root tenant may not edit a role it holds, so only
+  // write when the role lacks the permission (dev: clouduser already holds it).
+  if (!perm!.roles?.includes("clouduser")) {
+    const assign = await iamApi(page, "POST", "/api/iam/roles/assign-permissions", {
+      slug: "clouduser",
+      addPermissions: [perm!.itemId],
+      removePermissions: [],
+    });
+    expect(assign.status, assign.raw).toBe(200);
+  }
 }
 
 async function anonContext(tenant: string): Promise<APIRequestContext> {

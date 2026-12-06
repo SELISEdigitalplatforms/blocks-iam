@@ -157,6 +157,8 @@ export class AuthService {
     tenantId?: string;
     provider_client_id: string;
     provider_redirect_uri: string;
+    /** "signup" when the social sign-in starts on the sign-up page; otherwise a log in. */
+    intent?: "login" | "signup";
   }): Promise<IOidcLoginResponse> {
     const tenantId = payload.tenantId?.trim();
     
@@ -177,7 +179,7 @@ export class AuthService {
         tenant_id: tenantId,
         provider_client_id: payload.provider_client_id,
         provider_redirect_uri: payload.provider_redirect_uri,
-
+        ...(payload.intent && { intent: payload.intent }),
       },
       headers,
       {

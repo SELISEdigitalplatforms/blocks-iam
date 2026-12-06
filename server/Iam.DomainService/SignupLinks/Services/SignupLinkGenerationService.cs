@@ -144,7 +144,7 @@ public class SignupLinkGenerationService : ISignupLinkGenerationService
             Email = email,
             FirstName = request.FirstName.Trim(),
             LastName = request.LastName.Trim(),
-            Language = string.IsNullOrWhiteSpace(request.Language) ? "en-US" : request.Language!,
+            Language = LanguageDefaults.Resolve(request.Language, await _userRepository.GetIamConfigurationAsync()),
             ExpiresAtUtc = expiresAt,
             MaxRedemptions = SignupLink.ResolveMaxRedemptions(
                 request.MaxRedemptions, config.DefaultMaxRedemptions),
