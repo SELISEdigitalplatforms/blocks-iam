@@ -23,6 +23,7 @@ namespace XUnitTest.Mfa.Shared.Services
         public void Sterilize_And_Deserialize_RoundTripPreservesAllFields()
         {
             var original = MfaAuthenticationContext.Create("mfa-1", "user-1", UserMfaType.Email);
+            original.MailPurpose = "AccountVerification";
             var json = original.Sterilize();
 
             var deserialized = MfaAuthenticationContext.Deserialize(json);
@@ -31,6 +32,7 @@ namespace XUnitTest.Mfa.Shared.Services
             deserialized.UserId.Should().Be(original.UserId);
             deserialized.MfaCode.Should().Be(original.MfaCode);
             deserialized.MfaType.Should().Be(original.MfaType);
+            deserialized.MailPurpose.Should().Be("AccountVerification");
         }
 
         [Fact]

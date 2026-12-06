@@ -217,6 +217,10 @@ namespace Iam.DomainService.Utilities
         public const int SsoAccountLinkMaxCodeSends = 5;
         public const int SsoAccountLinkMaxCodeAttempts = 5;
 
+        // The mail template of the account-link email code (EmailTemplates.Name). A tenant without it yet gets the code
+        // in its MFA template instead. Placeholder: {{TwoFactorCode}}.
+        public const string AccountVerificationMailTemplate = "AccountVerification";
+
         #endregion
 
         #region Signup link password step

@@ -29,6 +29,14 @@ namespace Authentication.DomainService.Oidc.Services
     /// paused OIDC request then resumes for the account.
     ///
     /// <para>
+    /// Any account in the Active state may be proven (<see cref="UserAccountStates.Resolve"/>), verified or not: an
+    /// account that was never verified can only sign in through SSO, so refusing it here would lock it out. Such an
+    /// account proves itself with the email code only, never its password: password sign-in refuses it, and its password
+    /// may not be the inbox owner's. Proving it links the identity and changes nothing else (it stays unverified, and
+    /// its password still cannot sign in).
+    /// </para>
+    ///
+    /// <para>
     /// Bound to the browser that started it exactly like the sign-up pause: the id travels in the page URL, a random
     /// secret only in an HttpOnly cookie, and only the secret's SHA-256 is cached. Single use.
     /// </para>
@@ -150,6 +158,7 @@ namespace Authentication.DomainService.Oidc.Services
         private readonly IMfaChallengeIssuer _mfaChallengeIssuer;
         private readonly IMfaAttemptGate _mfaAttemptGate;
         private readonly IOtpServiceFactory _otpServiceFactory;
+        private readonly IAccountVerificationCodeSender _codeSender;
         private readonly IExternalIdentityLinkRepository _externalIdentityLinks;
         private readonly IAuthenticationService _authenticationService;
         private readonly ILoginPolicyService _loginPolicy;
@@ -163,6 +172,7 @@ namespace Authentication.DomainService.Oidc.Services
             IMfaChallengeIssuer mfaChallengeIssuer,
             IMfaAttemptGate mfaAttemptGate,
             IOtpServiceFactory otpServiceFactory,
+            IAccountVerificationCodeSender codeSender,
             IExternalIdentityLinkRepository externalIdentityLinks,
             IAuthenticationService authenticationService,
             ILoginPolicyService loginPolicy,
@@ -175,6 +185,7 @@ namespace Authentication.DomainService.Oidc.Services
             _mfaChallengeIssuer = mfaChallengeIssuer;
             _mfaAttemptGate = mfaAttemptGate;
             _otpServiceFactory = otpServiceFactory;
+            _codeSender = codeSender;
             _externalIdentityLinks = externalIdentityLinks;
             _authenticationService = authenticationService;
             _loginPolicy = loginPolicy;
@@ -244,7 +255,7 @@ namespace Authentication.DomainService.Oidc.Services
             {
                 Provider = pending.Provider,
                 Email = pending.ExternalUser.Email,
-                HasPassword = !string.IsNullOrWhiteSpace(user.Password),
+                HasPassword = CanProveWithPassword(user),
                 Step = pending.Step,
                 MfaType = pending.Step == SsoAccountLinkSteps.Mfa ? user.UserMfaType.ToString() : null,
                 CodeSent = !string.IsNullOrEmpty(pending.CodeMfaId),
@@ -269,8 +280,9 @@ namespace Authentication.DomainService.Oidc.Services
             }
 
             var user = account.Value!;
-            if (string.IsNullOrWhiteSpace(user.Password))
+            if (!CanProveWithPassword(user))
             {
+                // No password, or one that cannot sign in (an unverified account): the email code proves it instead.
                 return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.PasswordNotSet);
             }
 
@@ -315,7 +327,8 @@ namespace Authentication.DomainService.Oidc.Services
                 return SsoAccountLinkOutcome<bool>.Failure(SsoAccountLinkError.ResendLimitReached);
             }
 
-            // The code goes to the ACCOUNT's email, through the email one-time-code service the second factor uses.
+            // The code goes to the ACCOUNT's email, in the AccountVerification template, through the email one-time-code
+            // service the second factor uses (so it is verified and re-sent the same way).
             var emailCodes = _otpServiceFactory.GetOTPService(UserMfaType.Email);
             var recipient = UserInfoOf(user);
 
@@ -340,7 +353,7 @@ namespace Authentication.DomainService.Oidc.Services
                 }
             }
 
-            var generated = await emailCodes.GenerateAsync(recipient);
+            var generated = await _codeSender.SendAsync(recipient);
             if (!generated.IsSuccess || string.IsNullOrWhiteSpace(generated.MfaId))
             {
                 _logger.LogError("Could not send the account-link email code for link {LinkId}", linkId);
@@ -614,11 +627,14 @@ namespace Authentication.DomainService.Oidc.Services
             });
         }
 
-        /// <summary>The account behind the pause, refused as a normal sign-in would refuse it.</summary>
+        /// <summary>
+        /// The account behind the pause, when it is in the Active state (verified or not; see the class summary).
+        /// Deactivated, suspended and pending accounts are refused, as is a locked one.
+        /// </summary>
         private async Task<SsoAccountLinkOutcome<User>> LoadUsableAccountAsync(PendingSsoAccountLink pending)
         {
             var user = await _authenticationRepository.GetUserByIdAsync(pending.UserId);
-            if (user == null || !user.Active || !user.IsVerified)
+            if (user == null || UserAccountStates.Resolve(user.Active, user.Status, user.IsVerified) != UserAccountState.Active)
             {
                 return SsoAccountLinkOutcome<User>.Failure(SsoAccountLinkError.UserInactive);
             }
@@ -698,6 +714,13 @@ namespace Authentication.DomainService.Oidc.Services
                 _tenants.GetTenantByID(tenantId ?? string.Empty),
                 IdpConstants.BuildSsoAccountLinkCookieKey(tenantId));
         }
+
+        /// <summary>
+        /// Whether the account's password can prove it: it has one, and the account is verified (password sign-in
+        /// refuses an unverified account, so its password proves nothing here either).
+        /// </summary>
+        private static bool CanProveWithPassword(User user) =>
+            user.IsVerified && !string.IsNullOrWhiteSpace(user.Password);
 
         private static UserInfo UserInfoOf(User user) => new()
         {
