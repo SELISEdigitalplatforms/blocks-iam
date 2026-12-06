@@ -550,23 +550,23 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.UpdateConfirmSsoSignUpAsync(current.ItemId, It.IsAny<bool>()))
                 .Callback<ObjectId, bool>((_, v) => storedValue = v)
                 .Returns(Task.CompletedTask);
-            _repo.Setup(r => r.GetConfirmSsoSignUpAsync()).ReturnsAsync(() => storedValue ?? true);
+            _repo.Setup(r => r.GetConfirmSsoSignUpAsync()).ReturnsAsync(() => storedValue ?? false);
             _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
             var service = Create();
 
-            // Never saved: asks.
+            // An unset project creates automatically until it opts in to confirmation.
             var before = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
-            before.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(before).Should().Be(true);
+            before.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(before).Should().Be(false);
 
             await service.UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
             {
                 ItemId = current.ItemId.ToString(),
                 IsOidcEnabled = true,
-                ConfirmSsoSignUp = false
+                ConfirmSsoSignUp = true
             });
 
             var after = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
-            after.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(after).Should().Be(false);
+            after.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(after).Should().Be(true);
         }
 
         [Fact]

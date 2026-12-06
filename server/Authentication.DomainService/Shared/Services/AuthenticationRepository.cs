@@ -584,7 +584,7 @@ namespace Authentication.DomainService.Services
         }
 
         // Same route as DefaultLanguage: not mapped by the genesis IdentityConfiguration, so read through IAM's
-        // view and written with a single-field $set. A project that never saved it asks (true).
+        // view and written with a single-field $set. An unset value allows automatic creation.
         public async Task<bool> GetConfirmSsoSignUpAsync()
         {
             var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
@@ -593,7 +593,7 @@ namespace Authentication.DomainService.Services
                 IamSchemas.IdentityConfiguration,
                 Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Empty,
                 "AuthenticationRepository.GetConfirmSsoSignUpAsync");
-            return configuration?.ConfirmSsoSignUp ?? true;
+            return configuration?.ConfirmSsoSignUp ?? false;
         }
 
         public async Task UpdateConfirmSsoSignUpAsync(ObjectId configurationId, bool confirmSsoSignUp)

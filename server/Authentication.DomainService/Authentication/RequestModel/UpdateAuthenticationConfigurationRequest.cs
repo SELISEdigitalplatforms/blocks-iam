@@ -65,7 +65,7 @@
 
         /// <summary>
         /// Whether a hosted SSO sign-in that finds no account asks before creating one. Null keeps the
-        /// stored value; a project that never saved it asks.
+        /// stored value. An unset value allows automatic creation.
         /// </summary>
         public bool? ConfirmSsoSignUp { get; set; }
     }
