@@ -16,7 +16,10 @@ namespace Authentication.DomainService.Oidc.Contracts
         [JsonPropertyName("email")]
         public string Email { get; set; } = string.Empty;
 
-        /// <summary>False for an account with no password (made by SSO sign-up or an invitation): only the email code is offered.</summary>
+        /// <summary>
+        /// Whether the password can prove the account. False for an account with no password (made by SSO sign-up or an
+        /// invitation) and for an unverified account, whose password cannot sign in: only the email code is offered.
+        /// </summary>
         [JsonPropertyName("has_password")]
         public bool HasPassword { get; set; }
 
