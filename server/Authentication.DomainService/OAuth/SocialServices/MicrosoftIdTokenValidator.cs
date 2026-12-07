@@ -165,6 +165,13 @@ namespace Authentication.DomainService.OAuth
 
         public List<string> Roles { get; init; } = [];
 
+        /// <summary>
+        /// The <c>xms_edov</c> claim ("email domain owner verified"): true when the issuing directory owns the email's
+        /// domain, false when it explicitly does not, null when the token did not carry it (the app registration did
+        /// not request it, or Microsoft did not emit it for this account). Only present-and-false is a spoof signal.
+        /// </summary>
+        public bool? EmailDomainVerified { get; init; }
+
         public static MicrosoftIdTokenValidation Fail(MicrosoftIdTokenFailure failure) => new() { Failure = failure };
     }
 
@@ -254,7 +261,8 @@ namespace Authentication.DomainService.OAuth
                     .Where(c => c.Type == "roles" && !string.IsNullOrWhiteSpace(c.Value))
                     .Select(c => c.Value)
                     .Distinct(StringComparer.Ordinal)
-                    .ToList()
+                    .ToList(),
+                EmailDomainVerified = ParseBool(Claim(token, "xms_edov"))
             };
         }
 
@@ -336,6 +344,28 @@ namespace Authentication.DomainService.OAuth
 
         private static string? Claim(JwtSecurityToken token, string type) =>
             token.Claims.FirstOrDefault(c => c.Type == type)?.Value;
+
+        /// <summary>A JSON boolean claim arrives here as a string; map it, treating anything unexpected as absent (null).</summary>
+        private static bool? ParseBool(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            var normalized = value.Trim();
+            if (string.Equals(normalized, "true", StringComparison.OrdinalIgnoreCase) || normalized == "1")
+            {
+                return true;
+            }
+
+            if (string.Equals(normalized, "false", StringComparison.OrdinalIgnoreCase) || normalized == "0")
+            {
+                return false;
+            }
+
+            return null;
+        }
     }
 
     /// <summary>

@@ -369,7 +369,7 @@ namespace Authentication.DomainService.Shared.Services
                     // An account for this email appeared while this one was being made. For a linked-identity provider
                     // it is signed in only if it is (or may be) linked to this identity; otherwise it must be proven.
                     var identity = ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider)!;
-                    var raced = await ResolveExistingAccountAsync(createdUser.user, identity, provider, write: true);
+                    var raced = await ResolveExistingAccountAsync(createdUser.user, identity, provider, externalUser.EmailDomainVerified, write: true);
                     return raced.Outcome switch
                     {
                         LinkedIdentityOutcome.Account => SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, raced.User),
@@ -442,11 +442,16 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.NoAccount);
             }
 
-            return await ResolveExistingAccountAsync(emailUser, identity, provider, write);
+            return await ResolveExistingAccountAsync(emailUser, identity, provider, externalUser.EmailDomainVerified, write);
         }
 
-        /// <summary>An existing account met through its email: already linked, linkable under rule (b), or to be proven.</summary>
-        private async Task<LinkedIdentityResolution> ResolveExistingAccountAsync(User user, ExternalIdentity identity, string provider, bool write)
+        /// <summary>
+        /// An existing account met through its email: already linked, linkable under rule (b), refused (a different
+        /// verified identity is already pinned, or the token's xms_edov is false), or its first verified link (made
+        /// here when proof is off, otherwise to be proven).
+        /// </summary>
+        private async Task<LinkedIdentityResolution> ResolveExistingAccountAsync(
+            User user, ExternalIdentity identity, string provider, bool? emailDomainVerified, bool write)
         {
             if (user.ExternalIdentities?.Any(e =>
                     string.Equals(e.Provider, identity.Provider, StringComparison.OrdinalIgnoreCase)
@@ -482,8 +487,37 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
             }
 
-            // "Confirm it's you" switched off (SsoAccountLinkSettings): the email match links the identity and signs in,
-            // as before #719. The link is stored, so turning the proof back on later does not ask these accounts again.
+            // Trust on first use: the account's first verified Microsoft identity is pinned (its oid + directory). A
+            // *different* verified identity for the same provider is never admitted by the email alone, so a directory
+            // that merely sets the same email on one of its users cannot take over an account another directory already
+            // holds. The first binder wins; the real owner recovers by having the stray link removed. (Legacy entries,
+            // whose issuer is the provider name, are not verified pins and do not block the first real link.)
+            if (HasVerifiedIdentityFor(user, provider))
+            {
+                _logger.LogWarning(
+                    "Refusing a {Provider} sign-in for user {UserId}: the account is already linked to a different, " +
+                    "verified {Provider} identity; only that one may sign in",
+                    provider,
+                    user.ItemId);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
+            }
+
+            // xms_edov veto: in this token Microsoft says the issuing directory does not own the email's domain, so the
+            // email is spoofable and cannot stand in for proof on a first link. Absent or true: no veto, the first-bind
+            // decision below still applies. Present and false is the only spoof signal.
+            if (emailDomainVerified == false)
+            {
+                _logger.LogWarning(
+                    "Refusing a {Provider} first link for user {UserId}: the id_token's xms_edov is false " +
+                    "(the directory does not own the email's domain)",
+                    provider,
+                    user.ItemId);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
+            }
+
+            // "Confirm it's you" switched off (SsoAccountLinkSettings): the email match makes the account's first link
+            // and signs in, as before #719. The link is stored, so turning the proof back on later does not ask this
+            // account again.
             if (!_requireLinkProof)
             {
                 if (!write)
@@ -494,7 +528,7 @@ namespace Authentication.DomainService.Shared.Services
                 if (await _externalIdentityLinks.AddAsync(user.ItemId, identity))
                 {
                     _logger.LogInformation(
-                        "Linked {Provider} identity to user {UserId} by its email (account-link proof is off)",
+                        "Linked {Provider} identity to user {UserId} by its email (first link; account-link proof is off)",
                         provider,
                         user.ItemId);
                     return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
@@ -506,6 +540,22 @@ namespace Authentication.DomainService.Shared.Services
 
             return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
         }
+
+        /// <summary>
+        /// True when the account already holds a verified linked identity for this provider. The incoming identity is
+        /// known not to be among them (the exact-match check ran first), so any such entry is a different one. A
+        /// verified entry is one whose issuer is a real token issuer, never the legacy provider-name marker older paths
+        /// wrote.
+        /// </summary>
+        private static bool HasVerifiedIdentityFor(User user, string provider) =>
+            user.ExternalIdentities?.Any(e =>
+                string.Equals(e.Provider, provider, StringComparison.OrdinalIgnoreCase)
+                && IsVerifiedIssuer(e.Issuer, provider)) == true;
+
+        /// <summary>A verified issuer is a non-empty one that is not the provider's own name (the legacy marker).</summary>
+        private static bool IsVerifiedIssuer(string? issuer, string provider) =>
+            !string.IsNullOrWhiteSpace(issuer)
+            && !string.Equals(issuer.Trim(), provider.Trim(), StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// Creates the personal organization a brand-new SSO user gets when the resolver answers
