@@ -85,6 +85,9 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IDiscoveryService, DiscoveryService>();
             serviceCollection.AddSingleton<IJwksService, JwksService>();
             serviceCollection.AddSingleton<IOidcCallbackHandler, OidcCallbackHandler>();
+            // "Confirm it's you" (Microsoft account link) is switched OFF for now: an existing account is linked by its
+            // email and signs in. Set RequireProof = true to ask for the email code again; the page and endpoints stay.
+            serviceCollection.AddSingleton(new SsoAccountLinkSettings { RequireProof = false });
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
             serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
             serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();

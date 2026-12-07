@@ -142,6 +142,16 @@ namespace Authentication.DomainService.Shared.Services
         Task<bool> IsOrganizationNameAvailableAsync(string? organizationName);
     }
 
+    /// <summary>
+    /// Whether a Microsoft sign-in whose email belongs to an account not linked to that identity must prove the account
+    /// first ("Confirm it's you", or <c>account_link_required</c> on an app's own form). Off: the email match links the
+    /// identity and the sign-in goes on. Not registered (tests): on.
+    /// </summary>
+    public sealed class SsoAccountLinkSettings
+    {
+        public bool RequireProof { get; init; } = true;
+    }
+
     public sealed class SsoUserProvisioningService : ISsoUserProvisioningService
     {
         /// <summary>
@@ -154,6 +164,7 @@ namespace Authentication.DomainService.Shared.Services
         private const int MaxPersonNameLength = 60;
 
         private readonly ILogger<SsoUserProvisioningService> _logger;
+        private readonly bool _requireLinkProof;
         private readonly IUserRepository _userRepository;
         private readonly IResourceMutationService _resourceMutationService;
         private readonly IResourceRepository _resourceRepository;
@@ -166,7 +177,8 @@ namespace Authentication.DomainService.Shared.Services
             IResourceMutationService resourceMutationService,
             IResourceRepository resourceRepository,
             ISignupOrganizationResolver signupOrganizationResolver,
-            IExternalIdentityLinkRepository externalIdentityLinks)
+            IExternalIdentityLinkRepository externalIdentityLinks,
+            SsoAccountLinkSettings? accountLinkSettings = null)
         {
             _logger = logger;
             _userRepository = userRepository;
@@ -174,6 +186,7 @@ namespace Authentication.DomainService.Shared.Services
             _resourceRepository = resourceRepository;
             _signupOrganizationResolver = signupOrganizationResolver;
             _externalIdentityLinks = externalIdentityLinks;
+            _requireLinkProof = accountLinkSettings?.RequireProof ?? true;
         }
 
         public Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider)
@@ -460,6 +473,28 @@ namespace Authentication.DomainService.Shared.Services
                 {
                     _logger.LogInformation(
                         "Linked {Provider} identity to user {UserId}, which SSO sign-up created from it",
+                        provider,
+                        user.ItemId);
+                    return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+                }
+
+                _logger.LogError("Could not link the {Provider} identity to user {UserId}", provider, user.ItemId);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
+            }
+
+            // "Confirm it's you" switched off (SsoAccountLinkSettings): the email match links the identity and signs in,
+            // as before #719. The link is stored, so turning the proof back on later does not ask these accounts again.
+            if (!_requireLinkProof)
+            {
+                if (!write)
+                {
+                    return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
+                }
+
+                if (await _externalIdentityLinks.AddAsync(user.ItemId, identity))
+                {
+                    _logger.LogInformation(
+                        "Linked {Provider} identity to user {UserId} by its email (account-link proof is off)",
                         provider,
                         user.ItemId);
                     return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
