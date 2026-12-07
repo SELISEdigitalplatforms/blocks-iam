@@ -5,6 +5,7 @@ import { SSOSigninCard } from "@blocks-idp/authentication/components/sso-signin-
 import { useSsoActivation } from "@blocks-idp/authentication/hooks/use-sso-activation";
 import { extractOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
 import { getAvailableSsoProviders } from "@blocks-idp/authentication/utils/sso-providers.util";
+import type { SsoSignInIntent } from "@blocks-idp/authentication/utils/start-oidc-social-sign-in";
 import { useMemo } from "react";
 import { useParams } from "react-router";
 
@@ -55,6 +56,8 @@ type SsoSigninProps = {
   };
   // Every provider button inert, e.g. while the page is already leaving for one of them.
   disabled?: boolean;
+  // "signup" on the sign-up page: a new account is created without the "No account yet" question.
+  intent?: SsoSignInIntent;
 };
 
 // Static map so Tailwind's JIT scanner can detect all class names at build
@@ -73,6 +76,7 @@ export const SsoSignin = ({
   mode = "default",
   oidcContext,
   disabled = false,
+  intent = "login",
 }: SsoSigninProps) => {
   const { isPending } = useSsoActivation();
   const ssoContext = useOidcSsoContext(oidcContext);
@@ -92,6 +96,7 @@ export const SsoSignin = ({
             mode={ssoContext ? "oidc" : mode}
             oidcContext={ssoContext}
             disabled={disabled}
+            intent={intent}
           />
         ))}
       </div>

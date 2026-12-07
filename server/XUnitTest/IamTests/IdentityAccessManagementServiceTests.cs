@@ -219,6 +219,21 @@ namespace XUnitTest.IamTests
         }
 
         [Fact]
+        public async Task SendActivationToEmail_BlankLanguage_UsesProjectDefaultLanguage()
+        {
+            _userRepository.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { DefaultLanguage = "de-CH" });
+            ConsumerMessage<SendMail>? captured = null;
+            _messageClient.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var user = new User { ItemId = "u8", Email = "lang@x.com", UserName = "u8", Language = null! };
+            await Create().SendActivationToEmailAsync(user, "https://activate", "AccountActivation");
+
+            captured!.Payload.Language.Should().Be("de-CH");
+        }
+
+        [Fact]
         public async Task SendActivationToEmail_ProjectInvitation_NoProjectRow_SendsEmptyProjectName()
         {
             _userRepository.Setup(r => r.GetProjectIdFromProjectPeopleAsync("u7")).ReturnsAsync(string.Empty);

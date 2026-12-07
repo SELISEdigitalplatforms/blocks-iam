@@ -11,10 +11,10 @@
 //   iam.mfa-check   pages/mfa-check (13)
 //   iam.password    pages/forgot-email-sent, oidc-forgot-password, reset-password,
 //                   reset-password-success (30)
-//   iam.sso         pages/sso-activate (9)
+//   iam.sso         pages/sso-activate, pages/sso-signup-confirmation, pages/sso-account-link (51)
 //   iam.profile     idp/iam components, modules, models/hooks text (93)
 //   iam.security    idp/iam/security (53)
-//   total 755
+//   total 797
 import shared from "./iam.shared.en.json";
 import oidc from "./iam.oidc.en.json";
 import login from "./iam.login.en.json";

@@ -170,15 +170,15 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public void SystemOnlyNeedsNoReads()
+        public async Task SystemOnlyNeedsNoReads()
         {
             var service = _kit.Service();
 
-            service.AuthorizeSystemOnly("organizations/config").Should().BeFalse();
+            (await service.AuthorizeSystemOnlyAsync("organizations/config")).Should().BeFalse();
             _kit.Repository.Verify(r => r.GetUserAsync(It.IsAny<string>()), Times.Never);
 
             AccessGrantTestKit.SignIn("caller", "default");
-            service.AuthorizeSystemOnly("organizations/config").Should().BeTrue();
+            (await service.AuthorizeSystemOnlyAsync("organizations/config")).Should().BeTrue();
         }
 
         // ---------- R3 by id ----------

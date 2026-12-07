@@ -348,11 +348,40 @@ namespace Iam.DomainService.AccessGrant
                 : new GrantDenial(EditRole, role.Slug, "parent_not_held_or_managed");
         }
 
-        /// <summary>R6. Permissions, tenant configuration and signup settings belong to the system user.</summary>
+        /// <summary>
+        /// R6. Permissions, tenant configuration, signup settings and account status belong to the
+        /// system user. In the root tenant, where signed-in users are not the system user, a top
+        /// user (the platform admin role at the top of the tree) stands in for it.
+        /// </summary>
         public static GrantDenial? CheckSystemOnly(GrantScope scope, string target)
         {
             ArgumentNullException.ThrowIfNull(scope);
-            return scope.IsSystem ? null : new GrantDenial(SystemOnly, target, "system_user_only");
+            if (scope.IsSystem || (scope.Caller.IsRootTenantUser && scope.IsTop))
+            {
+                return null;
+            }
+
+            return new GrantDenial(SystemOnly, target, "system_user_only");
+        }
+
+        /// <summary>
+        /// R6 guard for the root tenant: a permission change that would leave the caller without top
+        /// power is refused. Only a top user gets past R6 there, so the caller staying top means the
+        /// root tenant always keeps one user who can manage it.
+        /// </summary>
+        /// <param name="before">The caller's scope as stored.</param>
+        /// <param name="after">The caller's scope rebuilt as if the change were saved.</param>
+        /// <param name="target">The permission changed.</param>
+        public static GrantDenial? CheckKeepsTopPower(GrantScope before, GrantScope after, string target)
+        {
+            ArgumentNullException.ThrowIfNull(before);
+            ArgumentNullException.ThrowIfNull(after);
+            if (before.IsSystem || !before.Caller.IsRootTenantUser || after.IsTop)
+            {
+                return null;
+            }
+
+            return new GrantDenial(SystemOnly, target ?? string.Empty, "would_remove_last_top_power");
         }
 
         /// <summary>

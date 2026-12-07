@@ -1785,7 +1785,7 @@ namespace XUnitTest.IamTests.Accounts.Services
         public async Task SaveSignUpSettingBelongsToTheSystemUser()
         {
             var accessGrant = new Mock<Iam.DomainService.AccessGrant.IAccessGrantService>();
-            accessGrant.Setup(d => d.AuthorizeSystemOnly("signup-settings")).Returns(false);
+            accessGrant.Setup(d => d.AuthorizeSystemOnlyAsync("signup-settings")).ReturnsAsync(false);
             var service = new AccountService(
                 _loggerMock.Object, _repositoryMock.Object, _iamServiceMock.Object, _cacheClientMock.Object, _tenantsMock.Object,
                 _accountValidatorMock.Object, _changePasswordValidatorMock.Object, _recoverValidatorMock.Object,

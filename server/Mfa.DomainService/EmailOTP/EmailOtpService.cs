@@ -10,7 +10,7 @@ using Blocks.Genesis.Entities.Iam;
 
 namespace Mfa.DomainService.OTP.Services
 {
-    public class EmailOtpService : IOtpService
+    public class EmailOtpService : IOtpService, IEmailCodeSender
     {
         private readonly ICacheClient _cacheClient;
         private readonly IMfaConfigurationService _configurationService;
@@ -31,7 +31,16 @@ namespace Mfa.DomainService.OTP.Services
             _messageClient = messageClient;
         }
 
-        public async Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
+        public Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
+            => GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain, mailPurpose: null);
+
+        public Task<OtpGenerationResponse> GenerateWithTemplateAsync(UserInfo userInfo, string mailPurpose)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(mailPurpose);
+            return GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain: null, mailPurpose);
+        }
+
+        private async Task<OtpGenerationResponse> GenerateCoreAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain, string? mailPurpose)
         {
             var (email, sendPhoneNumberAsEmail, deliveryError) = ResolveDelivery(userInfo, sendPhoneNumberAsEmailDomain);
             if (deliveryError != null)
@@ -42,10 +51,11 @@ namespace Mfa.DomainService.OTP.Services
             var context = MfaAuthenticationContext.Create(Guid.NewGuid().ToString(), userInfo.ItemId ?? string.Empty, UserMfaType.Email);
             context.SendPhoneNumberAsEmailDomain = sendPhoneNumberAsEmail ? sendPhoneNumberAsEmailDomain : null;
             context.ExpiresAtUtc = context.LastSentUtc.AddSeconds(DefaultLifeCycleInSecond);
+            context.MailPurpose = mailPurpose;
 
             await _cacheClient.AddStringValueAsync(context.MfaId ?? string.Empty, context.Sterilize(), DefaultLifeCycleInSecond);
 
-            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail);
+            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail, mailPurpose);
 
             return new OtpGenerationResponse { MfaId = context.MfaId, IsSuccess = result };
         }
@@ -114,7 +124,8 @@ namespace Mfa.DomainService.OTP.Services
 
             await _cacheClient.AddStringValueAsync(mfaId, context.Sterilize(), remainingSeconds);
 
-            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail);
+            // A code sent with a chosen template is re-sent with that template.
+            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail, context.MailPurpose);
 
             return new OtpGenerationResponse { MfaId = mfaId, IsSuccess = result };
         }
@@ -135,9 +146,14 @@ namespace Mfa.DomainService.OTP.Services
             return (email, true, null);
         }
 
-        private async Task<bool> SendMfaCodeAsync(string email, string code, string language, bool sendPhoneNumberAsEmail = false)
+        private async Task<bool> SendMfaCodeAsync(string email, string code, string language, bool sendPhoneNumberAsEmail = false, string? mailPurpose = null)
         {
-            var configuration = await _configurationService.GetAsync();
+            var purpose = mailPurpose;
+            if (string.IsNullOrWhiteSpace(purpose))
+            {
+                var configuration = await _configurationService.GetAsync();
+                purpose = !string.IsNullOrWhiteSpace(configuration?.MfaTemplate?.TemplateName) ? configuration.MfaTemplate.TemplateName : DefaultMfaTemplate;
+            }
 
             var sendMailCommand = new SendMail
             {
@@ -148,7 +164,7 @@ namespace Mfa.DomainService.OTP.Services
                                    { "TwoFactorCode", code }
                                 },
 
-                Purpose = !string.IsNullOrWhiteSpace(configuration?.MfaTemplate?.TemplateName) ? configuration.MfaTemplate.TemplateName : DefaultMfaTemplate,
+                Purpose = purpose,
                 Language = language,
                 To = [email],
                 SendPhoneNumberAsEmail = sendPhoneNumberAsEmail

@@ -24,6 +24,8 @@ namespace XUnitTest.ApiTests
         private readonly Mock<IOidcCallbackHandler> _callbackHandler = new();
         private readonly Mock<IAuthenticationService> _authService = new();
         private readonly Mock<IDeviceAuthorizationService> _deviceAuthService = new();
+        private readonly Mock<ISsoSignupConfirmationService> _signupConfirmations = new();
+        private readonly Mock<ISsoAccountLinkService> _accountLinks = new();
 
         private DeviceAuthorizationEndpoint BuildDeviceEndpoint()
         {
@@ -40,7 +42,9 @@ namespace XUnitTest.ApiTests
                 _flowService.Object,
                 _callbackHandler.Object,
                 _authService.Object,
-                BuildDeviceEndpoint());
+                BuildDeviceEndpoint(),
+                _signupConfirmations.Object,
+                _accountLinks.Object);
             controller.ControllerContext = new ControllerContext
             {
                 HttpContext = httpContext ?? new DefaultHttpContext()
@@ -400,6 +404,293 @@ namespace XUnitTest.ApiTests
                     It.IsAny<string>(), It.IsAny<string>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(),
                     It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()),
                 Times.Never);
+        }
+
+        // ---------- SSO sign-up confirmation ----------
+
+        private const string ConfirmationId = "0123456789abcdef0123456789abcdef";
+
+        private static OidcCallbackResult PausedCallback() => new()
+        {
+            IsSuccess = true,
+            IsOidcFlow = true,
+            ClientId = "client",
+            RedirectUri = "https://cb",
+            TenantId = "tenant-1",
+            SignupConfirmationId = ConfirmationId,
+            SignupConfirmationSecret = "secret-1"
+        };
+
+        private void VerifyNoAuthorize() =>
+            _flowService.Verify(f => f.AuthorizeAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(),
+                    It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()),
+                Times.Never);
+
+        [Fact]
+        public async Task HandleOidcCallback_Paused_BindsTheBrowser_AndRedirectsToTheConfirmationPage()
+        {
+            _callbackHandler.Setup(h => h.HandleCallbackAsync("code", "state")).ReturnsAsync(PausedCallback());
+
+            var result = await CreateController(GetContext()).HandleOidcCallbackGet("code", "state");
+
+            result.Should().BeOfType<RedirectResult>().Subject.Url
+                .Should().Be($"/oidc/signup-confirmation?confirmation_id={ConfirmationId}&tenant_id=tenant-1");
+            _signupConfirmations.Verify(s => s.WriteBrowserBinding(It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "secret-1"), Times.Once);
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task HandleOidcCallback_Paused_JsonCaller_GetsTheConfirmationPageAsRedirectUri()
+        {
+            _callbackHandler.Setup(h => h.HandleCallbackAsync("code", "state")).ReturnsAsync(PausedCallback());
+            var httpContext = GetContext();
+            httpContext.Request.Headers.Accept = "application/json";
+
+            var result = await CreateController(httpContext).HandleOidcCallbackGet("code", "state");
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new
+            {
+                status = AuthorizationController.SignupConfirmationRequiredStatus,
+                redirect_uri = $"/oidc/signup-confirmation?confirmation_id={ConfirmationId}&tenant_id=tenant-1"
+            });
+            _signupConfirmations.Verify(s => s.WriteBrowserBinding(It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "secret-1"), Times.Once);
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task GetSsoSignupConfirmation_ReturnsWhatThePageShows()
+        {
+            var details = new Authentication.DomainService.Oidc.Contracts.SsoSignupConfirmationResponse { Provider = "google", Email = "jane@x.com" };
+            _signupConfirmations.Setup(s => s.GetAsync(ConfirmationId, It.IsAny<HttpRequest>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<Authentication.DomainService.Oidc.Contracts.SsoSignupConfirmationResponse>.Success(details));
+
+            var result = await CreateController().GetSsoSignupConfirmation(ConfirmationId);
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeSameAs(details);
+        }
+
+        [Fact]
+        public async Task ConfirmSsoSignup_FinishesThePausedRequest_AsJson_ForTheNewUser()
+        {
+            var context = new Authentication.DomainService.Shared.Dtos.OidcContext
+            {
+                ClientId = "client-1", RedirectUri = "https://app/cb", Scope = "openid", State = "rp-state",
+                Nonce = "n", CodeChallenge = "cc", CodeChallengeMethod = "S256", TenantId = "tenant-1"
+            };
+            _signupConfirmations.Setup(s => s.ConfirmAsync(ConfirmationId, "Acme", It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Success(new SsoSignupConfirmed { UserId = "u-new", Context = context }));
+            var sentinel = new OkObjectResult(new { redirect_uri = "https://app/cb?code=x" });
+            _flowService.Setup(f => f.AuthorizeAsync(
+                    "client-1", "code", "https://app/cb", "openid", "rp-state", "n", "cc", "S256", null, "tenant-1",
+                    It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "u-new", false, false, "social"))
+                .ReturnsAsync(sentinel);
+
+            var result = await CreateController().ConfirmSsoSignup(
+                ConfirmationId, new Authentication.DomainService.Oidc.Contracts.ConfirmSsoSignupRequest { OrganizationName = "Acme" });
+
+            result.Should().BeSameAs(sentinel);
+        }
+
+        [Theory]
+        [InlineData(SsoSignupConfirmationError.Expired, 400, "signup_confirmation_expired")]
+        [InlineData(SsoSignupConfirmationError.NotThisBrowser, 403, "signup_confirmation_invalid")]
+        [InlineData(SsoSignupConfirmationError.SignupDisabled, 403, "signup_disabled")]
+        [InlineData(SsoSignupConfirmationError.OrganizationUnavailable, 409, "signup_organization_unavailable")]
+        [InlineData(SsoSignupConfirmationError.OrganizationNameTaken, 409, "organization_name_taken")]
+        [InlineData(SsoSignupConfirmationError.UserInactive, 403, "user_inactive")]
+        [InlineData(SsoSignupConfirmationError.ProvisioningFailed, 500, "user_provisioning_failed")]
+        [InlineData(SsoSignupConfirmationError.LoginNotAllowed, 403, "login_method_not_allowed")]
+        public async Task ConfirmSsoSignup_Refusals_UseTheOidcErrorShape(SsoSignupConfirmationError error, int status, string code)
+        {
+            _signupConfirmations.Setup(s => s.ConfirmAsync(ConfirmationId, It.IsAny<string?>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(error, "Not allowed here."));
+
+            var result = await CreateController().ConfirmSsoSignup(ConfirmationId);
+
+            var refused = result.Should().BeOfType<ObjectResult>().Subject;
+            refused.StatusCode.Should().Be(status);
+            System.Text.Json.JsonSerializer.Serialize(refused.Value).Should().Contain($"\"error\":\"{code}\"");
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task SwitchSsoSignupAccount_AnswersTheProviderUrl()
+        {
+            var started = new OkObjectResult(new { authorizationUrl = "https://accounts.google.com/x" });
+            _signupConfirmations.Setup(s => s.SwitchAccountAsync(ConfirmationId, It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<IActionResult>.Success(started));
+
+            var result = await CreateController().SwitchSsoSignupAccount(ConfirmationId);
+
+            result.Should().BeSameAs(started);
+        }
+
+        [Fact]
+        public async Task CancelSsoSignupConfirmation_NoContent_OrRefusedForAnotherBrowser()
+        {
+            _signupConfirmations.Setup(s => s.CancelAsync(ConfirmationId, It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<bool>.Success(true));
+            (await CreateController().CancelSsoSignupConfirmation(ConfirmationId)).Should().BeOfType<NoContentResult>();
+
+            _signupConfirmations.Setup(s => s.CancelAsync(ConfirmationId, It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<bool>.Failure(SsoSignupConfirmationError.NotThisBrowser));
+            (await CreateController().CancelSsoSignupConfirmation(ConfirmationId))
+                .Should().BeOfType<ObjectResult>().Subject.StatusCode.Should().Be(403);
+        }
+            // ---------- SSO account link ("This email already has an account") ----------
+
+        private const string LinkId = "fedcba9876543210fedcba9876543210";
+
+        private static Authentication.DomainService.Shared.Dtos.OidcContext LinkContext() => new()
+        {
+            ClientId = "client-1", RedirectUri = "https://app/cb", Scope = "openid", State = "rp-state",
+            Nonce = "n", CodeChallenge = "cc", CodeChallengeMethod = "S256", TenantId = "tenant-1"
+        };
+
+        [Fact]
+        public async Task HandleOidcCallback_LinkRequired_BindsTheBrowser_AndRedirectsToTheLinkPage()
+        {
+            _callbackHandler.Setup(h => h.HandleCallbackAsync("code", "state")).ReturnsAsync(new OidcCallbackResult
+            {
+                IsSuccess = true, IsOidcFlow = true, ClientId = "client", TenantId = "tenant-1",
+                AccountLinkId = LinkId, AccountLinkSecret = "link-secret"
+            });
+
+            var result = await CreateController(GetContext()).HandleOidcCallbackGet("code", "state");
+
+            result.Should().BeOfType<RedirectResult>().Subject.Url
+                .Should().Be($"/oidc/account-link?link_id={LinkId}&tenant_id=tenant-1");
+            _accountLinks.Verify(a => a.WriteBrowserBinding(It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "link-secret"), Times.Once);
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task HandleOidcCallback_LinkRequired_JsonCaller_GetsTheLinkPageAsRedirectUri()
+        {
+            _callbackHandler.Setup(h => h.HandleCallbackAsync("code", "state")).ReturnsAsync(new OidcCallbackResult
+            {
+                IsSuccess = true, IsOidcFlow = true, TenantId = "tenant-1", AccountLinkId = LinkId, AccountLinkSecret = "link-secret"
+            });
+            var httpContext = GetContext();
+            httpContext.Request.Headers.Accept = "application/json";
+
+            var result = await CreateController(httpContext).HandleOidcCallbackGet("code", "state");
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new
+            {
+                status = AuthorizationController.AccountLinkRequiredStatus,
+                redirect_uri = $"/oidc/account-link?link_id={LinkId}&tenant_id=tenant-1"
+            });
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task ConfirmSsoSignup_AccountAppearedMeanwhile_SendsThePageToTheLinkStep()
+        {
+            _signupConfirmations.Setup(s => s.ConfirmAsync(ConfirmationId, It.IsAny<string?>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Success(new SsoSignupConfirmed
+                {
+                    Context = LinkContext(),
+                    AccountLink = new SsoAccountLinkPause { LinkId = LinkId, Secret = "link-secret", TenantId = "tenant-1" }
+                }));
+
+            var result = await CreateController().ConfirmSsoSignup(ConfirmationId);
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new
+            {
+                status = AuthorizationController.AccountLinkRequiredStatus,
+                redirect_uri = $"/oidc/account-link?link_id={LinkId}&tenant_id=tenant-1"
+            });
+            _accountLinks.Verify(a => a.WriteBrowserBinding(It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "link-secret"), Times.Once);
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task AccountLinkPassword_SecondFactorNext_AnswersMfaRequired()
+        {
+            _accountLinks.Setup(a => a.VerifyPasswordAsync(LinkId, "pw", It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoAccountLinkOutcome<SsoAccountLinkStep>.Success(new SsoAccountLinkStep { MfaType = "TOTP" }));
+
+            var result = await CreateController().VerifySsoAccountLinkPassword(
+                LinkId, new Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest { Password = "pw" });
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new
+            {
+                status = AuthorizationController.AccountLinkMfaRequiredStatus,
+                mfa_type = "TOTP"
+            });
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task AccountLinkMfa_Linked_FinishesTheRequest_ForTheAccount_WithTheSecondFactorDone()
+        {
+            _accountLinks.Setup(a => a.VerifyMfaAsync(LinkId, "123456", It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoAccountLinkOutcome<SsoAccountLinkStep>.Success(new SsoAccountLinkStep
+                {
+                    UserId = "u-1", Context = LinkContext(), MfaCompleted = true
+                }));
+            var sentinel = new OkObjectResult(new { redirect_uri = "https://app/cb?code=x" });
+            _flowService.Setup(f => f.AuthorizeAsync(
+                    "client-1", "code", "https://app/cb", "openid", "rp-state", "n", "cc", "S256", null, "tenant-1",
+                    It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>(), "u-1", false, true, "social"))
+                .ReturnsAsync(sentinel);
+
+            var result = await CreateController().VerifySsoAccountLinkMfa(
+                LinkId, new Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest { Code = "123456" });
+
+            result.Should().BeSameAs(sentinel);
+        }
+
+        [Fact]
+        public async Task AccountLinkCode_Send_AnswersSent()
+        {
+            _accountLinks.Setup(a => a.SendCodeAsync(LinkId, It.IsAny<HttpRequest>())).ReturnsAsync(SsoAccountLinkOutcome<bool>.Success(true));
+
+            var result = await CreateController().SendSsoAccountLinkCode(LinkId);
+
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new { sent = true });
+        }
+
+        [Theory]
+        [InlineData(SsoAccountLinkError.Expired, 400, "account_link_expired")]
+        [InlineData(SsoAccountLinkError.NotThisBrowser, 403, "account_link_invalid")]
+        [InlineData(SsoAccountLinkError.InvalidPassword, 401, "invalid_credentials")]
+        [InlineData(SsoAccountLinkError.AccountLocked, 423, "account_locked")]
+        [InlineData(SsoAccountLinkError.PasswordNotSet, 400, "password_not_set")]
+        [InlineData(SsoAccountLinkError.InvalidCode, 401, "invalid_code")]
+        [InlineData(SsoAccountLinkError.CodeExpired, 400, "code_expired")]
+        [InlineData(SsoAccountLinkError.TooManyAttempts, 429, "too_many_attempts")]
+        [InlineData(SsoAccountLinkError.ResendLimitReached, 429, "resend_limit_reached")]
+        [InlineData(SsoAccountLinkError.LinkedElsewhere, 409, "identity_linked_to_another_account")]
+        [InlineData(SsoAccountLinkError.UserInactive, 403, "user_inactive")]
+        public async Task AccountLink_Refusals_UseTheOidcErrorShape(SsoAccountLinkError error, int status, string code)
+        {
+            _accountLinks.Setup(a => a.VerifyPasswordAsync(LinkId, It.IsAny<string?>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+                .ReturnsAsync(SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(error));
+
+            var result = await CreateController().VerifySsoAccountLinkPassword(LinkId);
+
+            var objectResult = result.Should().BeOfType<ObjectResult>().Subject;
+            objectResult.StatusCode.Should().Be(status);
+            objectResult.Value.Should().BeEquivalentTo(new { error = code }, options => options.ExcludingMissingMembers());
+            VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public async Task AccountLinkCode_ResendTooSoon_SaysWhenToTryAgain()
+        {
+            _accountLinks.Setup(a => a.SendCodeAsync(LinkId, It.IsAny<HttpRequest>()))
+                .ReturnsAsync(SsoAccountLinkOutcome<bool>.Failure(SsoAccountLinkError.ResendTooSoon, retryAfterSeconds: 42));
+
+            var result = await CreateController().SendSsoAccountLinkCode(LinkId);
+
+            var objectResult = result.Should().BeOfType<ObjectResult>().Subject;
+            objectResult.StatusCode.Should().Be(429);
+            objectResult.Value.Should().BeEquivalentTo(new { error = "resend_too_soon", retry_after_seconds = 42 }, options => options.ExcludingMissingMembers());
         }
     }
 }

@@ -10,8 +10,9 @@ namespace Authentication.DomainService.OAuth
             ILogger<MicrosoftLogInService> logger,
             IAuthenticationRepository authenticationRepository,
             IHttpService httpService,
-            IIdentityProviderSecretResolver secretResolver
-        ) : base(logger, authenticationRepository, httpService, secretResolver)
+            IIdentityProviderSecretResolver secretResolver,
+            IMicrosoftIdTokenValidator idTokenValidator
+        ) : base(logger, authenticationRepository, httpService, secretResolver, idTokenValidator)
         {
         }
 

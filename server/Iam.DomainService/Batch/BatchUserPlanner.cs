@@ -37,7 +37,8 @@ namespace Iam.DomainService.Batch
         IReadOnlyDictionary<string, Organization> Organizations,
         IReadOnlyDictionary<string, IReadOnlySet<string>> LiveRoles,
         IReadOnlyDictionary<string, User> UsersByEmail,
-        BatchCaller Caller);
+        BatchCaller Caller,
+        string DefaultLanguage = LanguageDefaults.Fallback);
 
     public enum BatchItemOutcome
     {
@@ -134,7 +135,7 @@ namespace Iam.DomainService.Batch
 
             var actor = job.RequestedBy ?? job.RequestedByClientId;
             return existing is null
-                ? PlanCreate(item, memberships, actor)
+                ? PlanCreate(item, memberships, actor, preload.DefaultLanguage)
                 : PlanUpdate(item, existing, memberships, changedFields, actor);
         }
 
@@ -427,7 +428,7 @@ namespace Iam.DomainService.Batch
 
         #region Write plan
 
-        private BatchItemPlan PlanCreate(BatchJobItem item, List<PlannedMembership> memberships, string? actor)
+        private BatchItemPlan PlanCreate(BatchJobItem item, List<PlannedMembership> memberships, string? actor, string defaultLanguage)
         {
             var data = item.Data;
             var first = memberships[0];
@@ -447,10 +448,7 @@ namespace Iam.DomainService.Batch
                 UserPassType = UserPassType.Password,
                 VerifiedType = UserVerifiedType.None
             };
-            if (data.Language is not null)
-            {
-                request.Language = data.Language;
-            }
+            request.Language = string.IsNullOrWhiteSpace(data.Language) ? defaultLanguage : data.Language;
 
             var user = _mapUser(request);
             foreach (var membership in memberships.Skip(1))

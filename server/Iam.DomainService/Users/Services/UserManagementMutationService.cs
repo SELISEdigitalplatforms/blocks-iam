@@ -255,6 +255,8 @@ namespace Iam.DomainService.Users
                 };
             }
 
+            await ApplyDefaultLanguageAsync(command);
+
             // An account that appeared since the caller's own lookup is left exactly as it is: nothing is granted
             // and no second document is written for the email.
             var existingUser = await _userRepository.GetUserByEmailAsync(command.Email);
@@ -386,6 +388,8 @@ namespace Iam.DomainService.Users
         /// </summary>
         private async Task ApplyOrganizationDefaultsAsync(CreateUserRequest command)
         {
+            await ApplyDefaultLanguageAsync(command);
+
             var tenantConfig = await _resourceRepository.GetTenantConfigurationAsync();
             command.OrganizationId = tenantConfig?.IsMultiOrgEnabled ?? false
             ? string.IsNullOrWhiteSpace(command.OrganizationId) ? DefaultOrganizationId : command.OrganizationId
@@ -407,6 +411,15 @@ namespace Iam.DomainService.Users
             command.Permissions ??= organization != null && organization.DefaultPermissionsForMembers != null && organization.DefaultPermissionsForMembers.Count > 0
                     ? organization.DefaultPermissionsForMembers
                     : [];
+        }
+
+        /// <summary>A user created without a language gets the project default, else "en-US".</summary>
+        private async Task ApplyDefaultLanguageAsync(CreateUserRequest command)
+        {
+            if (string.IsNullOrWhiteSpace(command.Language))
+            {
+                command.Language = LanguageDefaults.ProjectDefault(await _userRepository.GetIamConfigurationAsync());
+            }
         }
 
         /// <summary>
@@ -587,9 +600,20 @@ namespace Iam.DomainService.Users
         /// platform call, which the access grant reads as the system user. There the endpoint
         /// permission is the only gate, as for every other default-organization action. An
         /// organization caller removes the user from its organization (users/revoke-access) instead.
+        /// In the root tenant a top user stands in for the system user, for users it may manage.
+        /// Null when allowed; otherwise the errors to answer with.
         /// </summary>
-        private bool CallerMayChangeAccountStatus() =>
-            _accessGrant is null || _accessGrant.CurrentCaller().IsSystem;
+        private async Task<Dictionary<string, string>?> AccountStatusDenialAsync(string userId)
+        {
+            if (await _accessGrant.AuthorizeAccountStatusChangeIfWiredAsync(userId).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            return _accessGrant!.CurrentCaller().IsRootTenantUser
+                ? AccessGrantErrors.Create()
+                : AccessGrantErrors.CreateDefaultOrganizationRequired();
+        }
 
         /// <summary>
         /// True when writing these lists through <see cref="GrantOrganization"/> would take at least
@@ -778,7 +802,7 @@ namespace Iam.DomainService.Users
                 PasswordChangedAtUtc = string.IsNullOrWhiteSpace(command.Password) ? null : DateTime.UtcNow,
                 LastCredentialRotationAtUtc = string.IsNullOrWhiteSpace(command.Password) ? null : DateTime.UtcNow,
                 PhoneNumber = command.PhoneNumber ?? string.Empty,
-                Language = command.Language ?? "en-US",
+                Language = LanguageDefaults.Resolve(command.Language, null),
                 Salutation = command.Salutation ?? string.Empty,
                 FirstName = command.FirstName ?? string.Empty,
                 LastName = command.LastName ?? string.Empty,
@@ -1114,9 +1138,10 @@ namespace Iam.DomainService.Users
 
         public async Task<BaseResponse> DeactivateUserAsync(DeactivateUserRequest request)
         {
-            if (!CallerMayChangeAccountStatus())
+            var statusDenial = await AccountStatusDenialAsync(request.UserId).ConfigureAwait(false);
+            if (statusDenial is not null)
             {
-                return new BaseResponse { IsSuccess = false, Errors = AccessGrantErrors.CreateDefaultOrganizationRequired() };
+                return new BaseResponse { IsSuccess = false, Errors = statusDenial };
             }
 
             var user = await _userRepository.GetUserByIdAsync(request.UserId);
@@ -1204,9 +1229,10 @@ namespace Iam.DomainService.Users
 
         public async Task<BaseMutationResponse> ActivateUserAsync(ActivateUserByAdminRequest request)
         {
-            if (!CallerMayChangeAccountStatus())
+            var statusDenial = await AccountStatusDenialAsync(request.UserId).ConfigureAwait(false);
+            if (statusDenial is not null)
             {
-                return new BaseMutationResponse { Errors = AccessGrantErrors.CreateDefaultOrganizationRequired() };
+                return new BaseMutationResponse { Errors = statusDenial };
             }
 
             if (string.IsNullOrWhiteSpace(request.UserId))
@@ -2106,6 +2132,9 @@ namespace Iam.DomainService.Users
             var tenant = !string.IsNullOrWhiteSpace(tenantId) ? _tenants.GetTenantByID(tenantId) : null;
             
             var normalizedEmail = NormalizeEmail(command.Email);
+            var language = string.IsNullOrWhiteSpace(command.Language)
+                ? LanguageDefaults.ProjectDefault(await _userRepository.GetIamConfigurationAsync())
+                : command.Language.Trim();
 
             var user = new User
             {
@@ -2121,7 +2150,7 @@ namespace Iam.DomainService.Users
                 PasswordChangedAtUtc = DateTime.UtcNow,
                 LastCredentialRotationAtUtc = DateTime.UtcNow,
                 PhoneNumber = command.PhoneNumber ?? string.Empty,
-                Language = command.Language ?? "en-US",
+                Language = language,
                 Salutation = command.Salutation ?? string.Empty,
                 FirstName = command.FirstName ?? string.Empty,
                 LastName = command.LastName ?? string.Empty,

@@ -14,6 +14,11 @@ namespace Iam.DomainService.Resources
         public string? WebsiteUrl { get; set; }
         public List<Address> Addresses { get; set; } = new List<Address>();
         public Dictionary<string, object> Attributes { get; set; } = new Dictionary<string, object>();
+        /// <summary>
+        /// Free-form labels stored on the organization's <c>Tags</c>. Omitted or null stores none.
+        /// Blank entries are dropped, the rest trimmed and de-duplicated (case-sensitive).
+        /// </summary>
+        public List<string>? Tags { get; set; }
 
         // Branding and localisation. Null or blank leaves the Organization entity default in
         // place (TimeZone "UTC", DateFormat "yyyy-MM-dd", TimeFormat "HH:mm", Locale "en-US")

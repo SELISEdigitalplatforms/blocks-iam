@@ -1,3 +1,4 @@
+using Blocks.Genesis.Entities.Iam;
 namespace Iam.DomainService.AccessGrant
 {
     /// <summary>
@@ -39,8 +40,16 @@ namespace Iam.DomainService.AccessGrant
             || await service.AuthorizeGrantAsync(scope, roles, permissions, rule).ConfigureAwait(false);
 
         /// <summary>R6 for the current caller, then the mode.</summary>
-        public static bool AuthorizeSystemOnlyIfWired(this IAccessGrantService? service, string target) =>
-            service is null || service.AuthorizeSystemOnly(target);
+        public static async Task<bool> AuthorizeSystemOnlyIfWiredAsync(this IAccessGrantService? service, string target) =>
+            service is null || await service.AuthorizeSystemOnlyAsync(target).ConfigureAwait(false);
+
+        /// <summary>Account status (deactivate, activate) for the current caller, then the mode.</summary>
+        public static async Task<bool> AuthorizeAccountStatusChangeIfWiredAsync(this IAccessGrantService? service, string userId) =>
+            service is null || await service.AuthorizeAccountStatusChangeAsync(userId).ConfigureAwait(false);
+
+        /// <summary>The root-tenant keep-a-top-user guard on a permission change, then the mode.</summary>
+        public static async Task<bool> AuthorizePermissionChangeIfWiredAsync(this IAccessGrantService? service, Permission changed, bool archived) =>
+            service is null || await service.AuthorizePermissionChangeAsync(changed, archived).ConfigureAwait(false);
 
         /// <summary>R11 for roles about to be granted.</summary>
         public static async Task WarnOnPolicyPowerIfWiredAsync(

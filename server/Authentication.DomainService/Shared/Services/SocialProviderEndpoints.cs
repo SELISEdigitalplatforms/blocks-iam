@@ -16,6 +16,15 @@ namespace Authentication.DomainService.Services
         public const string Microsoft = "microsoft";
         public const string MicrosoftDefaultTenant = "common";
 
+        /// <summary>Any work or school directory, never a personal account.</summary>
+        public const string MicrosoftOrganizationsTenant = "organizations";
+
+        /// <summary>Personal Microsoft accounts only.</summary>
+        public const string MicrosoftConsumersTenant = "consumers";
+
+        /// <summary>The directory id every personal Microsoft account's token carries in <c>tid</c>.</summary>
+        public const string MicrosoftConsumerTenantId = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
         private const string MicrosoftHost = "login.microsoftonline.com";
         private const string MicrosoftDiscoveryPath = "v2.0/.well-known/openid-configuration";
 
@@ -98,8 +107,15 @@ namespace Authentication.DomainService.Services
             provider.UserInfoUrl = endpoints.UserInfoUrl;
         }
 
-        private static string MicrosoftTenantOf(string? discoveryLocation) =>
+        /// <summary>
+        /// The Entra tenant a Microsoft entry signs users in through: the one its discovery URL names, or
+        /// "common" when it names none.
+        /// </summary>
+        public static string MicrosoftTenantOf(string? discoveryLocation) =>
             TryReadMicrosoftTenant(discoveryLocation, out var tenant) ? tenant : MicrosoftDefaultTenant;
+
+        /// <summary>The discovery document of a Microsoft tenant (a directory id, a domain, or common / organizations / consumers).</summary>
+        public static string MicrosoftDiscoveryUrl(string tenant) => MicrosoftEndpoints(tenant).WellKnownUrl;
 
         private static bool IsNamed(string? provider, string name) =>
             string.Equals(provider?.Trim(), name, StringComparison.OrdinalIgnoreCase);

@@ -86,6 +86,12 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IJwksService, JwksService>();
             serviceCollection.AddSingleton<IOidcCallbackHandler, OidcCallbackHandler>();
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
+            serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
+            serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();
+            serviceCollection.AddSingleton<IAccountVerificationCodeSender, AccountVerificationCodeSender>();
+            serviceCollection.AddSingleton<IExternalIdentityLinkRepository, ExternalIdentityLinkRepository>();
+            serviceCollection.AddSingleton<IMicrosoftOpenIdMetadataProvider, MicrosoftOpenIdMetadataProvider>();
+            serviceCollection.AddSingleton<IMicrosoftIdTokenValidator, MicrosoftIdTokenValidator>();
 
             serviceCollection.AddSingleton<AuthorizationCodeRepository>();
             serviceCollection.AddSingleton<IAuthorizationCodeRepository, RedisAuthorizationCodeStore>();
@@ -273,6 +279,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<TotpService>();
             serviceCollection.AddSingleton<ITotpSecretResolver, TotpSecretResolver>();
             serviceCollection.AddSingleton<EmailOtpService>();
+            serviceCollection.AddSingleton<IEmailCodeSender>(sp => sp.GetRequiredService<EmailOtpService>());
             serviceCollection.AddHttpContextAccessor();
 
             serviceCollection.AddTransient<IValidator<VerifyOtpRequest>, VerifyOtpRequestValidator>();

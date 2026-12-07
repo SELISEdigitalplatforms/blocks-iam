@@ -413,6 +413,163 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
+        public async Task Update_PersistsTrimmedDefaultLanguage_WithItsOwnWrite()
+        {
+            var current = new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() };
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true,
+                DefaultLanguage = " de-CH "
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateDefaultLanguageAsync(current.ItemId, "de-CH"), Times.Once);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public async Task Update_KeepsStoredDefaultLanguage_WhenRequestOmitsIt(string? blank)
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = "507f1f77bcf86cd799439011",
+                IsOidcEnabled = true,
+                DefaultLanguage = blank
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateDefaultLanguageAsync(It.IsAny<ObjectId>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("en")]
+        [InlineData("EN-us")]
+        [InlineData("en_US")]
+        [InlineData("english")]
+        public async Task Update_RejectsMalformedDefaultLanguage_AndPersistsNothing(string language)
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = "507f1f77bcf86cd799439011",
+                IsOidcEnabled = true,
+                DefaultLanguage = language
+            });
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().ContainKey("DefaultLanguage").WhoseValue.Should().Be("DefaultLanguage_Invalid_Format");
+            _repo.Verify(r => r.UpdateAuthenticationConfigurationAsync(It.IsAny<IdentityConfiguration>()), Times.Never);
+            _repo.Verify(r => r.UpdateDefaultLanguageAsync(It.IsAny<ObjectId>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task GetAuthenticationConfig_IncludesDefaultLanguage()
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _repo.Setup(r => r.GetDefaultLanguageAsync()).ReturnsAsync("de-CH");
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().GetAuthenticationConfigAsync();
+
+            var value = ((OkObjectResult)result).Value!;
+            value.GetType().GetProperty("DefaultLanguage")!.GetValue(value).Should().Be("de-CH");
+        }
+
+        // ---------- ConfirmSsoSignUp ----------
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GetAuthenticationConfig_IncludesConfirmSsoSignUp(bool stored)
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _repo.Setup(r => r.GetConfirmSsoSignUpAsync()).ReturnsAsync(stored);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().GetAuthenticationConfigAsync();
+
+            var value = ((OkObjectResult)result).Value!;
+            value.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(value).Should().Be(stored);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Update_PersistsConfirmSsoSignUp_WithItsOwnWrite(bool value)
+        {
+            var current = new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() };
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true,
+                ConfirmSsoSignUp = value
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateConfirmSsoSignUpAsync(current.ItemId, value), Times.Once);
+        }
+
+        [Fact]
+        public async Task Update_KeepsStoredConfirmSsoSignUp_WhenRequestOmitsIt()
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = "507f1f77bcf86cd799439011",
+                IsOidcEnabled = true
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateConfirmSsoSignUpAsync(It.IsAny<ObjectId>(), It.IsAny<bool>()), Times.Never);
+        }
+
+        /// <summary>A save followed by a read hands back what was saved (the repository keeps it in its own field).</summary>
+        [Fact]
+        public async Task ConfirmSsoSignUp_SaveThenGet_RoundTrips()
+        {
+            bool? storedValue = null;
+            var current = new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() };
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.UpdateConfirmSsoSignUpAsync(current.ItemId, It.IsAny<bool>()))
+                .Callback<ObjectId, bool>((_, v) => storedValue = v)
+                .Returns(Task.CompletedTask);
+            _repo.Setup(r => r.GetConfirmSsoSignUpAsync()).ReturnsAsync(() => storedValue ?? false);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+            var service = Create();
+
+            // An unset project creates automatically until it opts in to confirmation.
+            var before = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
+            before.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(before).Should().Be(false);
+
+            await service.UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true,
+                ConfirmSsoSignUp = true
+            });
+
+            var after = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
+            after.GetType().GetProperty("ConfirmSsoSignUp")!.GetValue(after).Should().Be(true);
+        }
+
+        [Fact]
         public async Task Update_Fails_WhenNoBaseUrl_AndOidcDisabled_AndUseDefault()
         {
             _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);

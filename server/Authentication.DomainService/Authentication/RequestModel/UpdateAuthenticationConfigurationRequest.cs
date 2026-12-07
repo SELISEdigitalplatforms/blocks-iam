@@ -57,5 +57,16 @@
         public string PasswordPolicyMessage { get; set; } = string.Empty;
 
         public bool? CollectPasswordOnActivation { get; set; }
+
+        /// <summary>
+        /// Project default language, for example "de-CH". Null or blank keeps the stored value.
+        /// </summary>
+        public string? DefaultLanguage { get; set; }
+
+        /// <summary>
+        /// Whether a hosted SSO sign-in that finds no account asks before creating one. Null keeps the
+        /// stored value. An unset value allows automatic creation.
+        /// </summary>
+        public bool? ConfirmSsoSignUp { get; set; }
     }
 }
