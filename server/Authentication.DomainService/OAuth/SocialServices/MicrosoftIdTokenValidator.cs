@@ -265,7 +265,10 @@ namespace Authentication.DomainService.OAuth
             var parameters = new TokenValidationParameters
             {
                 ValidateAudience = true,
-                ValidAudience = clientId,
+                // The token comes back from IAM's own code exchange made with this client id, so it names the same app.
+                // A stored client id in another case or with spaces (Microsoft accepts both in the exchange) must not
+                // refuse it; the exact compare did on prod after #719.
+                AudienceValidator = (audiences, _, _) => AudienceMatches(audiences, clientId),
                 ValidateIssuer = true,
                 IssuerValidator = ValidateIssuer,
                 ValidateLifetime = true,
@@ -294,6 +297,26 @@ namespace Authentication.DomainService.OAuth
                 return null;
             }
         }
+
+        private bool AudienceMatches(IEnumerable<string>? audiences, string? clientId)
+        {
+            var expected = NormalizeClientId(clientId);
+            var received = audiences?.ToList() ?? [];
+            if (expected.Length > 0
+                && received.Any(a => string.Equals(NormalizeClientId(a), expected, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            // Client ids are not secrets: logging both shows what differs.
+            _logger.LogWarning(
+                "Microsoft id_token audience [{Audiences}] does not match the identity provider's client id [{ClientId}]",
+                string.Join(", ", received),
+                clientId);
+            return false;
+        }
+
+        private static string NormalizeClientId(string? value) => (value ?? string.Empty).Trim().Trim('{', '}').Trim();
 
         /// <summary>
         /// Only Microsoft's tenant-specific v2.0 issuer is accepted, and only when its directory is the one the token
