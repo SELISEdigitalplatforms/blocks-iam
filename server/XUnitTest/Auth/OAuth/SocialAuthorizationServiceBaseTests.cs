@@ -259,7 +259,7 @@ namespace XUnitTest.Auth.OAuth
             _provisioning.Object);
 
         private void ProvisioningAnswers(SsoProvisioningResult result) =>
-            _provisioning.Setup(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google")).ReturnsAsync(result);
+            _provisioning.Setup(p => p.ResolveOrProvisionEmbeddedAsync(It.IsAny<IExternalUserData>(), "google")).ReturnsAsync(result);
 
         [Fact]
         public async Task C9_SocialGrant_TargetUnavailable_Returns400SignupOrganizationUnavailable_NotUserNotFound()
@@ -328,7 +328,29 @@ namespace XUnitTest.Auth.OAuth
 
             resolved.Should().BeSameAs(user);
             redirect.Should().BeEmpty();
-            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            _provisioning.Verify(p => p.ResolveOrProvisionEmbeddedAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+        }
+
+        /// <summary>
+        /// The app's own form uses the resolution that never asks for proof: it has no "Confirm it's you" page, so the
+        /// hosted entry (which may ask) must never be the one it calls.
+        /// </summary>
+        [Fact]
+        public async Task SocialGrant_UsesTheEmbeddedResolution_NeverTheHostedOne()
+        {
+            SetupCallback(ExternalUser());
+            SetupTokenSuccess();
+            ProvisioningAnswers(SsoProvisioningResult.From(
+                SsoProvisioningOutcome.ExistingUser,
+                new User { ItemId = "u-1", Active = true, IsVerified = true }));
+
+            var result = await CreateSocial().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().BeNullOrEmpty();
+            _provisioning.Verify(p => p.ResolveOrProvisionEmbeddedAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
+            _provisioning.Verify(
+                p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
         }
 
         /// <summary>
@@ -348,7 +370,7 @@ namespace XUnitTest.Auth.OAuth
                 new TokenRequest { Code = "auth-code", State = "state-1" }, new IdentityConfiguration());
 
             result.Error.Should().BeNullOrEmpty();
-            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
+            _provisioning.Verify(p => p.ResolveOrProvisionEmbeddedAsync(It.IsAny<IExternalUserData>(), "google"), Times.Once);
             _provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>()), Times.Never);
             _provisioning.Verify(p => p.PreviewAsync(It.IsAny<IExternalUserData>(), It.IsAny<string?>()), Times.Never);
         }
@@ -356,8 +378,9 @@ namespace XUnitTest.Auth.OAuth
         // ---------- Microsoft: linked identity on the app's own form ----------
 
         /// <summary>
-        /// The email has an account not linked to this Microsoft identity. The app's own form has no page to prove it
-        /// on, so the sign-in is refused, never completed by the email alone.
+        /// The shared resolution refused the email's account (a different Microsoft identity is pinned to it, or the
+        /// token's xms_edov is false). The app's own form has no page to prove it on, so the sign-in is refused, never
+        /// completed by the email alone.
         /// </summary>
         [Fact]
         public async Task SocialGrant_UnlinkedAccountForTheEmail_IsRefusedWithAccountLinkRequired()
@@ -392,7 +415,7 @@ namespace XUnitTest.Auth.OAuth
             result.Error.Should().Be(code);
             result.ErrorDescription.Should().Be(description);
             result.StatusCode.Should().Be(400);
-            _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
+            _provisioning.Verify(p => p.ResolveOrProvisionEmbeddedAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
         }
     
         [Theory]

@@ -140,6 +140,15 @@ namespace Authentication.DomainService.Shared.Services
         Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider, string? organizationName);
 
         /// <summary>
+        /// As <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/> for an app's own sign-in form (the
+        /// embedded social grant), which cannot show "Confirm it's you". An account's first Microsoft link is made by its
+        /// email (trust on first use) whatever <see cref="SsoAccountLinkSettings.RequireProof"/> says. A different
+        /// identity on an account already pinned, or a token whose xms_edov is false, is still answered
+        /// <see cref="SsoProvisioningOutcome.LinkRequired"/> with its <see cref="SsoLinkBlock"/>.
+        /// </summary>
+        Task<SsoProvisioningResult> ResolveOrProvisionEmbeddedAsync(IExternalUserData externalUser, string provider);
+
+        /// <summary>
         /// The same decisions <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/> takes, up to the
         /// point it would write: whether the email has an account, whether sign-up is allowed, and whether a new
         /// account would get an organization. Writes nothing. The provider is the external user's
@@ -162,9 +171,10 @@ namespace Authentication.DomainService.Shared.Services
     }
 
     /// <summary>
-    /// Whether a Microsoft sign-in whose email belongs to an account not linked to that identity must prove the account
-    /// first ("Confirm it's you", or <c>account_link_required</c> on an app's own form). Off: the email match links the
-    /// identity and the sign-in goes on. Not registered (tests): on.
+    /// Whether IAM's hosted sign-in pages ask a Microsoft sign-in whose email belongs to an account not yet linked to any
+    /// verified Microsoft identity to prove the account first ("Confirm it's you", an email code). Off: the email match
+    /// links the identity and the sign-in goes on. An app's own form never asks, because it cannot show the page
+    /// (<see cref="ISsoUserProvisioningService.ResolveOrProvisionEmbeddedAsync"/>). Not registered (tests): on.
     /// </summary>
     public sealed class SsoAccountLinkSettings
     {
@@ -211,6 +221,12 @@ namespace Authentication.DomainService.Shared.Services
         public Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider)
             => ResolveOrProvisionAsync(externalUser, provider, organizationName: null);
 
+        public Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider, string? organizationName)
+            => ResolveOrProvisionCoreAsync(externalUser, provider, organizationName, askForProof: _requireLinkProof);
+
+        public Task<SsoProvisioningResult> ResolveOrProvisionEmbeddedAsync(IExternalUserData externalUser, string provider)
+            => ResolveOrProvisionCoreAsync(externalUser, provider, organizationName: null, askForProof: false);
+
         public Task<SsoSignupPreview> PreviewAsync(IExternalUserData externalUser)
             => PreviewAsync(externalUser, externalUser.Platform);
 
@@ -226,7 +242,9 @@ namespace Authentication.DomainService.Shared.Services
 
                 if (ExternalIdentityLinkPolicy.UsesLinkedIdentity(provider))
                 {
-                    var linked = await ResolveLinkedIdentityAsync(externalUser, provider!, normalizedEmail, write: false);
+                    // Only the hosted sign-in previews, so it asks for proof exactly when the hosted pages do.
+                    var linked = await ResolveLinkedIdentityAsync(
+                        externalUser, provider!, normalizedEmail, write: false, askForProof: _requireLinkProof);
                     switch (linked.Outcome)
                     {
                         case LinkedIdentityOutcome.Account:
@@ -290,7 +308,13 @@ namespace Authentication.DomainService.Shared.Services
             return await _resourceRepository.GetOrganizationByNameAsync(name) == null;
         }
 
-        public async Task<SsoProvisioningResult> ResolveOrProvisionAsync(IExternalUserData externalUser, string provider, string? organizationName)
+        /// <summary>
+        /// The resolution every public entry shares. <paramref name="askForProof"/>: whether an account's first Microsoft
+        /// link must be proven ("Confirm it's you") rather than made by the email; only a caller that can show that page
+        /// may ask.
+        /// </summary>
+        private async Task<SsoProvisioningResult> ResolveOrProvisionCoreAsync(
+            IExternalUserData externalUser, string provider, string? organizationName, bool askForProof)
         {
             try
             {
@@ -305,7 +329,7 @@ namespace Authentication.DomainService.Shared.Services
                 if (usesLink)
                 {
                     // Microsoft: found by its link, never by the (admin-settable) email alone.
-                    var linked = await ResolveLinkedIdentityAsync(externalUser, provider, normalizedEmail, write: true);
+                    var linked = await ResolveLinkedIdentityAsync(externalUser, provider, normalizedEmail, write: true, askForProof);
                     switch (linked.Outcome)
                     {
                         case LinkedIdentityOutcome.Account:
@@ -388,7 +412,8 @@ namespace Authentication.DomainService.Shared.Services
                     // An account for this email appeared while this one was being made. For a linked-identity provider
                     // it is signed in only if it is (or may be) linked to this identity; otherwise it must be proven.
                     var identity = ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider)!;
-                    var raced = await ResolveExistingAccountAsync(createdUser.user, identity, provider, externalUser.EmailDomainVerified, write: true);
+                    var raced = await ResolveExistingAccountAsync(
+                        createdUser.user, identity, provider, externalUser.EmailDomainVerified, write: true, askForProof);
                     return raced.Outcome switch
                     {
                         LinkedIdentityOutcome.Account => SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, raced.User),
@@ -441,7 +466,7 @@ namespace Authentication.DomainService.Shared.Services
         /// account, which is linked now under rule (b) (when <paramref name="write"/>) or needs proving.
         /// </summary>
         private async Task<LinkedIdentityResolution> ResolveLinkedIdentityAsync(
-            IExternalUserData externalUser, string provider, string normalizedEmail, bool write)
+            IExternalUserData externalUser, string provider, string normalizedEmail, bool write, bool askForProof)
         {
             var identity = ExternalIdentityLinkPolicy.IdentityOf(externalUser, provider);
             if (identity == null)
@@ -462,16 +487,16 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.NoAccount);
             }
 
-            return await ResolveExistingAccountAsync(emailUser, identity, provider, externalUser.EmailDomainVerified, write);
+            return await ResolveExistingAccountAsync(emailUser, identity, provider, externalUser.EmailDomainVerified, write, askForProof);
         }
 
         /// <summary>
         /// An existing account met through its email: already linked, linkable under rule (b), refused (a different
         /// verified identity is already pinned, or the token's xms_edov is false), or its first verified link (made
-        /// here when proof is off, otherwise to be proven).
+        /// here when the caller does not ask for proof, otherwise to be proven).
         /// </summary>
         private async Task<LinkedIdentityResolution> ResolveExistingAccountAsync(
-            User user, ExternalIdentity identity, string provider, bool? emailDomainVerified, bool write)
+            User user, ExternalIdentity identity, string provider, bool? emailDomainVerified, bool write, bool askForProof)
         {
             if (user.ExternalIdentities?.Any(e =>
                     string.Equals(e.Provider, identity.Provider, StringComparison.OrdinalIgnoreCase)
@@ -507,7 +532,8 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
             }
 
-            // Trust on first use: the account's first verified Microsoft identity is pinned (its oid + directory). A
+            // The account's first verified Microsoft identity is pinned (its oid + directory): proven with the email code
+            // on the hosted pages, or trusted on first use on an app's own form. A
             // *different* verified identity for the same provider is never admitted by the email alone, so a directory
             // that merely sets the same email on one of its users cannot take over an account another directory already
             // holds. On the hosted page the person may still prove the inbox with an email code, and the proven identity
@@ -537,10 +563,10 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.EmailDomainNotVerified);
             }
 
-            // "Confirm it's you" switched off (SsoAccountLinkSettings): the email match makes the account's first link
-            // and signs in, as before #719. The link is stored, so turning the proof back on later does not ask this
-            // account again.
-            if (!_requireLinkProof)
+            // Not asked to prove: an app's own form (it cannot show "Confirm it's you"), or the hosted pages with the
+            // proof switched off (SsoAccountLinkSettings). The email match makes the account's first link and signs in;
+            // from then on the link is the pin above. The link is stored, so a later hosted sign-in does not ask again.
+            if (!askForProof)
             {
                 if (!write)
                 {
@@ -550,7 +576,7 @@ namespace Authentication.DomainService.Shared.Services
                 if (await _externalIdentityLinks.AddAsync(user.ItemId, identity))
                 {
                     _logger.LogInformation(
-                        "Linked {Provider} identity to user {UserId} by its email (first link; account-link proof is off)",
+                        "Linked {Provider} identity to user {UserId} by its email (first link, trusted on first use; not asked to prove)",
                         provider,
                         user.ItemId);
                     return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
