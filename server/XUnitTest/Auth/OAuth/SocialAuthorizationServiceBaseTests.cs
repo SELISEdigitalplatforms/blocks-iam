@@ -394,5 +394,26 @@ namespace XUnitTest.Auth.OAuth
             result.StatusCode.Should().Be(400);
             _provisioning.Verify(p => p.ResolveOrProvisionAsync(It.IsAny<IExternalUserData>(), It.IsAny<string>()), Times.Never);
         }
+    
+        [Theory]
+        [InlineData(SsoLinkBlock.ProofRequired, ExternalIdentityErrors.AccountLinkRequiredMessage)]
+        [InlineData(SsoLinkBlock.OtherIdentityConnected, ExternalIdentityErrors.AccountConnectedToOtherIdentityMessage)]
+        [InlineData(SsoLinkBlock.EmailDomainNotVerified, ExternalIdentityErrors.EmailDomainNotVerifiedMessage)]
+        public async Task SocialGrant_LinkRequired_KeepsItsErrorCode_AndSaysWhy(SsoLinkBlock reason, string description)
+        {
+            // An app's own form has no code page: the same error code apps already handle, with the reason in words.
+            SetupCallback(ExternalUser());
+            ProvisioningAnswers(SsoProvisioningResult.From(
+                SsoProvisioningOutcome.LinkRequired,
+                new User { ItemId = "u-existing", Active = true, IsVerified = true },
+                reason));
+
+            var result = await CreateSocial().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be(ExternalIdentityErrors.AccountLinkRequired);
+            result.ErrorDescription.Should().Be(description);
+            result.StatusCode.Should().Be(400);
+            result.AccessToken.Should().BeNullOrEmpty();
+        }
     }
 }

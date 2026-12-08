@@ -17,9 +17,10 @@ namespace Authentication.DomainService.Oidc.Services
         /// <summary>
         /// A new code to the recipient's email, in the <see cref="IdpConstants.AccountVerificationMailTemplate"/> template. A
         /// tenant that has no such template yet gets it in its MFA template, so the code still arrives. Re-send it with
-        /// the email OTP service's <see cref="IOtpService.ResendAsync"/>: the code keeps its template.
+        /// the email OTP service's <see cref="IOtpService.ResendAsync"/>: the code keeps its template and, when
+        /// <paramref name="resendCooldownSeconds"/> is given, that spacing between sends (else the service's default).
         /// </summary>
-        Task<OtpGenerationResponse> SendAsync(UserInfo recipient);
+        Task<OtpGenerationResponse> SendAsync(UserInfo recipient, int? resendCooldownSeconds = null);
     }
 
     public sealed class AccountVerificationCodeSender : IAccountVerificationCodeSender
@@ -28,32 +29,30 @@ namespace Authentication.DomainService.Oidc.Services
         private const string MailFallbackLanguage = "en-US";
 
         private readonly IEmailCodeSender _emailCodeSender;
-        private readonly IOtpServiceFactory _otpServiceFactory;
         private readonly IBatchMailTemplateRepository _mailTemplates;
         private readonly ILogger<AccountVerificationCodeSender> _logger;
 
         public AccountVerificationCodeSender(
             IEmailCodeSender emailCodeSender,
-            IOtpServiceFactory otpServiceFactory,
             IBatchMailTemplateRepository mailTemplates,
             ILogger<AccountVerificationCodeSender> logger)
         {
             _emailCodeSender = emailCodeSender;
-            _otpServiceFactory = otpServiceFactory;
             _mailTemplates = mailTemplates;
             _logger = logger;
         }
 
-        public async Task<OtpGenerationResponse> SendAsync(UserInfo recipient)
+        public async Task<OtpGenerationResponse> SendAsync(UserInfo recipient, int? resendCooldownSeconds = null)
         {
             ArgumentNullException.ThrowIfNull(recipient);
 
-            if (await TenantHasTemplateAsync(recipient.Language))
+            // Null template: the tenant's MFA template. Either way the code keeps the caller's resend spacing.
+            var template = await TenantHasTemplateAsync(recipient.Language) ? IdpConstants.AccountVerificationMailTemplate : null;
+            return await _emailCodeSender.GenerateCodeAsync(recipient, new EmailCodeOptions
             {
-                return await _emailCodeSender.GenerateWithTemplateAsync(recipient, IdpConstants.AccountVerificationMailTemplate);
-            }
-
-            return await _otpServiceFactory.GetOTPService(UserMfaType.Email).GenerateAsync(recipient);
+                MailPurpose = template,
+                ResendCooldownSeconds = resendCooldownSeconds
+            });
         }
 
         /// <summary>

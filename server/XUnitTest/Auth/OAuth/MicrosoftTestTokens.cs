@@ -42,7 +42,8 @@ namespace XUnitTest.Auth.OAuth
             string? issuer = null,
             DateTime? expires = null,
             RsaSecurityKey? signingKey = null,
-            bool includeTenantClaim = true)
+            bool includeTenantClaim = true,
+            IEnumerable<Claim>? typedClaims = null)
         {
             var jwtClaims = new List<Claim>();
             if (includeTenantClaim)
@@ -56,6 +57,9 @@ namespace XUnitTest.Auth.OAuth
             }
 
             jwtClaims.AddRange((claims ?? []).Select(c => new Claim(c.Key, c.Value)));
+
+            // Claims with a JSON type (a boolean xms_edov is written as true/false, not as a string).
+            jwtClaims.AddRange(typedClaims ?? []);
 
             var expiry = expires ?? DateTime.UtcNow.AddHours(1);
             var token = new JwtSecurityToken(

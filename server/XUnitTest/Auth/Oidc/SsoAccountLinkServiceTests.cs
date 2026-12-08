@@ -25,9 +25,9 @@ using XUnitTest.TestSupport;
 namespace XUnitTest.Auth.Oidc
 {
     /// <summary>
-    /// "This email already has an account": a Microsoft identity is linked to an existing account only after the
-    /// person proves the account (its password and second factor, or a code sent to its email), in the browser that
-    /// started the sign-in, once.
+    /// "Confirm it's you": a Microsoft identity is linked to an existing account only after the person proves the
+    /// account with a code sent to its email (then its second factor when that is not the same email), in the browser
+    /// that started the sign-in, once. The password is never a proof here.
     /// </summary>
     public class SsoAccountLinkServiceTests
     {
@@ -40,7 +40,6 @@ namespace XUnitTest.Auth.Oidc
 
         private readonly Mock<ICacheClient> _cache = new();
         private readonly Mock<IAuthenticationRepository> _authRepo = new();
-        private readonly Mock<IPasswordCredentialVerifier> _passwords = new();
         private readonly Mock<IMfaChallengeIssuer> _mfa = new();
         private readonly Mock<IMfaAttemptGate> _gate = new();
         private readonly Mock<IOtpServiceFactory> _otpFactory = new();
@@ -83,6 +82,7 @@ namespace XUnitTest.Auth.Oidc
 
             _links.Setup(l => l.FindUserAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User?)null);
             _links.Setup(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>())).ReturnsAsync(true);
+            _links.Setup(l => l.ReplaceAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<ExternalIdentity>())).ReturnsAsync((true, 0L));
         }
 
         private static void SetTenant(string? tenantId) =>
@@ -106,7 +106,6 @@ namespace XUnitTest.Auth.Oidc
         private SsoAccountLinkService Create(FakeLoginPolicy? policy = null) => new(
             _cache.Object,
             _authRepo.Object,
-            _passwords.Object,
             _mfa.Object,
             _gate.Object,
             _otpFactory.Object,
@@ -171,16 +170,32 @@ namespace XUnitTest.Auth.Oidc
         private static bool CookieCleared(HttpContext http) =>
             http.Response.Headers.SetCookie.Any(c => c != null && c.StartsWith(CookieName + "=;") && c.Contains("expires=", StringComparison.OrdinalIgnoreCase));
 
-        private void PasswordIs(bool correct, int status = StatusCodes.Status401Unauthorized) =>
-            _passwords.Setup(p => p.VerifyPasswordAsync(It.IsAny<User>(), It.IsAny<string?>(), It.IsAny<IdentityConfiguration>(), It.IsAny<HttpRequest?>(), It.IsAny<string?>()))
-                .ReturnsAsync(correct ? PasswordVerificationResult.Success() : new PasswordVerificationResult { Error = "x", StatusCode = status });
+        /// <summary>A pause with a live email code "code-1", and whether the code the tests send ("246810") is it.</summary>
+        private void PendingWithLiveCode(bool correct = true)
+        {
+            StorePending(p => p.CodeMfaId = "code-1");
+            _store["code-1"] = "live";
+            _emailCodes.Setup(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>()))
+                .ReturnsAsync((VerifyOtpRequest r) => new OtpVerificationResponse
+                {
+                    IsSuccess = true,
+                    IsValid = correct && r.MfaId == "code-1" && r.VerificationCode == "246810"
+                });
+        }
 
+        private Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> ProveWithCode(SsoAccountLinkService service, HttpContext http) =>
+            service.VerifyCodeAsync(LinkId, "246810", http.Request, http.Response);
+
+        // Proving the code replaces: the identity becomes the account's only verified link (other records with its email included).
         private void VerifyLinkedOnce() =>
-            _links.Verify(l => l.AddAsync("u-1", It.Is<ExternalIdentity>(e =>
+            _links.Verify(l => l.ReplaceAsync("u-1", "jane@acme.com", It.Is<ExternalIdentity>(e =>
                 e.Provider == "microsoft" && e.Issuer == Issuer && e.ProviderUserId == ObjectId)), Times.Once);
 
-        private void VerifyNotLinked() =>
+        private void VerifyNotLinked()
+        {
+            _links.Verify(l => l.ReplaceAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<ExternalIdentity>()), Times.Never);
             _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
 
         // ---------- The pause ----------
 
@@ -201,6 +216,23 @@ namespace XUnitTest.Auth.Oidc
             stored.SecretHash.Should().Be(SsoSignupConfirmationService.Hash(pause.Secret));
             stored.SecretHash.Should().NotBe(pause.Secret);
             _cache.Verify(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), IdpConstants.OidcSsoAccountLinkCacheTtlSeconds), Times.Once);
+            stored.ReplacesConnection.Should().BeFalse();
+            VerifyNotLinked();
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Pause_OnAnAccountAlreadyConnected_ToldThePage_ThatTheCodeReplacesIt(bool connected)
+        {
+            _links.Setup(l => l.HasVerifiedLinkAsync("u-1", "jane@acme.com", "microsoft")).ReturnsAsync(connected);
+            var service = Create();
+            var pause = await service.PauseAsync(MicrosoftUser(), "microsoft", Context(), _account);
+
+            var outcome = await service.GetAsync(pause.LinkId, Http(cookie: pause.Secret).Request);
+
+            outcome.IsSuccess.Should().BeTrue();
+            outcome.Value!.ReplacesConnection.Should().Be(connected);
             VerifyNotLinked();
         }
 
@@ -224,12 +256,9 @@ namespace XUnitTest.Auth.Oidc
             outcome.Error.Should().Be(SsoAccountLinkError.NotThisBrowser);
         }
 
-        [Theory]
-        [InlineData("bcrypt-hash", true)]
-        [InlineData(null, false)]
-        public async Task Get_ShowsWhatThePageNeeds(string? password, bool hasPassword)
+        [Fact]
+        public async Task Get_ShowsWhatThePageNeeds_AndNothingAboutAPassword()
         {
-            _account.Password = password;
             StorePending();
 
             var outcome = await Create().GetAsync(LinkId, Http().Request);
@@ -237,90 +266,41 @@ namespace XUnitTest.Auth.Oidc
             outcome.IsSuccess.Should().BeTrue();
             outcome.Value!.Provider.Should().Be("microsoft");
             outcome.Value.Email.Should().Be("jane@acme.com");
-            outcome.Value.HasPassword.Should().Be(hasPassword);
             outcome.Value.Step.Should().Be(SsoAccountLinkSteps.Proof);
             outcome.Value.CodeSent.Should().BeFalse();
+            outcome.Value.ResendAfterSeconds.Should().Be(0);
             outcome.Value.LoginUrl.Should().Contain("client_id=client-1");
-        }
-
-        // ---------- The password ----------
-
-        [Fact]
-        public async Task Password_Correct_NoSecondFactor_LinksAndResumesForTheAccount()
-        {
-            StorePending();
-            PasswordIs(correct: true);
-            var http = Http();
-
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", http.Request, http.Response);
-
-            outcome.IsSuccess.Should().BeTrue();
-            outcome.Value!.RequiresMfa.Should().BeFalse();
-            outcome.Value.UserId.Should().Be("u-1");
-            outcome.Value.Context!.ClientId.Should().Be("client-1");
-            outcome.Value.MfaCompleted.Should().BeFalse();
-            VerifyLinkedOnce();
-            PendingStillThere().Should().BeFalse("a pause is used once");
-            CookieCleared(http).Should().BeTrue();
-            _authRepo.Verify(r => r.ResetFailureCountersAfterSuccessAsync(It.Is<User>(u => u.ItemId == "u-1"), It.IsAny<DateTime>()), Times.Once);
+            JsonSerializer.Serialize(outcome.Value).Should().NotContain("password", "the email code is the only proof the page offers");
         }
 
         [Fact]
-        public async Task Password_Wrong_LinksNothing_AndKeepsThePause()
+        public async Task Get_SoonAfterACode_SaysHowLongBeforeAnother_SoAReloadKeepsTheCountdown()
         {
-            StorePending();
-            PasswordIs(correct: false);
+            StorePending(p => { p.CodeMfaId = "code-1"; p.CodeSentAtUtc = DateTime.UtcNow.AddSeconds(-10); });
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "nope", Http().Request, Http().Response);
+            var outcome = await Create().GetAsync(LinkId, Http().Request);
 
-            outcome.Error.Should().Be(SsoAccountLinkError.InvalidPassword);
-            VerifyNotLinked();
-            PendingStillThere().Should().BeTrue();
+            outcome.Value!.CodeSent.Should().BeTrue();
+            outcome.Value.ResendAfterSeconds.Should().BeInRange(19, 20);
         }
 
         [Fact]
-        public async Task Password_CountsLikeAPasswordSignIn_AndALockIsReported()
+        public async Task Get_OnceTheWaitIsOver_SaysANewCodeCanBeSentNow()
         {
-            StorePending();
-            PasswordIs(correct: false, status: StatusCodes.Status423Locked);
+            StorePending(p => { p.CodeMfaId = "code-1"; p.CodeSentAtUtc = DateTime.UtcNow.AddSeconds(-31); });
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "nope", Http().Request, Http().Response);
+            var outcome = await Create().GetAsync(LinkId, Http().Request);
 
-            outcome.Error.Should().Be(SsoAccountLinkError.AccountLocked);
-            _passwords.Verify(p => p.VerifyPasswordAsync(It.Is<User>(u => u.ItemId == "u-1"), "nope", It.IsAny<IdentityConfiguration>(), It.IsAny<HttpRequest?>(), TenantId), Times.Once);
-            VerifyNotLinked();
+            outcome.Value!.ResendAfterSeconds.Should().Be(0);
         }
 
         [Fact]
-        public async Task Password_OnAnAccountWithoutOne_PointsToTheEmailCode()
+        public void CodesAreSpacedThirtySecondsApart()
         {
-            _account.Password = null;
-            StorePending();
-
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
-
-            outcome.Error.Should().Be(SsoAccountLinkError.PasswordNotSet);
-            _passwords.VerifyNoOtherCalls();
+            IdpConstants.SsoAccountLinkResendCooldownSeconds.Should().Be(30, "the page counts down the same 30 seconds");
         }
 
-        [Fact]
-        public async Task Password_Correct_WithSecondFactor_AsksForIt_BeforeLinking()
-        {
-            StorePending();
-            PasswordIs(correct: true);
-            _account.UserMfaType = UserMfaType.TOTP;
-            _mfa.Setup(m => m.IsRequiredAsync(It.IsAny<User>())).ReturnsAsync(true);
-            _secondFactor.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), null)).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
-
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
-
-            outcome.IsSuccess.Should().BeTrue();
-            outcome.Value!.RequiresMfa.Should().BeTrue();
-            outcome.Value.MfaType.Should().Be("TOTP");
-            Stored().Step.Should().Be(SsoAccountLinkSteps.Mfa);
-            Stored().MfaId.Should().Be("mfa-1");
-            VerifyNotLinked();
-        }
+        // ---------- The second factor ----------
 
         [Fact]
         public async Task SecondFactor_Correct_LinksAndResumes_WithTheSecondFactorDone()
@@ -371,8 +351,8 @@ namespace XUnitTest.Auth.Oidc
         {
             StorePending();
             UserInfo? recipient = null;
-            _codeSender.Setup(o => o.SendAsync(It.IsAny<UserInfo>()))
-                .Callback<UserInfo>(u => recipient = u)
+            _codeSender.Setup(o => o.SendAsync(It.IsAny<UserInfo>(), IdpConstants.SsoAccountLinkResendCooldownSeconds))
+                .Callback<UserInfo, int?>((u, _) => recipient = u)
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "code-1" });
 
             var outcome = await Create().SendCodeAsync(LinkId, Http().Request);
@@ -382,6 +362,7 @@ namespace XUnitTest.Auth.Oidc
             recipient.ItemId.Should().Be("u-1");
             Stored().CodeMfaId.Should().Be("code-1");
             Stored().CodeSends.Should().Be(1);
+            Stored().CodeSentAtUtc.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromSeconds(5));
         }
 
         [Fact]
@@ -396,7 +377,8 @@ namespace XUnitTest.Auth.Oidc
             outcome.IsSuccess.Should().BeTrue();
             Stored().CodeSends.Should().Be(2);
             Stored().CodeAttempts.Should().Be(0, "a new code gets its own attempts");
-            _codeSender.Verify(o => o.SendAsync(It.IsAny<UserInfo>()), Times.Never);
+            Stored().CodeSentAtUtc.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromSeconds(5), "the wait restarts");
+            _codeSender.Verify(o => o.SendAsync(It.IsAny<UserInfo>(), It.IsAny<int?>()), Times.Never);
             _emailCodes.Verify(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string?>()), Times.Never);
         }
 
@@ -430,17 +412,34 @@ namespace XUnitTest.Auth.Oidc
         }
 
         [Fact]
-        public async Task Code_Correct_NoSecondFactor_LinksAndResumes()
+        public async Task Code_Correct_NoSecondFactor_LinksAndResumesForTheAccount()
         {
-            StorePending(p => p.CodeMfaId = "code-1");
-            _store["code-1"] = "live";
-            _emailCodes.Setup(o => o.VerifyAsync(It.Is<VerifyOtpRequest>(r => r.MfaId == "code-1" && r.VerificationCode == "246810")))
-                .ReturnsAsync(new OtpVerificationResponse { IsSuccess = true, IsValid = true });
+            PendingWithLiveCode();
+            var http = Http();
 
-            var outcome = await Create().VerifyCodeAsync(LinkId, "246810", Http().Request, Http().Response);
+            var outcome = await ProveWithCode(Create(), http);
 
             outcome.IsSuccess.Should().BeTrue();
-            outcome.Value!.UserId.Should().Be("u-1");
+            outcome.Value!.RequiresMfa.Should().BeFalse();
+            outcome.Value.UserId.Should().Be("u-1");
+            outcome.Value.Context!.ClientId.Should().Be("client-1");
+            outcome.Value.MfaCompleted.Should().BeFalse();
+            VerifyLinkedOnce();
+            PendingStillThere().Should().BeFalse("a pause is used once");
+            CookieCleared(http).Should().BeTrue();
+            _authRepo.Verify(r => r.ResetFailureCountersAfterSuccessAsync(It.Is<User>(u => u.ItemId == "u-1"), It.IsAny<DateTime>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Code_Correct_OnAnAccountWithAPassword_IsEnough()
+        {
+            // An account that also has a password is proven the same way: the password is never asked for.
+            _account.Password = "bcrypt-hash";
+            PendingWithLiveCode();
+
+            var outcome = await ProveWithCode(Create(), Http());
+
+            outcome.IsSuccess.Should().BeTrue();
             VerifyLinkedOnce();
         }
 
@@ -457,6 +456,9 @@ namespace XUnitTest.Auth.Oidc
             var outcome = await Create().VerifyCodeAsync(LinkId, "246810", Http().Request, Http().Response);
 
             outcome.Value!.RequiresMfa.Should().BeTrue("an inbox alone must not bypass an authenticator app");
+            outcome.Value.MfaType.Should().Be("TOTP");
+            Stored().Step.Should().Be(SsoAccountLinkSteps.Mfa);
+            Stored().MfaId.Should().Be("mfa-1");
             VerifyNotLinked();
         }
 
@@ -486,6 +488,19 @@ namespace XUnitTest.Auth.Oidc
 
             outcome.Error.Should().Be(SsoAccountLinkError.InvalidCode);
             Stored().CodeAttempts.Should().Be(1);
+            VerifyNotLinked();
+        }
+
+        [Fact]
+        public async Task Code_Wrong_ThatLocksTheAccount_IsReportedAsLocked()
+        {
+            PendingWithLiveCode(correct: false);
+            _gate.Setup(g => g.CheckAsync(It.IsAny<string>(), It.IsAny<IdentityConfiguration>(), It.IsAny<Func<Task<bool>>>()))
+                .ReturnsAsync(new GuardedAttempt(GuardedAttemptResult.Locked));
+
+            var outcome = await ProveWithCode(Create(), Http());
+
+            outcome.Error.Should().Be(SsoAccountLinkError.AccountLocked);
             VerifyNotLinked();
         }
 
@@ -527,12 +542,11 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AProvenPause_CannotBeUsedTwice()
         {
-            StorePending();
-            PasswordIs(correct: true);
+            PendingWithLiveCode();
             var service = Create();
 
-            (await service.VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response)).IsSuccess.Should().BeTrue();
-            var second = await service.VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
+            (await ProveWithCode(service, Http())).IsSuccess.Should().BeTrue();
+            var second = await ProveWithCode(service, Http());
 
             second.Error.Should().Be(SsoAccountLinkError.Expired);
             VerifyLinkedOnce();
@@ -541,12 +555,11 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task IdentityLinkedToAnotherAccount_IsRefused_AndNothingIsLinked()
         {
-            StorePending();
-            PasswordIs(correct: true);
+            PendingWithLiveCode();
             _links.Setup(l => l.FindUserAsync("microsoft", Issuer, ObjectId)).ReturnsAsync(new User { ItemId = "u-other" });
             var http = Http();
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", http.Request, http.Response);
+            var outcome = await ProveWithCode(Create(), http);
 
             outcome.Error.Should().Be(SsoAccountLinkError.LinkedElsewhere);
             VerifyNotLinked();
@@ -557,11 +570,10 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task IdentityAlreadyLinkedToThisAccount_SignsIn_WithoutWritingAgain()
         {
-            StorePending();
-            PasswordIs(correct: true);
+            PendingWithLiveCode();
             _links.Setup(l => l.FindUserAsync("microsoft", Issuer, ObjectId)).ReturnsAsync(new User { ItemId = "u-1" });
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
+            var outcome = await ProveWithCode(Create(), Http());
 
             outcome.Value!.UserId.Should().Be("u-1");
             VerifyNotLinked();
@@ -581,10 +593,8 @@ namespace XUnitTest.Auth.Oidc
             StorePending(p => p.CodeMfaId = "code-1");
             _store["code-1"] = "live";
 
-            (await Create().VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response)).Error.Should().Be(SsoAccountLinkError.UserInactive);
             (await Create().SendCodeAsync(LinkId, Http().Request)).Error.Should().Be(SsoAccountLinkError.UserInactive);
             (await Create().VerifyCodeAsync(LinkId, "246810", Http().Request, Http().Response)).Error.Should().Be(SsoAccountLinkError.UserInactive);
-            _passwords.VerifyNoOtherCalls();
             _codeSender.VerifyNoOtherCalls();
             VerifyNotLinked();
         }
@@ -592,36 +602,11 @@ namespace XUnitTest.Auth.Oidc
         // ---------- An active account that was never verified (signs in only through SSO) ----------
 
         [Fact]
-        public async Task UnverifiedAccount_GetOffersOnlyTheEmailCode_EvenWithAPassword()
-        {
-            _account.IsVerified = false;
-            StorePending();
-
-            var outcome = await Create().GetAsync(LinkId, Http().Request);
-
-            outcome.IsSuccess.Should().BeTrue();
-            outcome.Value!.HasPassword.Should().BeFalse("its password cannot sign in, so it cannot prove the account either");
-        }
-
-        [Fact]
-        public async Task UnverifiedAccount_Password_PointsToTheEmailCode_WithoutCheckingIt()
-        {
-            _account.IsVerified = false;
-            StorePending();
-
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "bcrypt-hash", Http().Request, Http().Response);
-
-            outcome.Error.Should().Be(SsoAccountLinkError.PasswordNotSet);
-            _passwords.VerifyNoOtherCalls();
-            VerifyNotLinked();
-        }
-
-        [Fact]
         public async Task UnverifiedAccount_EmailCode_IsSentToTheAccountsEmail()
         {
             _account.IsVerified = false;
             StorePending();
-            _codeSender.Setup(o => o.SendAsync(It.Is<UserInfo>(u => u.Email == "jane@acme.com" && u.ItemId == "u-1")))
+            _codeSender.Setup(o => o.SendAsync(It.Is<UserInfo>(u => u.Email == "jane@acme.com" && u.ItemId == "u-1"), IdpConstants.SsoAccountLinkResendCooldownSeconds))
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "code-1" });
 
             var outcome = await Create().SendCodeAsync(LinkId, Http().Request);
@@ -677,22 +662,21 @@ namespace XUnitTest.Auth.Oidc
         public async Task ALockedAccount_IsRefused_BeforeAnyCheck()
         {
             _account.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
-            StorePending();
+            PendingWithLiveCode();
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
-
-            outcome.Error.Should().Be(SsoAccountLinkError.AccountLocked);
-            _passwords.VerifyNoOtherCalls();
+            (await Create().SendCodeAsync(LinkId, Http().Request)).Error.Should().Be(SsoAccountLinkError.AccountLocked);
+            (await ProveWithCode(Create(), Http())).Error.Should().Be(SsoAccountLinkError.AccountLocked);
+            _codeSender.VerifyNoOtherCalls();
+            _emailCodes.Verify(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>()), Times.Never);
         }
 
         [Fact]
         public async Task ThePolicyTurningSocialOff_StopsTheLink()
         {
-            StorePending();
-            PasswordIs(correct: true);
+            PendingWithLiveCode();
             var policy = new FakeLoginPolicy { Decide = (_, _, _, _) => LoginPolicyDecision.Denied("Social sign-in is off.") };
 
-            var outcome = await Create(policy).VerifyPasswordAsync(LinkId, "pw", Http().Request, Http().Response);
+            var outcome = await ProveWithCode(Create(policy), Http());
 
             outcome.Error.Should().Be(SsoAccountLinkError.LoginNotAllowed);
             VerifyNotLinked();
@@ -701,13 +685,12 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AnotherBrowser_CannotProveAnything()
         {
-            StorePending();
-            PasswordIs(correct: true);
+            PendingWithLiveCode();
 
-            var outcome = await Create().VerifyPasswordAsync(LinkId, "pw", Http(cookie: "someone-elses").Request, Http().Response);
+            var outcome = await Create().VerifyCodeAsync(LinkId, "246810", Http(cookie: "someone-elses").Request, Http().Response);
 
             outcome.Error.Should().Be(SsoAccountLinkError.NotThisBrowser);
-            _passwords.VerifyNoOtherCalls();
+            _emailCodes.Verify(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>()), Times.Never);
             VerifyNotLinked();
         }
 

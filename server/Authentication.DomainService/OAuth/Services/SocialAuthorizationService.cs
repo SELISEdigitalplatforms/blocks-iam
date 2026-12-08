@@ -75,13 +75,19 @@ namespace Authentication.DomainService.OAuth
             }
 
             // The email has an account that is not linked to this Microsoft identity. An app's own form has no page to
-            // prove the account on, so it is refused, never signed in by the email alone.
+            // prove the account on, so it is refused, never signed in by the email alone. The hosted login asks for an
+            // email code instead.
             if (result.Outcome == SsoProvisioningOutcome.LinkRequired)
             {
                 return new SocialUserResolution(null, string.Empty, new TokenResponse
                 {
                     Error = ExternalIdentityErrors.AccountLinkRequired,
-                    ErrorDescription = ExternalIdentityErrors.AccountLinkRequiredMessage,
+                    ErrorDescription = result.LinkBlock switch
+                    {
+                        SsoLinkBlock.OtherIdentityConnected => ExternalIdentityErrors.AccountConnectedToOtherIdentityMessage,
+                        SsoLinkBlock.EmailDomainNotVerified => ExternalIdentityErrors.EmailDomainNotVerifiedMessage,
+                        _ => ExternalIdentityErrors.AccountLinkRequiredMessage
+                    },
                     StatusCode = 400
                 });
             }

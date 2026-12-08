@@ -32,15 +32,26 @@ namespace Mfa.DomainService.OTP.Services
         }
 
         public Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
-            => GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain, mailPurpose: null);
+            => GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain, mailPurpose: null, resendCooldownSeconds: null);
 
-        public Task<OtpGenerationResponse> GenerateWithTemplateAsync(UserInfo userInfo, string mailPurpose)
+        public Task<OtpGenerationResponse> GenerateCodeAsync(UserInfo userInfo, EmailCodeOptions options)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(mailPurpose);
-            return GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain: null, mailPurpose);
+            ArgumentNullException.ThrowIfNull(options);
+            if (options.MailPurpose != null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(options.MailPurpose, nameof(options));
+            }
+
+            if (options.ResendCooldownSeconds is <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), options.ResendCooldownSeconds, "A resend cool-down must be positive.");
+            }
+
+            return GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain: null, options.MailPurpose, options.ResendCooldownSeconds);
         }
 
-        private async Task<OtpGenerationResponse> GenerateCoreAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain, string? mailPurpose)
+        private async Task<OtpGenerationResponse> GenerateCoreAsync(
+            UserInfo userInfo, string? sendPhoneNumberAsEmailDomain, string? mailPurpose, int? resendCooldownSeconds)
         {
             var (email, sendPhoneNumberAsEmail, deliveryError) = ResolveDelivery(userInfo, sendPhoneNumberAsEmailDomain);
             if (deliveryError != null)
@@ -52,6 +63,7 @@ namespace Mfa.DomainService.OTP.Services
             context.SendPhoneNumberAsEmailDomain = sendPhoneNumberAsEmail ? sendPhoneNumberAsEmailDomain : null;
             context.ExpiresAtUtc = context.LastSentUtc.AddSeconds(DefaultLifeCycleInSecond);
             context.MailPurpose = mailPurpose;
+            context.ResendCooldownSeconds = resendCooldownSeconds;
 
             await _cacheClient.AddStringValueAsync(context.MfaId ?? string.Empty, context.Sterilize(), DefaultLifeCycleInSecond);
 
@@ -86,7 +98,9 @@ namespace Mfa.DomainService.OTP.Services
                 return new OtpGenerationResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { MessageKey, InvalidTwoFactorIdError } } };
             }
 
-            var cooldown = TimeSpan.FromSeconds(ResendCooldownInSecond);
+            // The spacing the code was sent with (an account verification code chooses its own), else the default.
+            var cooldown = TimeSpan.FromSeconds(
+                context.ResendCooldownSeconds is int chosen && chosen > 0 ? chosen : ResendCooldownInSecond);
             var elapsed = DateTime.UtcNow - context.LastSentUtc;
             if (elapsed < cooldown)
             {

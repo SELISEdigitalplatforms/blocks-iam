@@ -21,9 +21,7 @@ namespace XUnitTest.Auth.Oidc
         private const string TenantId = "tenant-1";
         private const string Template = "AccountVerification";
 
-        private readonly Mock<IEmailCodeSender> _templated = new();
-        private readonly Mock<IOtpServiceFactory> _otpFactory = new();
-        private readonly Mock<IOtpService> _mfaTemplated = new();
+        private readonly Mock<IEmailCodeSender> _codes = new();
         private readonly Mock<IBatchMailTemplateRepository> _templates = new();
         private readonly OtpGenerationResponse _sent = new() { IsSuccess = true, MfaId = "code-1" };
 
@@ -31,9 +29,7 @@ namespace XUnitTest.Auth.Oidc
         {
             BlocksContext.IsTestMode = true;
             SetTenant(TenantId);
-            _otpFactory.Setup(f => f.GetOTPService(UserMfaType.Email)).Returns(_mfaTemplated.Object);
-            _templated.Setup(s => s.GenerateWithTemplateAsync(It.IsAny<UserInfo>(), Template)).ReturnsAsync(_sent);
-            _mfaTemplated.Setup(s => s.GenerateAsync(It.IsAny<UserInfo>(), null)).ReturnsAsync(_sent);
+            _codes.Setup(s => s.GenerateCodeAsync(It.IsAny<UserInfo>(), It.IsAny<EmailCodeOptions>())).ReturnsAsync(_sent);
         }
 
         private static void SetTenant(string? tenantId) =>
@@ -45,7 +41,7 @@ namespace XUnitTest.Auth.Oidc
                 originalTenantId: tenantId, impersonationSessionId: null, applicationDomain: "iam.test"));
 
         private AccountVerificationCodeSender Create() =>
-            new(_templated.Object, _otpFactory.Object, _templates.Object, NullLogger<AccountVerificationCodeSender>.Instance);
+            new(_codes.Object, _templates.Object, NullLogger<AccountVerificationCodeSender>.Instance);
 
         private static UserInfo Recipient(string? language = "en-US") => new() { ItemId = "u-1", Email = "jane@acme.com", Language = language };
 
@@ -53,13 +49,19 @@ namespace XUnitTest.Auth.Oidc
             _templates.Setup(r => r.GetAsync(TenantId, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync(templates.ToList());
 
-        private void VerifySentInTheTemplate() =>
-            _templated.Verify(s => s.GenerateWithTemplateAsync(It.Is<UserInfo>(u => u.Email == "jane@acme.com"), Template), Times.Once);
+        private void VerifySentInTheTemplate()
+        {
+            _codes.Verify(s => s.GenerateCodeAsync(
+                It.Is<UserInfo>(u => u.Email == "jane@acme.com"), It.Is<EmailCodeOptions>(o => o.MailPurpose == Template)), Times.Once);
+            _codes.VerifyNoOtherCalls();
+        }
 
         private void VerifySentInTheMfaTemplate()
         {
-            _mfaTemplated.Verify(s => s.GenerateAsync(It.Is<UserInfo>(u => u.Email == "jane@acme.com"), null), Times.Once);
-            _templated.VerifyNoOtherCalls();
+            // No mail purpose: the email code service sends the tenant's MFA template.
+            _codes.Verify(s => s.GenerateCodeAsync(
+                It.Is<UserInfo>(u => u.Email == "jane@acme.com"), It.Is<EmailCodeOptions>(o => o.MailPurpose == null)), Times.Once);
+            _codes.VerifyNoOtherCalls();
         }
 
         [Fact]
@@ -71,7 +73,29 @@ namespace XUnitTest.Auth.Oidc
 
             result.Should().BeSameAs(_sent);
             VerifySentInTheTemplate();
-            _mfaTemplated.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task TheCallersResendSpacing_GoesWithTheCode_InEitherTemplate(bool tenantHasTheTemplate)
+        {
+            if (tenantHasTheTemplate) TenantHas(new BatchMailTemplate(Template, "en-US", "default"));
+            else TenantHas();
+
+            await Create().SendAsync(Recipient(), 30);
+
+            _codes.Verify(s => s.GenerateCodeAsync(It.IsAny<UserInfo>(), It.Is<EmailCodeOptions>(o => o.ResendCooldownSeconds == 30)), Times.Once);
+        }
+
+        [Fact]
+        public async Task NoResendSpacing_LeavesTheServiceDefault()
+        {
+            TenantHas(new BatchMailTemplate(Template, "en-US", "default"));
+
+            await Create().SendAsync(Recipient());
+
+            _codes.Verify(s => s.GenerateCodeAsync(It.IsAny<UserInfo>(), It.Is<EmailCodeOptions>(o => o.ResendCooldownSeconds == null)), Times.Once);
         }
 
         [Fact]

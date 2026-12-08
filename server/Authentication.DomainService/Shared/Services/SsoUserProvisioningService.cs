@@ -54,8 +54,27 @@ namespace Authentication.DomainService.Shared.Services
         public required SsoProvisioningOutcome Outcome { get; init; }
         public User? User { get; init; }
 
-        public static SsoProvisioningResult From(SsoProvisioningOutcome outcome, User? user = null)
-            => new() { Outcome = outcome, User = user };
+        /// <summary>Why a <see cref="SsoProvisioningOutcome.LinkRequired"/> sign-in stopped; meaningless otherwise.</summary>
+        public SsoLinkBlock LinkBlock { get; init; }
+
+        public static SsoProvisioningResult From(SsoProvisioningOutcome outcome, User? user = null, SsoLinkBlock linkBlock = SsoLinkBlock.ProofRequired)
+            => new() { Outcome = outcome, User = user, LinkBlock = linkBlock };
+    }
+
+    /// <summary>
+    /// Why a linked-identity sign-in stopped at "link required". The hosted page asks for the email code in every case;
+    /// an app's own form, which has no such page, refuses with the matching message.
+    /// </summary>
+    public enum SsoLinkBlock
+    {
+        /// <summary>The account's first link, and "Confirm it's you" is switched on.</summary>
+        ProofRequired = 0,
+
+        /// <summary>The account (or another record with its email) is already linked to a different verified identity.</summary>
+        OtherIdentityConnected = 1,
+
+        /// <summary>The id_token's <c>xms_edov</c> is false: the directory does not own the email's domain.</summary>
+        EmailDomainNotVerified = 2
     }
 
     /// <summary>What a sign-in would do, worked out without writing anything.</summary>
@@ -292,7 +311,7 @@ namespace Authentication.DomainService.Shared.Services
                         case LinkedIdentityOutcome.Account:
                             return SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, linked.User);
                         case LinkedIdentityOutcome.LinkRequired:
-                            return SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, linked.User);
+                            return SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, linked.User, linked.LinkBlock);
                         case LinkedIdentityOutcome.Failed:
                             return SsoProvisioningResult.From(SsoProvisioningOutcome.Failed);
                     }
@@ -373,7 +392,7 @@ namespace Authentication.DomainService.Shared.Services
                     return raced.Outcome switch
                     {
                         LinkedIdentityOutcome.Account => SsoProvisioningResult.From(SsoProvisioningOutcome.ExistingUser, raced.User),
-                        LinkedIdentityOutcome.LinkRequired => SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, raced.User),
+                        LinkedIdentityOutcome.LinkRequired => SsoProvisioningResult.From(SsoProvisioningOutcome.LinkRequired, raced.User, raced.LinkBlock),
                         _ => SsoProvisioningResult.From(SsoProvisioningOutcome.Failed)
                     };
                 }
@@ -414,7 +433,8 @@ namespace Authentication.DomainService.Shared.Services
             Failed
         }
 
-        private sealed record LinkedIdentityResolution(LinkedIdentityOutcome Outcome, User? User = null);
+        private sealed record LinkedIdentityResolution(
+            LinkedIdentityOutcome Outcome, User? User = null, SsoLinkBlock LinkBlock = SsoLinkBlock.ProofRequired);
 
         /// <summary>
         /// Finds the account of a linked-identity sign-in: the account linked to this identity; else the email's
@@ -490,16 +510,18 @@ namespace Authentication.DomainService.Shared.Services
             // Trust on first use: the account's first verified Microsoft identity is pinned (its oid + directory). A
             // *different* verified identity for the same provider is never admitted by the email alone, so a directory
             // that merely sets the same email on one of its users cannot take over an account another directory already
-            // holds. The first binder wins; the real owner recovers by having the stray link removed. (Legacy entries,
-            // whose issuer is the provider name, are not verified pins and do not block the first real link.)
-            if (HasVerifiedIdentityFor(user, provider))
+            // holds. On the hosted page the person may still prove the inbox with an email code, and the proven identity
+            // then replaces the pin (SsoAccountLinkService); an app's own form refuses. A pin on another record with the
+            // same email (duplicate accounts) counts too, so the lookup's choice of record cannot skip it. (Legacy
+            // entries, whose issuer is the provider name, are not verified pins and do not block the first real link.)
+            if (HasVerifiedIdentityFor(user, provider)
+                || await _externalIdentityLinks.HasVerifiedLinkAsync(user.ItemId, user.Email, provider))
             {
                 _logger.LogWarning(
-                    "Refusing a {Provider} sign-in for user {UserId}: the account is already linked to a different, " +
-                    "verified {Provider} identity; only that one may sign in",
+                    "Refusing a {Provider} sign-in by email for user {UserId}: the account is already linked to a different, verified identity of that provider",
                     provider,
                     user.ItemId);
-                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.OtherIdentityConnected);
             }
 
             // xms_edov veto: in this token Microsoft says the issuing directory does not own the email's domain, so the
@@ -512,7 +534,7 @@ namespace Authentication.DomainService.Shared.Services
                     "(the directory does not own the email's domain)",
                     provider,
                     user.ItemId);
-                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.EmailDomainNotVerified);
             }
 
             // "Confirm it's you" switched off (SsoAccountLinkSettings): the email match makes the account's first link
