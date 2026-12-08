@@ -183,6 +183,111 @@ namespace XUnitTest.Auth.OAuth
             result.StatusCode.Should().Be(401);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task User_NotActive_IsRefused_VerifiedOrNot(bool isVerified)
+        {
+            SetupCallback(ExternalUser());
+            var user = new User { ItemId = "u1", Active = false, IsVerified = isVerified, Status = UserLifecycleStatus.PendingVerification };
+            var svc = Create((_, _) => (user, ""));
+
+            var result = await svc.AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be("There is a user with external user id but is not active.");
+            result.StatusCode.Should().Be(401);
+            _tokenManager.Verify(t => t.ManageTokenAsync(
+                It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>(), It.IsAny<StateInfo>()), Times.Never);
+        }
+
+        // The hosted SSO pages let an active but never verified account in (it can only sign in through SSO: its password
+        // login is refused). An app's own form used to refuse it as "not active" (Test Construct 2, 2026-12-08).
+        [Fact]
+        public async Task User_ActiveButNeverVerified_SignsIn_AndStaysUnverified()
+        {
+            SetupCallback(ExternalUser());
+            SetupTokenSuccess();
+            var user = new User
+            {
+                ItemId = "u1",
+                Active = true,
+                IsVerified = false,
+                Status = UserLifecycleStatus.Active,
+                OrganizationIds = new List<string> { "org-9" },
+                LastUsedOrganizationId = "org-9"
+            };
+            var svc = Create((_, _) => (user, ""));
+
+            var result = await svc.AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().BeNull();
+            result.AccessToken.Should().Be("tok");
+            user.IsVerified.Should().BeFalse();
+            _repo.Verify(r => r.UpdatePartialAsync<User>(
+                It.IsAny<string>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<string>()), Times.Never);
+        }
+
+        // Working accounts exist whose stored status was left at PendingVerification although they are active and verified
+        // (22 on dev root, 2026-12-08). They signed in before and still must.
+        [Fact]
+        public async Task User_ActiveAndVerified_WithAStalePendingStatus_StillSignsIn()
+        {
+            SetupCallback(ExternalUser());
+            SetupTokenSuccess();
+            var user = new User
+            {
+                ItemId = "u1",
+                Active = true,
+                IsVerified = true,
+                Status = UserLifecycleStatus.PendingVerification,
+                OrganizationIds = new List<string> { "org-9" },
+                LastUsedOrganizationId = "org-9"
+            };
+            var svc = Create((_, _) => (user, ""));
+
+            var result = await svc.AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.AccessToken.Should().Be("tok");
+        }
+
+        [Theory]
+        [InlineData(UserLifecycleStatus.Suspended, true)]
+        [InlineData(UserLifecycleStatus.Suspended, false)]
+        [InlineData(UserLifecycleStatus.Disabled, true)]
+        [InlineData(UserLifecycleStatus.Disabled, false)]
+        public async Task User_SuspendedOrDisabled_IsRefused_EvenIfStillFlaggedActive(UserLifecycleStatus status, bool isVerified)
+        {
+            SetupCallback(ExternalUser());
+            var user = new User { ItemId = "u1", Active = true, IsVerified = isVerified, Status = status };
+            var svc = Create((_, _) => (user, ""));
+
+            var result = await svc.AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be("There is a user with external user id but is not active.");
+            result.StatusCode.Should().Be(401);
+            _tokenManager.Verify(t => t.ManageTokenAsync(
+                It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>(), It.IsAny<StateInfo>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task User_ActiveButNeverVerified_AndLockedOut_IsStillLockedOut()
+        {
+            SetupCallback(ExternalUser());
+            var user = new User
+            {
+                ItemId = "u1",
+                Active = true,
+                IsVerified = false,
+                LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10)
+            };
+            var svc = Create((_, _) => (user, ""));
+
+            var result = await svc.AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().Be(OAuthError.AccountLocked);
+            result.StatusCode.Should().Be(423);
+        }
+
         [Fact]
         public async Task User_Locked_ReturnsAccountLocked()
         {
