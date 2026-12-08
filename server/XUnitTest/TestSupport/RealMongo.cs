@@ -32,7 +32,32 @@ public sealed class RealMongo : IDisposable
     /// <summary>A provider whose context database is this one, for any document type.</summary>
     public IDbContextProvider ProviderFor() => new Context(Database);
 
-    public void Dispose() => _client.DropDatabase(Database.DatabaseNamespace.DatabaseName);
+    /// <summary>
+    /// Drops the database. Code under test may still be building an index in the background (the external identity
+    /// repository does, fire-and-forget), and Mongo 4.2 refuses to drop a database while one runs, so a refused drop
+    /// is retried for a few seconds rather than failing the test or leaving the database behind.
+    /// </summary>
+    public void Dispose()
+    {
+        var name = Database.DatabaseNamespace.DatabaseName;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                _client.DropDatabase(name);
+                return;
+            }
+            catch (MongoCommandException ex) when (attempt < 50 && IsBackgroundOperationInProgress(ex))
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
+    // 12586 BackgroundOperationInProgressForDatabase, 12587 BackgroundOperationInProgressForNamespace.
+    private static bool IsBackgroundOperationInProgress(MongoCommandException ex) =>
+        ex.Code is 12586 or 12587
+        || ex.Message.Contains("background operation", StringComparison.OrdinalIgnoreCase);
 
     private static bool Probe()
     {
