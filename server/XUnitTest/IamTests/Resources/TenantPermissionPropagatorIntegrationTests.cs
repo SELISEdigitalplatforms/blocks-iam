@@ -74,7 +74,8 @@ namespace XUnitTest.IamTests.Resources
         }
 
         private TenantPermissionPropagator CreateSut() =>
-            new(_resourceRepo.Object, _dbContextProvider.Object, NullLogger<TenantPermissionPropagator>.Instance, _secret);
+            new(_resourceRepo.Object, _dbContextProvider.Object, NullLogger<TenantPermissionPropagator>.Instance, _secret,
+                new TenantDbConnectionProtector(keyRing: null));
 
         private static Permission BuiltInPermission() => new()
         {

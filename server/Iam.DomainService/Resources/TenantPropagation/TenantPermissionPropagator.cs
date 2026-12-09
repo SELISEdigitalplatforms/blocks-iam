@@ -21,18 +21,21 @@ namespace Iam.DomainService.Resources.TenantPropagation
         private readonly IResourceRepository _resourceRepository;
         private readonly IDbContextProvider _dbContextProvider;
         private readonly IBlocksSecret _blocksSecret;
+        private readonly ITenantDbConnectionProtector _connectionProtector;
         private readonly ILogger<TenantPermissionPropagator> _logger;
 
         public TenantPermissionPropagator(
             IResourceRepository resourceRepository,
             IDbContextProvider dbContextProvider,
             ILogger<TenantPermissionPropagator> logger,
-            IBlocksSecret blocksSecret)
+            IBlocksSecret blocksSecret,
+            ITenantDbConnectionProtector connectionProtector)
         {
             _resourceRepository = resourceRepository;
             _dbContextProvider = dbContextProvider;
             _logger = logger;
             _blocksSecret = blocksSecret;
+            _connectionProtector = connectionProtector;
         }
 
         public async Task<PropagationSummary> PropagateAsync(PermissionMutationForTenantsEvent context)
@@ -177,7 +180,10 @@ namespace Iam.DomainService.Resources.TenantPropagation
             await semaphore.WaitAsync();
             try
             {
-                var database = OpenDatabase(target.DbConnectionString, target.DBName);
+                // Tenants holds the stored form, which may be encrypted (enc:v1:...). A plain value passes through; one
+                // that cannot be decrypted fails this tenant only, and the exception names the tenant, never the value.
+                var connectionString = _connectionProtector.Decrypt(target.TenantId, target.DbConnectionString);
+                var database = OpenDatabase(connectionString, target.DBName);
                 var collection = database.GetCollection<BsonDocument>(PermissionsCollectionName);
                 var resourceFilter = Builders<BsonDocument>.Filter.Eq("Resource", source.Resource);
 
