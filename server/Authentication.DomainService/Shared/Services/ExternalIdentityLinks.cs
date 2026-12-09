@@ -43,22 +43,36 @@ namespace Authentication.DomainService.Shared.Services
         }
 
         /// <summary>
-        /// Rule (b): an account today's SSO sign-up created from this very Microsoft identity may be linked without
-        /// asking. The object id it saved (<c>Attributes.ExternalProviderUserId</c>) is the proof. Legacy
-        /// <c>ExternalIdentities</c> entries (Issuer = the provider name) are not: older paths accepted caller ids.
+        /// The identity (object id) this provider's SSO sign-up created the account from. Sign-up saves it once, in
+        /// <c>Attributes.ExternalProviderUserId</c> (since 2026-05), and nothing overwrites it. Null when the account was
+        /// not made by this provider's sign-up: a password or invited account, or one created through another provider,
+        /// whose saved id belongs to that provider and cannot be compared. Legacy <c>ExternalIdentities</c> entries
+        /// (Issuer = the provider name) are never read here: older paths accepted caller ids.
         /// </summary>
-        public static bool WasCreatedFromThisIdentity(User user, string provider, string providerUserId)
+        public static string? SignUpIdentityOf(User user, string provider)
         {
             if (!string.Equals(user.Platform, provider, StringComparison.OrdinalIgnoreCase)
                 || user.ProvisioningSource != UserProvisioningSource.Social
-                || string.IsNullOrWhiteSpace(providerUserId)
                 || user.Attributes == null
                 || !user.Attributes.TryGetValue("ExternalProviderUserId", out var saved))
             {
-                return false;
+                return null;
             }
 
-            return string.Equals(saved?.ToString(), providerUserId, StringComparison.OrdinalIgnoreCase);
+            var id = saved?.ToString()?.Trim();
+            return string.IsNullOrEmpty(id) ? null : id;
+        }
+
+        /// <summary>
+        /// Rule (b): an account this provider's SSO sign-up created from this very identity may be linked without asking.
+        /// The object id it saved (<see cref="SignUpIdentityOf"/>) is the proof.
+        /// </summary>
+        public static bool WasCreatedFromThisIdentity(User user, string provider, string providerUserId)
+        {
+            var signUpIdentity = SignUpIdentityOf(user, provider);
+            return signUpIdentity != null
+                && !string.IsNullOrWhiteSpace(providerUserId)
+                && string.Equals(signUpIdentity, providerUserId.Trim(), StringComparison.OrdinalIgnoreCase);
         }
     }
 

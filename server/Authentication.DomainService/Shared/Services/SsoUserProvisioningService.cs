@@ -70,7 +70,10 @@ namespace Authentication.DomainService.Shared.Services
         /// <summary>The account's first link, and "Confirm it's you" is switched on.</summary>
         ProofRequired = 0,
 
-        /// <summary>The account (or another record with its email) is already linked to a different verified identity.</summary>
+        /// <summary>
+        /// The account (or another record with its email) is already linked to a different verified identity, or sign-up
+        /// created it from a different identity.
+        /// </summary>
         OtherIdentityConnected = 1,
 
         /// <summary>The id_token's <c>xms_edov</c> is false: the directory does not own the email's domain.</summary>
@@ -142,8 +145,9 @@ namespace Authentication.DomainService.Shared.Services
         /// <summary>
         /// As <see cref="ResolveOrProvisionAsync(IExternalUserData, string)"/> for an app's own sign-in form (the
         /// embedded social grant), which cannot show "Confirm it's you". An account's first Microsoft link is made by its
-        /// email (trust on first use) whatever <see cref="SsoAccountLinkSettings.RequireProof"/> says. A different
-        /// identity on an account already pinned, or a token whose xms_edov is false, is still answered
+        /// email (trust on first use) whatever <see cref="SsoAccountLinkSettings.RequireProof"/> says, unless sign-up
+        /// created the account from a different identity. A different identity on an account already pinned or created
+        /// from another identity, or a token whose xms_edov is false, is answered
         /// <see cref="SsoProvisioningOutcome.LinkRequired"/> with its <see cref="SsoLinkBlock"/>.
         /// </summary>
         Task<SsoProvisioningResult> ResolveOrProvisionEmbeddedAsync(IExternalUserData externalUser, string provider);
@@ -491,9 +495,17 @@ namespace Authentication.DomainService.Shared.Services
         }
 
         /// <summary>
-        /// An existing account met through its email: already linked, linkable under rule (b), refused (a different
-        /// verified identity is already pinned, or the token's xms_edov is false), or its first verified link (made
-        /// here when the caller does not ask for proof, otherwise to be proven).
+        /// An existing account met through its email. One identity of a provider per account:
+        /// <list type="number">
+        /// <item>already linked to this identity: signed in;</item>
+        /// <item>linked to a different verified identity: refused, whoever asks (even the identity it was created from);</item>
+        /// <item>not linked yet, but created by this provider's sign-up: the identity it was created from is linked (rule b),
+        /// any other is refused;</item>
+        /// <item>the token's xms_edov is false: refused;</item>
+        /// <item>otherwise its first verified link: made here when the caller does not ask for proof, else to be proven.</item>
+        /// </list>
+        /// A refusal is <see cref="LinkedIdentityOutcome.LinkRequired"/>: the hosted page asks for the email code, whose
+        /// proof replaces the provider's links (SsoAccountLinkService); an app's own form refuses with the reason.
         /// </summary>
         private async Task<LinkedIdentityResolution> ResolveExistingAccountAsync(
             User user, ExternalIdentity identity, string provider, bool? emailDomainVerified, bool write, bool askForProof)
@@ -512,8 +524,40 @@ namespace Authentication.DomainService.Shared.Services
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
             }
 
-            if (ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, provider, identity.ProviderUserId))
+            // The account's verified link is its pin (oid + directory): made at sign-up, proven with the email code on the
+            // hosted pages, or trusted on first use on an app's own form. A *different* identity of the same provider is
+            // never admitted by the email alone, so a directory that merely sets the same email on one of its users cannot
+            // take over an account another directory already holds. This runs before rule (b) on purpose: when the
+            // identity the account was created from finds another one linked, an attacker's directory may have got in
+            // first on an app's own form, and refusing is how the owner finds out. The hosted page then asks for the email
+            // code, and the proven identity replaces the other link. A pin on another record with the same email
+            // (duplicate accounts) counts too, so the lookup's choice of record cannot skip it. (Legacy entries, whose
+            // issuer is the provider name, are not verified pins and do not block the first real link.)
+            if (HasVerifiedIdentityFor(user, provider)
+                || await _externalIdentityLinks.HasVerifiedLinkAsync(user.ItemId, user.Email, provider))
             {
+                _logger.LogWarning(
+                    "Refusing a {Provider} sign-in by email for user {UserId}: the account is already linked to a different, verified identity of that provider",
+                    provider,
+                    user.ItemId);
+                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.OtherIdentityConnected);
+            }
+
+            // Not linked yet, but this provider's sign-up created the account and saved the identity it came from. That
+            // identity decides, exactly as a link would: the same one is linked without asking (rule b), and any other is
+            // refused. The email cannot outweigh it; it is free text the other directory set.
+            var signUpIdentity = ExternalIdentityLinkPolicy.SignUpIdentityOf(user, provider);
+            if (signUpIdentity != null)
+            {
+                if (!ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, provider, identity.ProviderUserId))
+                {
+                    _logger.LogWarning(
+                        "Refusing a {Provider} sign-in by email for user {UserId}: sign-up created the account from a different identity of that provider",
+                        provider,
+                        user.ItemId);
+                    return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.OtherIdentityConnected);
+                }
+
                 if (!write)
                 {
                     return new LinkedIdentityResolution(LinkedIdentityOutcome.Account, user);
@@ -530,24 +574,6 @@ namespace Authentication.DomainService.Shared.Services
 
                 _logger.LogError("Could not link the {Provider} identity to user {UserId}", provider, user.ItemId);
                 return new LinkedIdentityResolution(LinkedIdentityOutcome.Failed);
-            }
-
-            // The account's first verified Microsoft identity is pinned (its oid + directory): proven with the email code
-            // on the hosted pages, or trusted on first use on an app's own form. A
-            // *different* verified identity for the same provider is never admitted by the email alone, so a directory
-            // that merely sets the same email on one of its users cannot take over an account another directory already
-            // holds. On the hosted page the person may still prove the inbox with an email code, and the proven identity
-            // then replaces the pin (SsoAccountLinkService); an app's own form refuses. A pin on another record with the
-            // same email (duplicate accounts) counts too, so the lookup's choice of record cannot skip it. (Legacy
-            // entries, whose issuer is the provider name, are not verified pins and do not block the first real link.)
-            if (HasVerifiedIdentityFor(user, provider)
-                || await _externalIdentityLinks.HasVerifiedLinkAsync(user.ItemId, user.Email, provider))
-            {
-                _logger.LogWarning(
-                    "Refusing a {Provider} sign-in by email for user {UserId}: the account is already linked to a different, verified identity of that provider",
-                    provider,
-                    user.ItemId);
-                return new LinkedIdentityResolution(LinkedIdentityOutcome.LinkRequired, user, SsoLinkBlock.OtherIdentityConnected);
             }
 
             // xms_edov veto: in this token Microsoft says the issuing directory does not own the email's domain, so the

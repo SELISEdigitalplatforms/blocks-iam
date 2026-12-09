@@ -14,10 +14,11 @@ namespace XUnitTest.Auth.Shared
 {
     /// <summary>
     /// Microsoft sign-ins find accounts by the linked identity (provider + tenant-specific issuer + object id), never
-    /// by the email alone. On IAM's hosted pages an unlinked account with the same email is linked without asking only
-    /// when today's SSO sign-up created it from this very identity (rule b); otherwise it must be proven first. An app's
-    /// own form cannot ask: it links an unpinned account's first identity by email (trust on first use), and refuses a
-    /// pinned account or a token whose xms_edov is false.
+    /// by the email alone, and an account holds one identity per provider. An account already linked to a different
+    /// identity refuses everyone else, even the identity it was created from. An unlinked account that SSO sign-up created
+    /// is linked without asking only to the identity it was created from (rule b) and refuses any other. Otherwise, on
+    /// IAM's hosted pages the account must be proven first; an app's own form cannot ask, so it links the first identity
+    /// by email (trust on first use), and refuses a token whose xms_edov is false.
     /// </summary>
     public class ExternalIdentityLinkProvisioningTests
     {
@@ -144,6 +145,7 @@ namespace XUnitTest.Auth.Shared
             var result = await Create().ResolveOrProvisionAsync(Microsoft(), "microsoft");
 
             result.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            result.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
             _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
         }
 
@@ -614,6 +616,163 @@ namespace XUnitTest.Auth.Shared
             _userRepository.Verify(r => r.GetUserByEmailAsync(It.IsAny<string>()), Times.Never);
         }
 
+        // ---------- one identity per account: the identity sign-up saved counts until a link exists ----------
+
+        private const string OwnerObjectId = "oid-owner";
+        private const string AttackerIssuer = "https://login.microsoftonline.com/attacker-dir/v2.0";
+
+        private static ExternalIdentity VerifiedLink(string issuer, string objectId) =>
+            new() { Provider = "microsoft", Issuer = issuer, ProviderUserId = objectId, LinkedAtUtc = DateTime.UtcNow };
+
+        [Fact]
+        public async Task Embedded_AccountCreatedFromADifferentIdentity_IsRefused_EvenWithNoLinkYet()
+        {
+            // 2026-12-09 on dev: another directory set the owner's email as its user's mail and signed in on an app's own
+            // form while the owner's account had no link. Sign-up had saved the owner's identity; it must keep others out.
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom(OwnerObjectId);
+            EmailBelongsTo(owner);
+
+            var result = await Create().ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            result.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
+            result.User.Should().BeSameAs(owner);
+            _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ProofOff_AccountCreatedFromADifferentIdentity_IsRefused()
+        {
+            LinkedTo(null);
+            EmailBelongsTo(CreatedBySsoFrom(OwnerObjectId));
+
+            var result = await CreateProofOff().ResolveOrProvisionAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            result.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
+            _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Embedded_TheIdentityTheAccountWasCreatedFrom_IsStillLinkedWithoutAsking()
+        {
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom(ObjectId);
+            EmailBelongsTo(owner);
+            FirstLinkWrites("u-sso");
+
+            var result = await Create().ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.ExistingUser);
+            result.User.Should().BeSameAs(owner);
+            _links.Verify(l => l.AddAsync("u-sso", It.Is<ExternalIdentity>(e => e.Issuer == Issuer && e.ProviderUserId == ObjectId)), Times.Once);
+        }
+
+        [Fact]
+        public async Task OwnersOwnIdentity_FindingAnotherIdentityLinked_IsRefused_NeverAddedAsASecond()
+        {
+            // An attacker's directory got linked first (here: a password-free SSO account linked by email before this
+            // fix). The identity the account was created from comes back: it must not become a second link. Refusing
+            // is how the owner finds out; on the hosted page their email code then replaces the attacker's link.
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom(ObjectId);
+            owner.ExternalIdentities = [VerifiedLink(AttackerIssuer, "oid-attacker")];
+            EmailBelongsTo(owner);
+            FirstLinkWrites("u-sso");
+            var service = Create();
+
+            var hosted = await service.ResolveOrProvisionAsync(Microsoft(), "microsoft");
+            var embedded = await service.ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            hosted.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            hosted.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
+            hosted.User.Should().BeSameAs(owner);
+            embedded.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            embedded.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
+            _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OwnersOwnIdentity_PinOnADuplicateRecordWithTheSameEmail_IsRefusedToo()
+        {
+            LinkedTo(null);
+            EmailBelongsTo(CreatedBySsoFrom(ObjectId));
+            _links.Setup(l => l.HasVerifiedLinkAsync("u-sso", Email, "microsoft")).ReturnsAsync(true);
+
+            var result = await Create().ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            result.LinkBlock.Should().Be(SsoLinkBlock.OtherIdentityConnected);
+            _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task TodaysSequence_TheOtherDirectoryIsRefused_TheOwnerGetsTheOnlyLink()
+        {
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom(OwnerObjectId);
+            EmailBelongsTo(owner);
+            FirstLinkWrites("u-sso");
+            var service = Create();
+
+            var attacker = await service.ResolveOrProvisionEmbeddedAsync(Microsoft(issuer: AttackerIssuer, objectId: "oid-attacker"), "microsoft");
+            var ownerSignIn = await service.ResolveOrProvisionAsync(Microsoft(objectId: OwnerObjectId), "microsoft");
+
+            attacker.Outcome.Should().Be(SsoProvisioningOutcome.LinkRequired);
+            ownerSignIn.Outcome.Should().Be(SsoProvisioningOutcome.ExistingUser);
+            _links.Verify(l => l.AddAsync("u-sso", It.Is<ExternalIdentity>(e => e.ProviderUserId == "oid-attacker")), Times.Never);
+            _links.Verify(l => l.AddAsync("u-sso", It.Is<ExternalIdentity>(e => e.ProviderUserId == OwnerObjectId)), Times.Once);
+        }
+
+        [Fact]
+        public async Task AccountCreatedThroughGoogle_ItsSavedGoogleId_IsNotComparedWithMicrosoft()
+        {
+            // The same attribute holds a Google id for Google-made accounts; it says nothing about Microsoft identities.
+            LinkedTo(null);
+            var googleMade = new User
+            {
+                ItemId = "u-google", Email = Email, Active = true, Platform = "google",
+                ProvisioningSource = UserProvisioningSource.Social,
+                Attributes = new Dictionary<string, object> { { "ExternalProviderUserId", "google-sub" } }
+            };
+            EmailBelongsTo(googleMade);
+            FirstLinkWrites("u-google");
+
+            var result = await Create().ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.ExistingUser);
+            _links.Verify(l => l.AddAsync("u-google", It.IsAny<ExternalIdentity>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task BlankSavedIdentity_IsNoSavedIdentity()
+        {
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom("  ");
+            EmailBelongsTo(owner);
+            FirstLinkWrites("u-sso");
+
+            var result = await Create().ResolveOrProvisionEmbeddedAsync(Microsoft(), "microsoft");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.ExistingUser);
+            _links.Verify(l => l.AddAsync("u-sso", It.IsAny<ExternalIdentity>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Preview_AccountCreatedFromADifferentIdentity_AnswersLinkRequired()
+        {
+            LinkedTo(null);
+            var owner = CreatedBySsoFrom(OwnerObjectId);
+            EmailBelongsTo(owner);
+
+            var preview = await CreateProofOff().PreviewAsync(Microsoft(), "microsoft");
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.LinkRequired);
+            preview.ExistingUser.Should().BeSameAs(owner);
+            _links.Verify(l => l.AddAsync(It.IsAny<string>(), It.IsAny<ExternalIdentity>()), Times.Never);
+        }
+
         // ---------- preview writes nothing ----------
 
         [Fact]
@@ -737,6 +896,37 @@ namespace XUnitTest.Auth.Shared
             identity!.Provider.Should().Be("microsoft");
             identity.Issuer.Should().Be("iss");
             identity.ProviderUserId.Should().Be("o");
+        }
+
+        private static User SignedUpVia(string platform, UserProvisioningSource source, object? savedId) => new()
+        {
+            Platform = platform,
+            ProvisioningSource = source,
+            Attributes = savedId == null ? null! : new Dictionary<string, object> { { "ExternalProviderUserId", savedId } }
+        };
+
+        [Fact]
+        public void SignUpIdentityOf_IsTheSavedId_OnlyForThisProvidersSocialSignUp()
+        {
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("microsoft", UserProvisioningSource.Social, " oid-1 "), "microsoft")
+                .Should().Be("oid-1");
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("Microsoft", UserProvisioningSource.Social, "oid-1"), "microsoft")
+                .Should().Be("oid-1");
+
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("google", UserProvisioningSource.Social, "sub-1"), "microsoft").Should().BeNull();
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("microsoft", UserProvisioningSource.Manual, "oid-1"), "microsoft").Should().BeNull();
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("microsoft", UserProvisioningSource.Social, "  "), "microsoft").Should().BeNull();
+            ExternalIdentityLinkPolicy.SignUpIdentityOf(SignedUpVia("microsoft", UserProvisioningSource.Social, null), "microsoft").Should().BeNull();
+        }
+
+        [Fact]
+        public void WasCreatedFromThisIdentity_ComparesTheSavedId_IgnoringCaseAndSpaces()
+        {
+            var user = SignedUpVia("microsoft", UserProvisioningSource.Social, "OID-1");
+
+            ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, "microsoft", " oid-1").Should().BeTrue();
+            ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, "microsoft", "oid-2").Should().BeFalse();
+            ExternalIdentityLinkPolicy.WasCreatedFromThisIdentity(user, "microsoft", "").Should().BeFalse();
         }
 
         [Fact]
