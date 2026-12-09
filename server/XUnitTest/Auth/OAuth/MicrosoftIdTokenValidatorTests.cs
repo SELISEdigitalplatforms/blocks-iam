@@ -208,6 +208,110 @@ namespace XUnitTest.Auth.OAuth
             (await validator.ValidateAsync(MicrosoftTestTokens.Issue(ClientId, tenantId: Org), Entry())).Issuer.Should().Be(MicrosoftTestTokens.IssuerFor(Org));
             (await validator.ValidateAsync(MicrosoftTestTokens.Issue(ClientId, tenantId: Other), Entry("common"))).Issuer.Should().Be(MicrosoftTestTokens.IssuerFor(Other));
         }
+
+        // ---------- audience: the stored client id in any case or spacing (177d2727) ----------
+
+        private static IdentityProvider EntryWithClientId(string clientId) => new()
+        {
+            Provider = "microsoft",
+            ProviderType = "social",
+            ClientId = clientId,
+            ClientSecret = "s",
+            TokenEndpointAuthMethod = "client_secret_post"
+        };
+
+        [Theory]
+        [InlineData("CLIENT-1", "client-1")]
+        [InlineData("  client-1  ", "client-1")]
+        [InlineData("{client-1}", "client-1")]
+        [InlineData(" {Client-1} ", "client-1")]
+        [InlineData("client-1", "CLIENT-1")]
+        [InlineData("client-1", "{client-1}")]
+        public async Task Audience_MatchesTheStoredClientId_InAnyCaseSpacingOrBraces(string storedClientId, string tokenAudience)
+        {
+            var token = MicrosoftTestTokens.Issue(tokenAudience);
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, EntryWithClientId(storedClientId));
+
+            result.IsValid.Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("client-2")]
+        [InlineData("client-1x")]
+        [InlineData("")]
+        [InlineData("   ")]
+        public async Task Audience_ADifferentOrBlankStoredClientId_IsStillRefused(string storedClientId)
+        {
+            var token = MicrosoftTestTokens.Issue(ClientId);
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, EntryWithClientId(storedClientId));
+
+            result.IsValid.Should().BeFalse();
+            result.Failure.Should().Be(MicrosoftIdTokenFailure.Invalid);
+            result.ObjectId.Should().BeNull();
+        }
+
+        // ---------- xms_edov: "email domain owner verified", an optional veto (724c9698) ----------
+
+        [Fact]
+        public async Task XmsEdov_Absent_IsNull_SoItVetoesNothing()
+        {
+            var token = MicrosoftTestTokens.Issue(ClientId);
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, Entry());
+
+            result.IsValid.Should().BeTrue();
+            result.EmailDomainVerified.Should().BeNull();
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task XmsEdov_AsAJsonBoolean_IsRead(bool value)
+        {
+            // Microsoft sends it as a JSON boolean.
+            var token = MicrosoftTestTokens.Issue(ClientId, typedClaims:
+                [new System.Security.Claims.Claim("xms_edov", value ? "true" : "false", System.Security.Claims.ClaimValueTypes.Boolean)]);
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, Entry());
+
+            result.IsValid.Should().BeTrue();
+            result.EmailDomainVerified.Should().Be(value);
+        }
+
+        [Theory]
+        [InlineData("true", true)]
+        [InlineData("TRUE", true)]
+        [InlineData(" true ", true)]
+        [InlineData("1", true)]
+        [InlineData("false", false)]
+        [InlineData("False", false)]
+        [InlineData("0", false)]
+        [InlineData("yes", null)]
+        [InlineData("2", null)]
+        [InlineData("", null)]
+        public async Task XmsEdov_AsAString_IsReadLeniently_AndAnythingElseIsAbsent(string claim, bool? expected)
+        {
+            var token = MicrosoftTestTokens.Issue(ClientId, new[] { ("xms_edov", claim) });
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, Entry());
+
+            result.IsValid.Should().BeTrue();
+            result.EmailDomainVerified.Should().Be(expected);
+        }
+
+        [Fact]
+        public async Task XmsEdov_OnARefusedToken_IsNeverReported()
+        {
+            var token = MicrosoftTestTokens.Issue("another-app", typedClaims:
+                [new System.Security.Claims.Claim("xms_edov", "true", System.Security.Claims.ClaimValueTypes.Boolean)]);
+
+            var result = await MicrosoftTestTokens.Validator().ValidateAsync(token, Entry());
+
+            result.IsValid.Should().BeFalse();
+            result.EmailDomainVerified.Should().BeNull();
+        }
     }
 
     public class MicrosoftDirectoryGateTests

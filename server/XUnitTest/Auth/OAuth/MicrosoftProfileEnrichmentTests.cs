@@ -342,5 +342,64 @@ namespace XUnitTest.Auth.OAuth
 
             result.ErrorCode.Should().Be(ExternalIdentityErrors.MicrosoftTokenInvalid);
         }
+    
+        // ---------- xms_edov and the issuer come only from the validated id_token (724c9698) ----------
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Callback_CarriesTheTokensEmailDomainVerdict(bool verdict)
+        {
+            var token = MicrosoftTestTokens.Issue(ClientId, tenantId: MicrosoftTestTokens.OrgTenantId, objectId: "aad-1", typedClaims:
+                [new System.Security.Claims.Claim("xms_edov", verdict ? "true" : "false", System.Security.Claims.ClaimValueTypes.Boolean)]);
+            SetupProviderAndToken(token);
+            SetupGraph(new MicrosoftUserData { Email = "jane@acme.com", ExternalProviderUserId = "aad-1" }, "", null, "");
+
+            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
+
+            result.ErrorCode.Should().BeNull();
+            result.ExternalUserData.EmailDomainVerified.Should().Be(verdict);
+            result.ExternalUserData.ExternalIssuer.Should().Be(MicrosoftTestTokens.IssuerFor(MicrosoftTestTokens.OrgTenantId));
+        }
+
+        [Fact]
+        public async Task Callback_WithoutXmsEdov_LeavesTheVerdictUnknown()
+        {
+            SetupProviderAndToken(Token("aad-1", MicrosoftTestTokens.OrgTenantId));
+            SetupGraph(new MicrosoftUserData { Email = "jane@acme.com", ExternalProviderUserId = "aad-1" }, "", null, "");
+
+            var result = await CreateMicrosoft().HandleSocialLoginCallback(State());
+
+            result.ExternalUserData.EmailDomainVerified.Should().BeNull();
+        }
+
+        [Fact]
+        public void GraphJson_CanNeverSetTheIssuerOrTheEmailDomainVerdict()
+        {
+            const string json =
+                "{\"mail\":\"jane@acme.com\",\"id\":\"aad-1\",\"ExternalIssuer\":\"https://evil\",\"externalIssuer\":\"https://evil\"," +
+                "\"EmailDomainVerified\":true,\"emailDomainVerified\":true,\"xms_edov\":true}";
+
+            var viaSystemText = System.Text.Json.JsonSerializer.Deserialize<MicrosoftUserData>(
+                json, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            var viaNewtonsoft = Newtonsoft.Json.JsonConvert.DeserializeObject<MicrosoftUserData>(json)!;
+
+            foreach (var user in new[] { viaSystemText, viaNewtonsoft })
+            {
+                user.ExternalIssuer.Should().BeNull();
+                user.EmailDomainVerified.Should().BeNull();
+            }
+
+            viaSystemText.Email.Should().Be("jane@acme.com");
+        }
+
+        [Fact]
+        public void ProvidersWithoutAVerifiedToken_NeverCarryAnEmailDomainVerdict()
+        {
+            IExternalUserData google = new GoogleUserData();
+            google.EmailDomainVerified = false;
+
+            google.EmailDomainVerified.Should().BeNull("only the Microsoft data class keeps the token's verdict");
+        }
     }
 }

@@ -9,5 +9,9 @@
          and will be ratcheted per the plan in CONTRIBUTING.md. -->
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <AnalysisLevel>latest-All</AnalysisLevel>
+
+    <!-- Ratchet: a log message whose placeholders do not match its arguments is silently dropped by Serilog
+         (it throws inside the logger and only reaches SelfLog), so it fails the build. -->
+    <WarningsAsErrors>$(WarningsAsErrors);CA2017</WarningsAsErrors>
   </PropertyGroup>
 </Project>

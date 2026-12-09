@@ -217,6 +217,10 @@ namespace Iam.DomainService.Utilities
         public const int SsoAccountLinkMaxCodeSends = 5;
         public const int SsoAccountLinkMaxCodeAttempts = 5;
 
+        // Seconds between email codes on the account-link page (the page counts down the same). Kept with the code, so the
+        // sign-in second factor's email code keeps the email service's own spacing.
+        public const int SsoAccountLinkResendCooldownSeconds = 30;
+
         // The mail template of the account-link email code (EmailTemplates.Name). A tenant without it yet gets the code
         // in its MFA template instead. Placeholder: {{TwoFactorCode}}.
         public const string AccountVerificationMailTemplate = "AccountVerification";

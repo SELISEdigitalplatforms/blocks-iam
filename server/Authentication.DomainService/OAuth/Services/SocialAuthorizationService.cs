@@ -53,7 +53,8 @@ namespace Authentication.DomainService.OAuth
 
         /// <summary>
         /// Resolves the signing-in user, provisioning one when the email is new and the tenant allows SSO signup.
-        /// Shared with the OIDC social callback so both behave identically. An unavailable auto-join organization
+        /// Shared with the OIDC social callback so both behave identically, except that this form is never asked to prove
+        /// an account's first Microsoft link (it cannot show "Confirm it's you"). An unavailable auto-join organization
         /// gets its own 400 answer: it is the tenant's configuration failing rather than an unknown user, and a 401
         /// would send the Genesis client back to /login. A refused or failed sign-up still yields a null user, which
         /// the caller reports as <c>user_not_found</c> -- that distinction stays server-side.
@@ -62,7 +63,8 @@ namespace Authentication.DomainService.OAuth
         {
             ArgumentNullException.ThrowIfNull(stateInfo);
 
-            var result = await _ssoUserProvisioningService.ResolveOrProvisionAsync(externalUser, stateInfo.Provider);
+            // An app's own form cannot show "Confirm it's you": the first Microsoft link is made by email and pinned.
+            var result = await _ssoUserProvisioningService.ResolveOrProvisionEmbeddedAsync(externalUser, stateInfo.Provider);
 
             if (result.Outcome == SsoProvisioningOutcome.OrganizationUnavailable)
             {
@@ -75,13 +77,19 @@ namespace Authentication.DomainService.OAuth
             }
 
             // The email has an account that is not linked to this Microsoft identity. An app's own form has no page to
-            // prove the account on, so it is refused, never signed in by the email alone.
+            // prove the account on, so it is refused, never signed in by the email alone. The hosted login asks for an
+            // email code instead.
             if (result.Outcome == SsoProvisioningOutcome.LinkRequired)
             {
                 return new SocialUserResolution(null, string.Empty, new TokenResponse
                 {
                     Error = ExternalIdentityErrors.AccountLinkRequired,
-                    ErrorDescription = ExternalIdentityErrors.AccountLinkRequiredMessage,
+                    ErrorDescription = result.LinkBlock switch
+                    {
+                        SsoLinkBlock.OtherIdentityConnected => ExternalIdentityErrors.AccountConnectedToOtherIdentityMessage,
+                        SsoLinkBlock.EmailDomainNotVerified => ExternalIdentityErrors.EmailDomainNotVerifiedMessage,
+                        _ => ExternalIdentityErrors.AccountLinkRequiredMessage
+                    },
                     StatusCode = 400
                 });
             }

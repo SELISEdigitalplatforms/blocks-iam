@@ -85,9 +85,10 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IDiscoveryService, DiscoveryService>();
             serviceCollection.AddSingleton<IJwksService, JwksService>();
             serviceCollection.AddSingleton<IOidcCallbackHandler, OidcCallbackHandler>();
-            // "Confirm it's you" (Microsoft account link) is switched OFF for now: an existing account is linked by its
-            // email and signs in. Set RequireProof = true to ask for the email code again; the page and endpoints stay.
-            serviceCollection.AddSingleton(new SsoAccountLinkSettings { RequireProof = false });
+            // "Confirm it's you" (Microsoft account link) is ON for IAM's hosted pages: an existing account's first
+            // Microsoft link needs the email code. An app's own form never asks (it cannot show the page): it links the
+            // first identity by email and pins it. Set RequireProof = false to link by email on the hosted pages too.
+            serviceCollection.AddSingleton(new SsoAccountLinkSettings { RequireProof = true });
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
             serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
             serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();

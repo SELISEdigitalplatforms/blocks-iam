@@ -18,7 +18,7 @@ env:
   # (Different for each environment)
   # ========================================
   ENVIRONMENT: "dev" # dev, stg, uat, prod
-  CLUSTER_NAME: "aks-blocks-dev" # TODO: Set your dev cluster name
+  CLUSTER_NAME: "rke2-blocksos-devstg-dev" # TODO: Set your dev cluster name
 
   # ========================================
   # Quality Checks
@@ -302,9 +302,9 @@ jobs:
       BUILD_ARGS: |
         BUILD_VERSION=${{ github.sha }}
     secrets:
-      AZURE_CREDENTIALS: ${{ secrets.AZURE_AKS_BLOCKS_CREDENTIALS }}
-      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CONTAINER_REGISTRY }}
-      ACR_RESOURCE_GROUP: ${{ secrets.ClUSTER_AKS_BLOCKS_RESOURCE_GROUP }}
+      AZURE_CREDENTIALS: ${{ secrets.AZURE_BLOCKS_CHN_CREDENTIALS }}
+      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CHN_CONTAINER_REGISTRY }}
+      ACR_RESOURCE_GROUP: ${{ secrets.BLOCKS_CHN_RESOURCE_GROUP }}
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
 
   # Update GitOps repository
@@ -329,7 +329,7 @@ jobs:
       # GITOPS_BRANCH: "main"
     secrets:
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
-      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CONTAINER_REGISTRY }}
+      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CHN_CONTAINER_REGISTRY }}
 
   # Build and push image
   build-worker:
@@ -354,9 +354,9 @@ jobs:
       BUILD_ARGS: |
         BUILD_VERSION=${{ github.sha }}
     secrets:
-      AZURE_CREDENTIALS: ${{ secrets.AZURE_AKS_BLOCKS_CREDENTIALS }}
-      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CONTAINER_REGISTRY }}
-      ACR_RESOURCE_GROUP: ${{ secrets.ClUSTER_AKS_BLOCKS_RESOURCE_GROUP }}
+      AZURE_CREDENTIALS: ${{ secrets.AZURE_BLOCKS_CHN_CREDENTIALS }}
+      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CHN_CONTAINER_REGISTRY }}
+      ACR_RESOURCE_GROUP: ${{ secrets.BLOCKS_CHN_RESOURCE_GROUP }}
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
 
   # Update GitOps repository
@@ -381,7 +381,7 @@ jobs:
       # GITOPS_BRANCH: "main"
     secrets:
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
-      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CONTAINER_REGISTRY }}
+      AZURE_CONTAINER_REGISTRY: ${{ secrets.AZURE_BLOCKS_CHN_CONTAINER_REGISTRY }}
 
   # Post-deploy smoke test against the real dev environment. Only meaningful
   # after both the client and worker manifests have been pushed to GitOps -

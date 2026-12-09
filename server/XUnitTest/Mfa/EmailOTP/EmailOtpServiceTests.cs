@@ -429,7 +429,7 @@ namespace XUnitTest.Mfa.EmailOTP
         // ---------- A code sent with a chosen template (account verification) ----------
 
         [Fact]
-        public async Task GenerateWithTemplateAsync_SendsInThatTemplate_NotTheMfaTemplate()
+        public async Task GenerateCodeAsync_InATemplate_SendsInIt_NotTheMfaTemplate()
         {
             var service = CreateService(out var cache, out var config, out var message);
             var user = new UserInfo { ItemId = "u1", Email = "u1@e.com", Language = "en-US" };
@@ -443,7 +443,7 @@ namespace XUnitTest.Mfa.EmailOTP
                 .Callback<ConsumerMessage<SendMail>>(c => captured = c)
                 .Returns(Task.CompletedTask);
 
-            var result = await service.GenerateWithTemplateAsync(user, "AccountVerification");
+            var result = await service.GenerateCodeAsync(user, new EmailCodeOptions { MailPurpose = "AccountVerification" });
 
             result.IsSuccess.Should().BeTrue();
             result.MfaId.Should().NotBeNullOrEmpty();
@@ -467,7 +467,9 @@ namespace XUnitTest.Mfa.EmailOTP
 
             await service.GenerateAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" });
 
-            MfaAuthenticationContext.Deserialize(storedValue!).MailPurpose.Should().BeNull();
+            var stored = MfaAuthenticationContext.Deserialize(storedValue!);
+            stored.MailPurpose.Should().BeNull();
+            stored.ResendCooldownSeconds.Should().BeNull("a second-factor code keeps the service's own spacing");
         }
 
         [Fact]
@@ -523,14 +525,110 @@ namespace XUnitTest.Mfa.EmailOTP
         [Theory]
         [InlineData("")]
         [InlineData("  ")]
-        public async Task GenerateWithTemplateAsync_WithoutATemplate_Throws(string template)
+        public async Task GenerateCodeAsync_WithABlankTemplate_Throws(string template)
         {
             var service = CreateService(out _, out _, out var message);
 
-            var act = () => service.GenerateWithTemplateAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" }, template);
+            var act = () => service.GenerateCodeAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" }, new EmailCodeOptions { MailPurpose = template });
 
             await act.Should().ThrowAsync<ArgumentException>();
             message.Verify(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-5)]
+        public async Task GenerateCodeAsync_WithANonPositiveResendSpacing_Throws(int seconds)
+        {
+            var service = CreateService(out _, out _, out var message);
+
+            var act = () => service.GenerateCodeAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" }, new EmailCodeOptions { ResendCooldownSeconds = seconds });
+
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            message.Verify(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()), Times.Never);
+        }
+
+        // ---------- A code sent with its own resend spacing (account verification: 30 s) ----------
+
+        [Fact]
+        public async Task GenerateCodeAsync_WithoutATemplate_SendsTheMfaTemplate_AndKeepsTheSpacingOnTheCode()
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            string? storedValue = null;
+            cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, v, _) => storedValue = v)
+                .ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration());
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.GenerateCodeAsync(new UserInfo { ItemId = "u1", Email = "u1@e.com" }, new EmailCodeOptions { ResendCooldownSeconds = 30 });
+
+            result.IsSuccess.Should().BeTrue();
+            captured!.Payload.Purpose.Should().Be("MfaViaEmail");
+            var stored = MfaAuthenticationContext.Deserialize(storedValue!);
+            stored.MailPurpose.Should().BeNull();
+            stored.ResendCooldownSeconds.Should().Be(30);
+        }
+
+        private static (EmailOtpService Service, Func<string?> Stored, Func<ConsumerMessage<SendMail>?> Sent) CodeSentSecondsAgo(
+            int secondsAgo, int? resendCooldownSeconds)
+        {
+            var service = CreateService(out var cache, out var config, out var message);
+            var context = MfaAuthenticationContext.Create("m1", "u1", UserMfaType.Email);
+            context.LastSentUtc = DateTime.UtcNow.AddSeconds(-secondsAgo);
+            context.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(300 - secondsAgo);
+            context.ResendCooldownSeconds = resendCooldownSeconds;
+            cache.Setup(c => c.KeyExistsAsync("m1")).ReturnsAsync(true);
+            cache.Setup(c => c.GetStringValueAsync("m1")).ReturnsAsync(context.Sterilize());
+            string? storedValue = null;
+            cache.Setup(c => c.AddStringValueAsync("m1", It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, v, _) => storedValue = v)
+                .ReturnsAsync(true);
+            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration());
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+            return (service, () => storedValue, () => captured);
+        }
+
+        [Fact]
+        public async Task ResendAsync_OfACodeWithItsOwnSpacing_IsAcceptedOnceThatSpacingIsOver()
+        {
+            var (service, stored, sent) = CodeSentSecondsAgo(31, resendCooldownSeconds: 30);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com" });
+
+            result.IsSuccess.Should().BeTrue();
+            sent().Should().NotBeNull();
+            MfaAuthenticationContext.Deserialize(stored()!).ResendCooldownSeconds.Should().Be(30, "every resend keeps the same spacing");
+        }
+
+        [Fact]
+        public async Task ResendAsync_OfACodeWithItsOwnSpacing_IsRefusedInsideIt_WithWhatIsLeft()
+        {
+            var (service, _, sent) = CodeSentSecondsAgo(20, resendCooldownSeconds: 30);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com" });
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors!["message"].Should().Be("resend_too_soon");
+            int.Parse(result.Errors["retry_after_seconds"], System.Globalization.CultureInfo.InvariantCulture).Should().BeInRange(9, 10);
+            sent().Should().BeNull();
+        }
+
+        [Fact]
+        public async Task ResendAsync_OfASecondFactorCode_KeepsTheSixtySecondSpacing()
+        {
+            var (service, _, sent) = CodeSentSecondsAgo(45, resendCooldownSeconds: null);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com" });
+
+            result.Errors!["message"].Should().Be("resend_too_soon");
+            sent().Should().BeNull();
         }
 
     }

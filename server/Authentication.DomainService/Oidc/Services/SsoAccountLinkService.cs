@@ -22,18 +22,22 @@ using Microsoft.Extensions.Logging;
 namespace Authentication.DomainService.Oidc.Services
 {
     /// <summary>
-    /// The "This email already has an account" step of a hosted Microsoft sign-in. Microsoft vouched for an identity
-    /// whose email belongs to an account that is not linked to it yet. Nothing is linked and nobody is signed in until
-    /// the person proves the account: its password (then its second factor when it has one), or a code sent to the
-    /// account's email (then its second factor when that is not email). The link is written only after that, and the
-    /// paused OIDC request then resumes for the account.
+    /// The "Confirm it's you" step of a hosted Microsoft sign-in. Microsoft vouched for an identity whose email belongs
+    /// to an account that is not linked to it yet. Nothing is linked and nobody is signed in until the person proves the
+    /// account with a code sent to the account's email (then its second factor, when that is not the same email). The
+    /// link is written only after that, and the paused OIDC request then resumes for the account.
+    ///
+    /// <para>
+    /// The email code is the only proof. It is what an attacker who put the victim's address on a Microsoft user of
+    /// their own cannot get: the inbox. The account's password is never asked for here. People signing in with
+    /// Microsoft could not tell whether a Microsoft or a Blocks password was meant, many never set one, and every wrong
+    /// guess counted toward the account's lockout, even in apps whose password sign-in is switched off.
+    /// </para>
     ///
     /// <para>
     /// Any account in the Active state may be proven (<see cref="UserAccountStates.Resolve"/>), verified or not: an
-    /// account that was never verified can only sign in through SSO, so refusing it here would lock it out. Such an
-    /// account proves itself with the email code only, never its password: password sign-in refuses it, and its password
-    /// may not be the inbox owner's. Proving it links the identity and changes nothing else (it stays unverified, and
-    /// its password still cannot sign in).
+    /// account that was never verified can only sign in through SSO, so refusing it here would lock it out. Proving it
+    /// links the identity and changes nothing else (it stays unverified, and its password still cannot sign in).
     /// </para>
     ///
     /// <para>
@@ -51,15 +55,12 @@ namespace Authentication.DomainService.Oidc.Services
 
         Task<SsoAccountLinkOutcome<SsoAccountLinkResponse>> GetAsync(string linkId, HttpRequest request);
 
-        /// <summary>The account's password. Counts toward the account's lockout like a password sign-in.</summary>
-        Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> VerifyPasswordAsync(string linkId, string? password, HttpRequest request, HttpResponse response);
-
         /// <summary>Sends (or re-sends) a code to the account's email.</summary>
         Task<SsoAccountLinkOutcome<bool>> SendCodeAsync(string linkId, HttpRequest request);
 
         Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> VerifyCodeAsync(string linkId, string? code, HttpRequest request, HttpResponse response);
 
-        /// <summary>The account's second factor, after the password or email code.</summary>
+        /// <summary>The account's second factor, after the email code.</summary>
         Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> VerifyMfaAsync(string linkId, string? code, HttpRequest request, HttpResponse response);
 
         /// <summary>"Use a different Microsoft account": drops the pause and restarts the provider with its account chooser.</summary>
@@ -106,11 +107,6 @@ namespace Authentication.DomainService.Oidc.Services
         LoginNotAllowed,
         UserInactive,
         AccountLocked,
-        InvalidPassword,
-
-        /// <summary>The account has no password: only the email code can prove it.</summary>
-        PasswordNotSet,
-
         InvalidCode,
 
         /// <summary>The email code timed out: a new one must be sent.</summary>
@@ -154,7 +150,6 @@ namespace Authentication.DomainService.Oidc.Services
 
         private readonly ICacheClient _cacheClient;
         private readonly IAuthenticationRepository _authenticationRepository;
-        private readonly IPasswordCredentialVerifier _passwordVerifier;
         private readonly IMfaChallengeIssuer _mfaChallengeIssuer;
         private readonly IMfaAttemptGate _mfaAttemptGate;
         private readonly IOtpServiceFactory _otpServiceFactory;
@@ -168,7 +163,6 @@ namespace Authentication.DomainService.Oidc.Services
         public SsoAccountLinkService(
             ICacheClient cacheClient,
             IAuthenticationRepository authenticationRepository,
-            IPasswordCredentialVerifier passwordVerifier,
             IMfaChallengeIssuer mfaChallengeIssuer,
             IMfaAttemptGate mfaAttemptGate,
             IOtpServiceFactory otpServiceFactory,
@@ -181,7 +175,6 @@ namespace Authentication.DomainService.Oidc.Services
         {
             _cacheClient = cacheClient;
             _authenticationRepository = authenticationRepository;
-            _passwordVerifier = passwordVerifier;
             _mfaChallengeIssuer = mfaChallengeIssuer;
             _mfaAttemptGate = mfaAttemptGate;
             _otpServiceFactory = otpServiceFactory;
@@ -201,6 +194,10 @@ namespace Authentication.DomainService.Oidc.Services
             var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             var tenantId = CurrentTenantId() ?? context.TenantId;
 
+            // The account (or another record with its email) is already connected to a different identity of this
+            // provider: proving the inbox replaces that connection, and the page says so.
+            var replacesConnection = await _externalIdentityLinks.HasVerifiedLinkAsync(account.ItemId, account.Email, provider);
+
             var pending = new PendingSsoAccountLink
             {
                 SecretHash = SsoSignupConfirmationService.Hash(secret),
@@ -210,16 +207,18 @@ namespace Authentication.DomainService.Oidc.Services
                 Context = context,
                 UserId = account.ItemId,
                 Step = SsoAccountLinkSteps.Proof,
+                ReplacesConnection = replacesConnection,
                 CreatedAt = DateTime.UtcNow
             };
 
             await _cacheClient.AddStringValueAsync(CacheKey(linkId), JsonSerializer.Serialize(pending), IdpConstants.OidcSsoAccountLinkCacheTtlSeconds);
 
             _logger.LogInformation(
-                "{Provider} sign-in matched account {UserId} by email only; asking the person to prove it before linking (link {LinkId})",
+                "{Provider} sign-in matched account {UserId} by email only; asking the person to prove it before linking (link {LinkId}, replaces an existing connection: {ReplacesConnection})",
                 provider,
                 account.ItemId,
-                linkId);
+                linkId,
+                replacesConnection);
 
             return new SsoAccountLinkPause { LinkId = linkId, Secret = secret, TenantId = tenantId };
         }
@@ -255,50 +254,25 @@ namespace Authentication.DomainService.Oidc.Services
             {
                 Provider = pending.Provider,
                 Email = pending.ExternalUser.Email,
-                HasPassword = CanProveWithPassword(user),
                 Step = pending.Step,
                 MfaType = pending.Step == SsoAccountLinkSteps.Mfa ? user.UserMfaType.ToString() : null,
                 CodeSent = !string.IsNullOrEmpty(pending.CodeMfaId),
+                ResendAfterSeconds = ResendAfterSeconds(pending, DateTime.UtcNow),
+                ReplacesConnection = pending.ReplacesConnection,
                 LoginUrl = SsoSignupConfirmationService.BuildLoginUrl(pending.Context)
             });
         }
 
-        public async Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> VerifyPasswordAsync(
-            string linkId, string? password, HttpRequest request, HttpResponse response)
+        /// <summary>Seconds before another code is accepted, so a reloaded page resumes its countdown. 0: now.</summary>
+        private static int ResendAfterSeconds(PendingSsoAccountLink pending, DateTime nowUtc)
         {
-            var lookup = await LookUpAsync(linkId, request);
-            if (!lookup.IsSuccess)
+            if (string.IsNullOrEmpty(pending.CodeMfaId) || pending.CodeSentAtUtc is not { } sentAt)
             {
-                return Fail<SsoAccountLinkStep>(lookup);
+                return 0;
             }
 
-            var pending = lookup.Value!;
-            var account = await LoadUsableAccountAsync(pending);
-            if (!account.IsSuccess)
-            {
-                return Fail<SsoAccountLinkStep>(account);
-            }
-
-            var user = account.Value!;
-            if (!CanProveWithPassword(user))
-            {
-                // No password, or one that cannot sign in (an unverified account): the email code proves it instead.
-                return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.PasswordNotSet);
-            }
-
-            // The same counted check a password sign-in makes: lockout first, the attempt reserved before BCrypt, and the
-            // attempt that takes the last slot locks the account.
-            var configuration = await _authenticationRepository.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
-            var verification = await _passwordVerifier.VerifyPasswordAsync(user, password, configuration, request, pending.TenantId);
-            if (!verification.Succeeded)
-            {
-                return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(
-                    verification.StatusCode == StatusCodes.Status423Locked || verification.AccountLockedNow
-                        ? SsoAccountLinkError.AccountLocked
-                        : SsoAccountLinkError.InvalidPassword);
-            }
-
-            return await AfterProofAsync(linkId, pending, user, provedByEmailCode: false, request, response);
+            var left = IdpConstants.SsoAccountLinkResendCooldownSeconds - (nowUtc - sentAt).TotalSeconds;
+            return left > 0 ? (int)Math.Ceiling(left) : 0;
         }
 
         public async Task<SsoAccountLinkOutcome<bool>> SendCodeAsync(string linkId, HttpRequest request)
@@ -340,6 +314,7 @@ namespace Authentication.DomainService.Oidc.Services
                 {
                     pending.CodeSends++;
                     pending.CodeAttempts = 0;
+                    pending.CodeSentAtUtc = DateTime.UtcNow;
                     await SaveAsync(linkId, pending);
                     return SsoAccountLinkOutcome<bool>.Success(true);
                 }
@@ -353,7 +328,7 @@ namespace Authentication.DomainService.Oidc.Services
                 }
             }
 
-            var generated = await _codeSender.SendAsync(recipient);
+            var generated = await _codeSender.SendAsync(recipient, IdpConstants.SsoAccountLinkResendCooldownSeconds);
             if (!generated.IsSuccess || string.IsNullOrWhiteSpace(generated.MfaId))
             {
                 _logger.LogError("Could not send the account-link email code for link {LinkId}", linkId);
@@ -363,6 +338,7 @@ namespace Authentication.DomainService.Oidc.Services
             pending.CodeMfaId = generated.MfaId;
             pending.CodeSends++;
             pending.CodeAttempts = 0;
+            pending.CodeSentAtUtc = DateTime.UtcNow;
             await SaveAsync(linkId, pending);
             return SsoAccountLinkOutcome<bool>.Success(true);
         }
@@ -428,7 +404,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
 
             pending.CodeMfaId = null;
-            return await AfterProofAsync(linkId, pending, user, provedByEmailCode: true, request, response);
+            return await AfterProofAsync(linkId, pending, user, request, response);
         }
 
         public async Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> VerifyMfaAsync(
@@ -528,14 +504,14 @@ namespace Authentication.DomainService.Oidc.Services
         }
 
         /// <summary>
-        /// After the password or the email code: the account's second factor when it has one (skipped when the proof was
-        /// an email code and the second factor is that same inbox), otherwise the link.
+        /// After the email code: the account's second factor when it has one (skipped when that factor is the same inbox
+        /// the code just proved), otherwise the link.
         /// </summary>
         private async Task<SsoAccountLinkOutcome<SsoAccountLinkStep>> AfterProofAsync(
-            string linkId, PendingSsoAccountLink pending, User user, bool provedByEmailCode, HttpRequest request, HttpResponse response)
+            string linkId, PendingSsoAccountLink pending, User user, HttpRequest request, HttpResponse response)
         {
             var needsSecondFactor = await _mfaChallengeIssuer.IsRequiredAsync(user)
-                                    && !(provedByEmailCode && user.UserMfaType == UserMfaType.Email);
+                                    && user.UserMfaType != UserMfaType.Email;
             if (!needsSecondFactor)
             {
                 return await CompleteLinkAsync(linkId, pending, user, mfaCompleted: false, request, response);
@@ -602,11 +578,21 @@ namespace Authentication.DomainService.Oidc.Services
                 return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Expired);
             }
 
-            if (holder == null && !await _externalIdentityLinks.AddAsync(user.ItemId, identity))
+            // Replace: the proven identity becomes the account's only verified link for this provider. Any other one, on
+            // this account or on another record with its email, is removed, so a directory that connected first by
+            // setting the owner's email loses it the moment the owner proves the inbox.
+            long accountsChanged = 0;
+            if (holder == null)
             {
-                _logger.LogError("Account link {LinkId}: writing the link to user {UserId} failed", linkId, user.ItemId);
-                ClearBrowserBinding(request, response);
-                return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Failed);
+                var (linked, changed) = await _externalIdentityLinks.ReplaceAsync(user.ItemId, user.Email, identity);
+                if (!linked)
+                {
+                    _logger.LogError("Account link {LinkId}: writing the link to user {UserId} failed", linkId, user.ItemId);
+                    ClearBrowserBinding(request, response);
+                    return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Failed);
+                }
+
+                accountsChanged = changed;
             }
 
             // A proven account is a successful sign-in: the failure counters reset as after a password login.
@@ -614,10 +600,12 @@ namespace Authentication.DomainService.Oidc.Services
             ClearBrowserBinding(request, response);
 
             _logger.LogInformation(
-                "Linked the {Provider} identity to user {UserId} after the person proved the account (link {LinkId})",
+                "Linked the {Provider} identity to user {UserId} after the person proved the account (link {LinkId}); " +
+                "earlier connections removed from {AccountsChanged} account(s)",
                 pending.Provider,
                 user.ItemId,
-                linkId);
+                linkId,
+                accountsChanged);
 
             return SsoAccountLinkOutcome<SsoAccountLinkStep>.Success(new SsoAccountLinkStep
             {
@@ -715,13 +703,6 @@ namespace Authentication.DomainService.Oidc.Services
                 IdpConstants.BuildSsoAccountLinkCookieKey(tenantId));
         }
 
-        /// <summary>
-        /// Whether the account's password can prove it: it has one, and the account is verified (password sign-in
-        /// refuses an unverified account, so its password proves nothing here either).
-        /// </summary>
-        private static bool CanProveWithPassword(User user) =>
-            user.IsVerified && !string.IsNullOrWhiteSpace(user.Password);
-
         private static UserInfo UserInfoOf(User user) => new()
         {
             ItemId = user.ItemId,
@@ -781,6 +762,14 @@ namespace Authentication.DomainService.Oidc.Services
 
         [JsonPropertyName("codeAttempts")]
         public int CodeAttempts { get; set; }
+
+        /// <summary>When the live code was last sent: the page's resend countdown runs from it.</summary>
+        [JsonPropertyName("codeSentAt")]
+        public DateTime? CodeSentAtUtc { get; set; }
+
+        /// <summary>The account is already connected to a different identity of this provider; proving replaces it.</summary>
+        [JsonPropertyName("replacesConnection")]
+        public bool ReplacesConnection { get; set; }
 
         [JsonPropertyName("createdAt")]
         public DateTime CreatedAt { get; set; }
