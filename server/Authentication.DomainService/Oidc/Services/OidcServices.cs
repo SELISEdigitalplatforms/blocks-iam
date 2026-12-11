@@ -1,5 +1,9 @@
 using Authentication.DomainService.Oidc.Repositories;
+using Azure.Core;
+using Azure.Identity;
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -777,7 +781,7 @@ public sealed class JwksService : IJwksService
             if (uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
                 || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
-                return await PublicCertificateHttpClient.GetByteArrayAsync(uri);
+                return await DownloadOverHttpAsync(uri);
             }
         }
 
@@ -788,6 +792,42 @@ public sealed class JwksService : IJwksService
 
         return Array.Empty<byte>();
     }
+
+    // Anonymous GET first (unchanged behaviour: public containers, nginx/CDN URLs, other providers).
+    // Only when an Azure Blob URL refuses anonymous access (storage with public blob access disabled) retry once with
+    // an Entra token for the pod's identity (Workload Identity / managed identity via DefaultAzureCredential, the same
+    // credential the Key Vault provider uses). The identity needs a blob data role (e.g. Storage Blob Data Reader).
+    private static async Task<byte[]> DownloadOverHttpAsync(Uri uri)
+    {
+        using var anonymous = await PublicCertificateHttpClient.GetAsync(uri);
+        if (anonymous.IsSuccessStatusCode || !IsAzureBlobUri(uri) || !IsAccessRefused(anonymous.StatusCode))
+        {
+            anonymous.EnsureSuccessStatusCode();
+            return await anonymous.Content.ReadAsByteArrayAsync();
+        }
+
+        var token = await BlobCredential.Value.GetTokenAsync(new TokenRequestContext([AzureStorageScope]), CancellationToken.None);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Add("x-ms-version", AzureStorageApiVersion);
+        using var authenticated = await PublicCertificateHttpClient.SendAsync(request);
+        authenticated.EnsureSuccessStatusCode();
+        return await authenticated.Content.ReadAsByteArrayAsync();
+    }
+
+    private const string AzureStorageScope = "https://storage.azure.com/.default";
+    private const string AzureStorageApiVersion = "2023-11-03";
+    private static readonly Lazy<TokenCredential> BlobCredential = new(() => new DefaultAzureCredential());
+
+    // Public rather than internal: the test project has no InternalsVisibleTo.
+    // *.blob.core.windows.net and the sovereign clouds (*.blob.core.chinacloudapi.cn, *.blob.core.usgovcloudapi.net)
+    public static bool IsAzureBlobUri(Uri uri) =>
+        uri.Host.Contains(".blob.core.", StringComparison.OrdinalIgnoreCase);
+
+    // Azure Storage answers anonymous reads of a private container with 404 (ResourceNotFound) or, when the account
+    // disallows public access, 409 (PublicAccessNotPermitted); 401/403 for denied credentials.
+    public static bool IsAccessRefused(HttpStatusCode status) =>
+        status is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 
     private static TimeSpan ResolveCacheLifetime(Tenant tenant)
     {
