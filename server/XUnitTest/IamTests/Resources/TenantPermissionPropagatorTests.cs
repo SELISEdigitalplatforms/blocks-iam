@@ -62,8 +62,14 @@ namespace XUnitTest.IamTests.Resources
                 originalTenantId: tenantId, impersonationSessionId: null, applicationDomain: "test"));
         }
 
+        // A test key ring in the Genesis format (<version>:<base64 32-byte key>); never a real key.
+        private static readonly string TestKeyRing =
+            "k1:" + Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
+        private readonly TenantDbConnectionProtector _protector = new(TestKeyRing);
+
         private TenantPermissionPropagator CreateSut() =>
-            new(_resourceRepo.Object, _dbContextProvider.Object, NullLogger<TenantPermissionPropagator>.Instance, _secret);
+            new(_resourceRepo.Object, _dbContextProvider.Object, NullLogger<TenantPermissionPropagator>.Instance, _secret, _protector);
 
         private static Mock<IMongoCollection<T>> MockCollection<T>(IEnumerable<T> items)
         {
