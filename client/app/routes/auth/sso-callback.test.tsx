@@ -159,7 +159,7 @@ describe("SSOCallbackPage", () => {
       expect(sessionStorage.getItem("oidc-device-return-url")).toBe(deviceReturnUrl);
     });
 
-    it("opens the 'This email already has an account' page, keeping the device page to return to", async () => {
+    it("opens the 'Confirm it's you' page, keeping the device page to return to", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         json: () =>

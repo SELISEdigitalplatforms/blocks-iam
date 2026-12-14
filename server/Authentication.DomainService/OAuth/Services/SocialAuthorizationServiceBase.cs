@@ -142,9 +142,16 @@ namespace Authentication.DomainService.OAuth.Services
             return (null, stateInfo);
         }
 
+        /// <summary>
+        /// An active account signs in, verified or not, as on the hosted SSO pages. An account that was never verified
+        /// can only sign in through SSO (its password login is refused), so refusing it here locked it out of an app's
+        /// own form while the hosted pages let it in. Not yet activated and deactivated accounts are inactive and still
+        /// refused, and so is one whose status says suspended or disabled. The stored status is not otherwise trusted:
+        /// working accounts exist whose status was left at PendingVerification although they are active and verified.
+        /// </summary>
         private static TokenResponse? CheckUserCanSignIn(User user)
         {
-            if (!user.Active || !user.IsVerified)
+            if (!CanSignIn(user))
             {
                 return new TokenResponse { Error = "There is a user with external user id but is not active.", ErrorDescription = "There is a user with external user id but is not active", StatusCode = 401 };
             }
@@ -161,6 +168,9 @@ namespace Authentication.DomainService.OAuth.Services
 
             return null;
         }
+
+        private static bool CanSignIn(User user) =>
+            user.Active && user.Status is not (UserLifecycleStatus.Suspended or UserLifecycleStatus.Disabled);
 
         private async Task PersistLastUsedOrganizationAsync(User user, string? organizationId, TokenResponse tokenResponse)
         {

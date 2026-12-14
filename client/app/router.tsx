@@ -92,7 +92,7 @@ export const router = createBrowserRouter([
           { path: "mfa-check", element: <MfaCheckPage /> },
           // "No account for this email yet": a hosted SSO sign-in that would create an account asks first.
           { path: "signup-confirmation", element: <SsoSignupConfirmationPage /> },
-          // "This email already has an account": a Microsoft identity is connected only after the account is proven.
+          // "Confirm it's you": a Microsoft identity is connected only after the account is proven by an email code.
           { path: "account-link", element: <SsoAccountLinkPage /> },
           { path: ":provider/callback/:tenantId", element: <SSOCallbackPage  /> },
         ],

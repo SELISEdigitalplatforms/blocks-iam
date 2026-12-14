@@ -71,6 +71,7 @@ vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
 }));
 
 import { OidcLoginForm } from "./oidc-login-form";
+import { SIGN_IN_PAGE_OPENED_STORAGE_KEY } from "@blocks-idp/authentication/hooks/use-sign-in-page-expiry";
 import {
   DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
   OIDC_UI_TEMPLATE_FIXTURE,
@@ -895,6 +896,84 @@ describe("OidcLoginForm", () => {
       fireEvent.click(screen.getByRole("button", { name: /login/i }));
 
       await waitFor(() => expect(screen.getByText("Invalid credentials")).toBeInTheDocument());
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("a page left open longer than the application's sign-in lives", () => {
+    /** As if this tab first showed `state` `minutesAgo` minutes ago (see useSignInPageExpiry). */
+    const openedMinutesAgo = (state: string, minutesAgo: number) =>
+      sessionStorage.setItem(
+        SIGN_IN_PAGE_OPENED_STORAGE_KEY,
+        JSON.stringify({ state, at: Date.now() - minutesAgo * 60_000 }),
+      );
+
+    it("stops sign-in and says why", async () => {
+      openedMinutesAgo("st-old", 9);
+
+      renderForm({ state: "st-old" });
+
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("Sign-in expired");
+      expect(dialog).toHaveTextContent("Your sign-in took too long. Please start again.");
+      expect(screen.getByRole("button", { name: "Back to application" })).toBeInTheDocument();
+    });
+
+    it("sends the user to the application's own address, not its callback", async () => {
+      openedMinutesAgo("st-old", 9);
+      renderForm({ state: "st-old", redirectUri: "https://app.example.com/login/callback" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Back to application" }));
+
+      expect(window.location.href).toBe("https://app.example.com");
+    });
+
+    it("hands a native app's redirect_uri back as it is", async () => {
+      openedMinutesAgo("st-old", 9);
+      renderForm({ state: "st-old", redirectUri: "com.example.app:/oauth2redirect" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Back to application" }));
+
+      expect(window.location.href).toBe("com.example.app:/oauth2redirect");
+    });
+
+    it("does not start the only provider by itself", async () => {
+      h.loginOption = {
+        allowedGrantTypes: ["authorization_code", "social"],
+        ssoInfo: [{ provider: "microsoft", clientId: "microsoft-cid" }],
+      };
+      openedMinutesAgo("st-old", 9);
+
+      renderForm({ autoStartSingleProvider: true, state: "st-old" });
+
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent("Sign-in expired");
+      expect(h.startSso).not.toHaveBeenCalled();
+    });
+
+    it("takes the place of an error carried back from a round trip", async () => {
+      openedMinutesAgo("st-old", 9);
+
+      renderForm({ state: "st-old", initialError: "Signing up with SSO is turned off." });
+
+      const dialogs = await screen.findAllByRole("alertdialog");
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toHaveTextContent("Sign-in expired");
+    });
+
+    it("shows nothing on a page opened less than eight minutes ago", () => {
+      openedMinutesAgo("st-1", 7);
+
+      renderForm({ state: "st-1" });
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText("name@company.com")).toBeInTheDocument();
+    });
+
+    it("leaves a device-flow page (no redirect_uri) alone", () => {
+      openedMinutesAgo("st-old", 9);
+
+      renderForm({ state: "st-old", redirectUri: "", returnUrl: "/device" });
+
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
   });

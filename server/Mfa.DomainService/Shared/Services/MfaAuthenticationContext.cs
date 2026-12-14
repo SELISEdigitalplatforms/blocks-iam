@@ -34,6 +34,10 @@ namespace Mfa.DomainService.Services
         // Null: the tenant's MFA template. Persisted so a resend uses the same template.
         public string? MailPurpose { get; set; }
 
+        // Seconds before the code may be re-sent, when the caller chose (an account verification code). Null: the email
+        // OTP service's default. Persisted so every resend of this code keeps the same spacing.
+        public int? ResendCooldownSeconds { get; set; }
+
         public static MfaAuthenticationContext Create(string mfaId, string userId, UserMfaType mfaType)
         {
             return new MfaAuthenticationContext

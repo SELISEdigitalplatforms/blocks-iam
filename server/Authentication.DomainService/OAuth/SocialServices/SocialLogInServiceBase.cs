@@ -193,6 +193,7 @@ namespace Authentication.DomainService.OAuth
 
             externalUser.ExternalProviderUserId = validation.ObjectId!;
             externalUser.ExternalIssuer = validation.Issuer;
+            externalUser.EmailDomainVerified = validation.EmailDomainVerified;
 
             // Graph is best-effort for Microsoft: personal accounts can fail it outright. The validated id_token
             // carries the same person, so the profile gaps are filled from there.

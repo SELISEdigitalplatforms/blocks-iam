@@ -3,8 +3,8 @@ using System.Text.Json.Serialization;
 namespace Authentication.DomainService.Oidc.Contracts
 {
     /// <summary>
-    /// What the "This email already has an account" page shows. Answered only to the browser holding the link's
-    /// cookie, since it names the account's email.
+    /// What the "Confirm it's you" page shows. Answered only to the browser holding the link's cookie, since it names
+    /// the account's email.
     /// </summary>
     public sealed class SsoAccountLinkResponse
     {
@@ -16,14 +16,7 @@ namespace Authentication.DomainService.Oidc.Contracts
         [JsonPropertyName("email")]
         public string Email { get; set; } = string.Empty;
 
-        /// <summary>
-        /// Whether the password can prove the account. False for an account with no password (made by SSO sign-up or an
-        /// invitation) and for an unverified account, whose password cannot sign in: only the email code is offered.
-        /// </summary>
-        [JsonPropertyName("has_password")]
-        public bool HasPassword { get; set; }
-
-        /// <summary><c>proof</c> (password or email code) or <c>mfa</c> (the account's second factor after that).</summary>
+        /// <summary><c>proof</c> (the email code) or <c>mfa</c> (the account's second factor after that).</summary>
         [JsonPropertyName("step")]
         public string Step { get; set; } = SsoAccountLinkSteps.Proof;
 
@@ -35,6 +28,17 @@ namespace Authentication.DomainService.Oidc.Contracts
         [JsonPropertyName("code_sent")]
         public bool CodeSent { get; set; }
 
+        /// <summary>Seconds before "Send a new code" is accepted; 0 when it is now or no code was sent.</summary>
+        [JsonPropertyName("resend_after_seconds")]
+        public int ResendAfterSeconds { get; set; }
+
+        /// <summary>
+        /// The account is already connected to a different account of this provider: proving the code replaces that
+        /// connection with this one.
+        /// </summary>
+        [JsonPropertyName("replaces_connection")]
+        public bool ReplacesConnection { get; set; }
+
         /// <summary>The hosted log in page of the OIDC request this sign-in belongs to ("Back to log in").</summary>
         [JsonPropertyName("login_url")]
         public string LoginUrl { get; set; } = string.Empty;
@@ -44,13 +48,6 @@ namespace Authentication.DomainService.Oidc.Contracts
     {
         public const string Proof = "proof";
         public const string Mfa = "mfa";
-    }
-
-    /// <summary>Body of <c>POST /oidc/account-links/{linkId}/password</c>.</summary>
-    public sealed class SsoAccountLinkPasswordRequest
-    {
-        [JsonPropertyName("password")]
-        public string? Password { get; set; }
     }
 
     /// <summary>Body of <c>POST /oidc/account-links/{linkId}/code/verify</c> and <c>/mfa</c>.</summary>

@@ -49,7 +49,6 @@ type Call = { url: string; method: string; headers: Record<string, string>; cred
 const DETAILS = {
   provider: "microsoft",
   email: "jane@acme.com",
-  has_password: true,
   step: "proof",
   mfa_type: null,
   code_sent: false,
@@ -94,26 +93,56 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-const renderLoaded = async (heading = "This email already has an account") => {
+const renderLoaded = async (heading = "Confirm it's you") => {
   render(<SsoAccountLink />);
   await screen.findByRole("heading", { name: heading });
 };
 
 const posted = (path: string) => calls.find((c) => c.method === "POST" && c.url === `${BASE}${path}`);
 
+/** The page opened after a code was already sent (a reload, or the code step was reached earlier). */
+const withSentCode = () => {
+  answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, code_sent: true } };
+};
+
+const submitCode = (value = "246810") => {
+  fireEvent.change(screen.getByLabelText("Code"), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+};
+
 describe("SsoAccountLink", () => {
-  it("shows the account to prove, the password, and the ways out", async () => {
+  it("shows the account to prove, the email code as the way to prove it, and the ways out", async () => {
     await renderLoaded();
 
     expect(screen.getByTestId("sso-account-link-provider-chip")).toHaveTextContent("Microsoft · jane@acme.com");
     expect(
-      screen.getByText("To use Microsoft sign-in with it, first confirm it's you. You only need to do this once."),
+      screen.getByText("Confirm once that the account is yours, and next time Microsoft sign-in will take you straight in."),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Password for jane@acme.com")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Confirm and connect/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Email me a code instead" })).toBeInTheDocument();
+    expect(screen.getByText("We'll send a code to jane@acme.com.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Email me a code" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use a different Microsoft account" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Back to log in/ })).toBeInTheDocument();
+  });
+
+  it("says the code replaces the connection when the account is connected to a different Microsoft account", async () => {
+    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, replaces_connection: true } };
+    await renderLoaded();
+
+    expect(
+      screen.getByText(
+        "This account is connected to a different Microsoft account. Confirm it's you to use this one instead; the other Microsoft account will be disconnected.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Email me a code" })).toBeInTheDocument();
+  });
+
+  it("never asks for a password, even when an older server says the account has one", async () => {
+    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, has_password: true } };
+    await renderLoaded();
+
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /password/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Email me a code" })).toBeInTheDocument();
   });
 
   it("asks for the details in the sign-in's tenant, with this browser's cookies", async () => {
@@ -127,97 +156,119 @@ describe("SsoAccountLink", () => {
     });
   });
 
-  it("connects with the password and returns to the application", async () => {
-    answers[`POST ${BASE}/password`] = { status: 200, body: { redirect_uri: "https://app.test/cb?code=abc" } };
+  it("sends an email code, says how long it lasts, and connects with it", async () => {
+    answers[`POST ${BASE}/code`] = { status: 200, body: { sent: true } };
+    answers[`POST ${BASE}/code/verify`] = { status: 200, body: { redirect_uri: "https://app.test/cb?code=abc" } };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "s3cret" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+
+    expect(await screen.findByText("We sent a code to jane@acme.com. It's valid for 5 minutes.")).toBeInTheDocument();
+    // A server that does not say how long to wait: the page waits the agreed 30 seconds.
+    expect(screen.getByRole("button", { name: "Send a new code in 0:30" })).toBeDisabled();
+    submitCode(" 246810 ");
 
     await waitFor(() => expect(h.navigateToUrl).toHaveBeenCalledWith("https://app.test/cb?code=abc"));
-    expect(posted("/password")?.body).toEqual({ password: "s3cret" });
+    expect(posted("/code/verify")?.body).toEqual({ code: "246810" });
     expect(h.setAuthenticated).toHaveBeenCalled();
   });
 
-  it("shows a wrong password next to the field and stays", async () => {
-    answers[`POST ${BASE}/password`] = { status: 401, body: { error: "invalid_credentials", error_description: "x" } };
+  it("counts down the server's wait before a new code can be sent", async () => {
+    // The server says 30; a 2-second answer keeps the test short and shows the server's number wins.
+    answers[`POST ${BASE}/code`] = { status: 200, body: { sent: true, resend_after_seconds: 2 } };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "nope" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
 
-    expect(await screen.findByText("The password is not correct.")).toBeInTheDocument();
-    expect(h.navigateToUrl).not.toHaveBeenCalled();
-    expect(h.setAuthenticated).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Send a new code in 0:02" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Send a new code in 0:01" }, { timeout: 2000 })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Send a new code" }, { timeout: 2000 })).toBeEnabled();
+    expect(calls.filter((c) => c.method === "POST" && c.url === `${BASE}/code`)).toHaveLength(1);
   });
 
-  it("asks for the account's second factor after the password, then connects", async () => {
-    answers[`POST ${BASE}/password`] = { status: 200, body: { status: "mfa_required", mfa_type: "TOTP" } };
+  it("says a new code replaces the earlier one, without promising it 5 more minutes", async () => {
+    answers[`POST ${BASE}/code`] = { status: 200, body: { sent: true, resend_after_seconds: 1 } };
+    await renderLoaded();
+
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await screen.findByText("We sent a code to jane@acme.com. It's valid for 5 minutes.");
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }, { timeout: 2500 }));
+
+    expect(
+      await screen.findByText("We sent a new code to jane@acme.com. The earlier code no longer works."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/valid for 5 minutes/)).not.toBeInTheDocument();
+  });
+
+  it("treats a code asked for after a reload as a new code too", async () => {
+    withSentCode();
+    answers[`POST ${BASE}/code`] = { status: 200, body: { sent: true } };
+    await renderLoaded();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send a new code" }));
+
+    expect(
+      await screen.findByText("We sent a new code to jane@acme.com. The earlier code no longer works."),
+    ).toBeInTheDocument();
+  });
+
+  it("asks for the account's second factor after the code, then connects", async () => {
+    withSentCode();
+    answers[`POST ${BASE}/code/verify`] = { status: 200, body: { status: "mfa_required", mfa_type: "TOTP" } };
     answers[`POST ${BASE}/mfa`] = { status: 200, body: { redirect_uri: "https://app.test/cb?code=abc" } };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "s3cret" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode();
 
     await screen.findByRole("heading", { name: "One more step" });
     expect(screen.getByText("Enter the code from your authenticator app.")).toBeInTheDocument();
     expect(h.setAuthenticated).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode("123456");
 
     await waitFor(() => expect(h.navigateToUrl).toHaveBeenCalledWith("https://app.test/cb?code=abc"));
     expect(posted("/mfa")?.body).toEqual({ code: "123456" });
   });
 
-  it("sends an email code and connects with it", async () => {
-    answers[`POST ${BASE}/code`] = { status: 200, body: { sent: true } };
-    answers[`POST ${BASE}/code/verify`] = { status: 200, body: { redirect_uri: "https://app.test/cb?code=abc" } };
+  it("keeps counting down after a reload, from what the server says is left", async () => {
+    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, code_sent: true, resend_after_seconds: 12 } };
     await renderLoaded();
 
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
-    expect(screen.getByText("We'll send a code to jane@acme.com.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-
-    expect(await screen.findByText("We sent a code to jane@acme.com.")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: " 246810 " } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
-
-    await waitFor(() => expect(h.navigateToUrl).toHaveBeenCalledWith("https://app.test/cb?code=abc"));
-    expect(posted("/code/verify")?.body).toEqual({ code: "246810" });
+    expect(screen.getByRole("button", { name: "Send a new code in 0:12" })).toBeDisabled();
   });
 
-  it("offers only the email code to an account without a password", async () => {
-    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, has_password: false } };
+  it("counts down what is left when the server still says too soon", async () => {
+    withSentCode();
+    answers[`POST ${BASE}/code`] = { status: 429, body: { error: "resend_too_soon", retry_after_seconds: 12 } };
     await renderLoaded();
 
-    expect(screen.queryByLabelText("Password for jane@acme.com")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Email me a code" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Use your password instead" })).not.toBeInTheDocument();
-  });
-
-  it("says how long to wait when a new code is asked for too soon", async () => {
-    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, code_sent: true } };
-    answers[`POST ${BASE}/code`] = { status: 429, body: { error: "resend_too_soon", retry_after_seconds: 42 } };
-    await renderLoaded();
-
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     fireEvent.click(screen.getByRole("button", { name: "Send a new code" }));
 
-    expect(await screen.findByText("Wait 42 seconds before sending another code.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Send a new code in 0:12" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows a wrong code next to the field", async () => {
-    answers[`GET ${BASE}`] = { status: 200, body: { ...DETAILS, code_sent: true } };
+    withSentCode();
     answers[`POST ${BASE}/code/verify`] = { status: 401, body: { error: "invalid_code" } };
     await renderLoaded();
 
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "000000" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode("000000");
 
     expect(await screen.findByText("The code is not correct.")).toBeInTheDocument();
     expect(h.setAuthenticated).not.toHaveBeenCalled();
+  });
+
+  it("shows a locked account as a page message", async () => {
+    withSentCode();
+    answers[`POST ${BASE}/code/verify`] = { status: 423, body: { error: "account_locked" } };
+    await renderLoaded();
+
+    submitCode();
+
+    expect(
+      await screen.findByText("This account is temporarily locked after too many failed attempts. Try again later."),
+    ).toBeInTheDocument();
   });
 
   it("sends an ended or foreign link to the error page", async () => {
@@ -233,14 +284,14 @@ describe("SsoAccountLink", () => {
   });
 
   it("sends a Microsoft identity linked elsewhere to the error page", async () => {
-    answers[`POST ${BASE}/password`] = {
+    withSentCode();
+    answers[`POST ${BASE}/code/verify`] = {
       status: 409,
       body: { error: "identity_linked_to_another_account", error_description: "Already connected." },
     };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "s3cret" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode();
 
     await waitFor(() =>
       expect(h.navigateToSameOrigin).toHaveBeenCalledWith(
@@ -277,21 +328,21 @@ describe("SsoAccountLink", () => {
 
   it("finishes a device-flow sign-in on the device page", async () => {
     sessionStorage.setItem(OIDC_DEVICE_RETURN_URL_STORAGE_KEY, "/device?user_code=ABCD");
-    answers[`POST ${BASE}/password`] = { status: 200, body: { success: true } };
+    withSentCode();
+    answers[`POST ${BASE}/code/verify`] = { status: 200, body: { success: true } };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "s3cret" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode();
 
     await waitFor(() => expect(h.navigateToSameOrigin).toHaveBeenCalledWith("/device?user_code=ABCD"));
   });
 
   it("hands a native-app redirect to the app hand-off", async () => {
-    answers[`POST ${BASE}/password`] = { status: 200, body: { redirect_uri: "com.acme.app://callback?code=abc" } };
+    withSentCode();
+    answers[`POST ${BASE}/code/verify`] = { status: 200, body: { redirect_uri: "com.acme.app://callback?code=abc" } };
     await renderLoaded();
 
-    fireEvent.change(screen.getByLabelText("Password for jane@acme.com"), { target: { value: "s3cret" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm and connect/ }));
+    submitCode();
 
     expect(await screen.findByTestId("app-handoff")).toHaveTextContent("com.acme.app://callback?code=abc");
   });

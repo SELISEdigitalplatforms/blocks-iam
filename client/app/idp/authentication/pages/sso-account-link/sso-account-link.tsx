@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { parseAsString, useQueryStates } from "nuqs";
 import { useAuthStore } from "@seliseblocks/genesis-os";
 import { useT } from "@seliseblocks/genesis-os/i18n";
+import { useCountDown } from "@/hooks/use-count-down";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { isAppRedirectUrl, navigateToSameOrigin, navigateToUrl } from "@/lib/utils";
 import { AUTH_ENDPOINTS } from "@blocks-idp/authentication/constants/endpoint.constant";
@@ -26,10 +27,13 @@ const I18N_MODULE = "iam.sso";
 export type SsoAccountLinkDetails = {
   provider: string;
   email: string;
-  has_password: boolean;
   step: "proof" | "mfa";
   mfa_type?: string | null;
   code_sent: boolean;
+  /** Seconds before another code is accepted (0: now), so a reload resumes the countdown. */
+  resend_after_seconds?: number;
+  /** The account is connected to a different account of this provider; proving the code replaces that connection. */
+  replaces_connection?: boolean;
   login_url: string;
 };
 
@@ -43,9 +47,12 @@ const ENDED_ERRORS = new Set([
   "resend_limit_reached",
 ]);
 
-/** Which proof the person is giving: the account's password, or a code sent to its email. */
-type Proof = "password" | "code";
 type Busy = "submit" | "send" | "switch" | "back" | null;
+
+// The server's spacing between codes (IdpConstants.SsoAccountLinkResendCooldownSeconds), for a server that does not say.
+const RESEND_COOLDOWN_SECONDS = 30;
+
+const formatWait = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 const readJson = async (response: Response): Promise<Record<string, unknown> | null> => {
   const contentType = response.headers.get("content-type");
@@ -68,10 +75,11 @@ const providerMeta = (provider: string): { label: string; imageSrc?: string } =>
 };
 
 /**
- * "This email already has an account". A hosted Microsoft sign-in found an account for the email that is not
- * connected to that Microsoft identity yet. Nothing is connected and nobody is signed in until the person proves the
- * account: its password (then its second factor when it has one) or a code sent to the account's email. The server
- * holds the identity and the OIDC request; every call carries the link id from the URL and needs this browser's cookie.
+ * "Confirm it's you". A hosted Microsoft sign-in found an account for the email that is not connected to that
+ * Microsoft identity yet. Nothing is connected and nobody is signed in until the person proves the account with a code
+ * sent to the account's email (then its second factor when that is not the same email). The password is never asked
+ * for: people signing in with Microsoft could not tell which password was meant. The server holds the identity and the
+ * OIDC request; every call carries the link id from the URL and needs this browser's cookie.
  */
 export const SsoAccountLink = () => {
   const { t } = useT(I18N_MODULE);
@@ -87,10 +95,8 @@ export const SsoAccountLink = () => {
   const { setAuthenticated } = useAuthStore();
 
   const [details, setDetails] = useState<SsoAccountLinkDetails | null>(null);
-  const [proof, setProof] = useState<Proof>("password");
   const [codeSent, setCodeSent] = useState(false);
   const [mfaType, setMfaType] = useState<string | null>(null);
-  const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -98,6 +104,8 @@ export const SsoAccountLink = () => {
   const [busy, setBusy] = useState<Busy>(null);
   const [appHandoffUrl, setAppHandoffUrl] = useState<string | null>(null);
   const loadedFor = useRef<string | null>(null);
+  // "Send a new code" waits this many seconds; the server refuses an earlier send anyway.
+  const { remainingTime: resendWait, reset: startResendWait } = useCountDown(0);
 
   const call = useCallback(
     (path: string, method: string, body?: unknown) =>
@@ -136,15 +144,17 @@ export const SsoAccountLink = () => {
         if (response.ok && body) {
           const loaded = body as unknown as SsoAccountLinkDetails;
           setDetails(loaded);
-          setProof(loaded.has_password ? "password" : "code");
           setCodeSent(!!loaded.code_sent);
+          if (loaded.code_sent && typeof loaded.resend_after_seconds === "number" && loaded.resend_after_seconds > 0) {
+            startResendWait(loaded.resend_after_seconds);
+          }
           setMfaType(loaded.step === "mfa" ? (loaded.mfa_type ?? "") : null);
           return;
         }
         showEnded(body);
       })
       .catch(() => setServerError(t("SSO_ACCOUNT_LINK.SOMETHING_WENT_WRONG")));
-  }, [call, linkId, showEnded, t]);
+  }, [call, linkId, showEnded, startResendWait, t]);
 
   /** Sends a finished sign-in on: to the application, the native-app hand-off, or the device-flow page. */
   const finish = (body: Record<string, unknown> | null) => {
@@ -179,9 +189,6 @@ export const SsoAccountLink = () => {
     }
 
     switch (codeName) {
-      case "invalid_credentials":
-        setFieldError(t("SSO_ACCOUNT_LINK.INVALID_PASSWORD"));
-        return;
       case "invalid_code":
         setFieldError(t("SSO_ACCOUNT_LINK.INVALID_CODE"));
         return;
@@ -194,13 +201,12 @@ export const SsoAccountLink = () => {
         setFieldError(t("SSO_ACCOUNT_LINK.TOO_MANY_ATTEMPTS"));
         return;
       case "resend_too_soon": {
-        const seconds = typeof body?.retry_after_seconds === "number" ? body.retry_after_seconds : 60;
-        setNotice(t("SSO_ACCOUNT_LINK.RESEND_WAIT", { seconds }));
+        // A code is live: count down what the server says is left.
+        const seconds = typeof body?.retry_after_seconds === "number" ? body.retry_after_seconds : RESEND_COOLDOWN_SECONDS;
+        setCodeSent(true);
+        startResendWait(seconds);
         return;
       }
-      case "password_not_set":
-        setProof("code");
-        return;
       case "account_locked":
         setServerError(t("SSO_ACCOUNT_LINK.ACCOUNT_LOCKED"));
         return;
@@ -215,7 +221,6 @@ export const SsoAccountLink = () => {
       setBusy(null);
       setMfaType(typeof body.mfa_type === "string" ? body.mfa_type : "");
       setCode("");
-      setPassword("");
       setFieldError(null);
       return;
     }
@@ -242,6 +247,8 @@ export const SsoAccountLink = () => {
   };
 
   const sendCode = async () => {
+    // A code already on its way is re-sent under the same deadline, so only the first send can promise 5 minutes.
+    const resend = codeSent;
     setBusy("send");
     setServerError(null);
     setFieldError(null);
@@ -253,7 +260,10 @@ export const SsoAccountLink = () => {
         setBusy(null);
         setCodeSent(true);
         setCode("");
-        setNotice(t("SSO_ACCOUNT_LINK.CODE_SENT", { email: details?.email ?? "" }));
+        startResendWait(
+          typeof body?.resend_after_seconds === "number" ? body.resend_after_seconds : RESEND_COOLDOWN_SECONDS,
+        );
+        setNotice(t(resend ? "SSO_ACCOUNT_LINK.CODE_RESENT" : "SSO_ACCOUNT_LINK.CODE_SENT", { email: details?.email ?? "" }));
         return;
       }
       showFailure(body);
@@ -412,7 +422,7 @@ export const SsoAccountLink = () => {
                         {serverError}
                       </p>
                     )}
-                    {submitButton(t("SSO_ACCOUNT_LINK.CONFIRM_AND_CONNECT"))}
+                    {submitButton(t("SSO_ACCOUNT_LINK.CONFIRM"))}
                   </form>
                 </>
               ) : (
@@ -420,59 +430,13 @@ export const SsoAccountLink = () => {
                   <div className="flex flex-col gap-2">
                     <h2 className="text-xl font-semibold font-sans text-(--fg)">{t("SSO_ACCOUNT_LINK.TITLE")}</h2>
                     <p className="text-sm font-sans text-(--muted)">
-                      {t("SSO_ACCOUNT_LINK.DESCRIPTION", { provider: provider.label })}
+                      {t(details.replaces_connection ? "SSO_ACCOUNT_LINK.DESCRIPTION_REPLACE" : "SSO_ACCOUNT_LINK.DESCRIPTION", {
+                        provider: provider.label,
+                      })}
                     </p>
                   </div>
 
-                  {proof === "password" ? (
-                    <form
-                      className="flex flex-col gap-4"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void submit("/password", { password });
-                      }}>
-                      <div className="flex flex-col gap-2">
-                        <label htmlFor="sso-account-link-password" className="oidc-sci-fi-label">
-                          {t("SSO_ACCOUNT_LINK.PASSWORD_LABEL", { email: details.email })}
-                        </label>
-                        <input
-                          id="sso-account-link-password"
-                          type="password"
-                          autoComplete="current-password"
-                          className="oidc-sci-fi-input"
-                          value={password}
-                          aria-invalid={!!fieldError}
-                          disabled={disabled}
-                          onChange={(event) => {
-                            setPassword(event.target.value);
-                            if (fieldError) setFieldError(null);
-                          }}
-                        />
-                        {fieldError && (
-                          <p role="alert" className="text-xs" style={{ color: "var(--danger)" }}>
-                            {fieldError}
-                          </p>
-                        )}
-                      </div>
-                      {serverError && (
-                        <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
-                          {serverError}
-                        </p>
-                      )}
-                      {submitButton(t("SSO_ACCOUNT_LINK.CONFIRM_AND_CONNECT"))}
-                      <button
-                        type="button"
-                        className="oidc-sci-fi-link self-center text-sm font-medium bg-transparent border-0 p-0"
-                        disabled={disabled}
-                        onClick={() => {
-                          setProof("code");
-                          setFieldError(null);
-                          setServerError(null);
-                        }}>
-                        {t("SSO_ACCOUNT_LINK.EMAIL_CODE_INSTEAD")}
-                      </button>
-                    </form>
-                  ) : codeSent ? (
+                  {codeSent ? (
                     <form
                       className="flex flex-col gap-4"
                       onSubmit={(event) => {
@@ -486,30 +450,16 @@ export const SsoAccountLink = () => {
                           {serverError}
                         </p>
                       )}
-                      {submitButton(t("SSO_ACCOUNT_LINK.CONFIRM_AND_CONNECT"))}
-                      <div className="flex flex-wrap items-center justify-center gap-4">
-                        <button
-                          type="button"
-                          className="oidc-sci-fi-link text-sm font-medium bg-transparent border-0 p-0"
-                          disabled={disabled}
-                          onClick={sendCode}>
-                          {t("SSO_ACCOUNT_LINK.RESEND_CODE")}
-                        </button>
-                        {details.has_password && (
-                          <button
-                            type="button"
-                            className="oidc-sci-fi-link text-sm font-medium bg-transparent border-0 p-0"
-                            disabled={disabled}
-                            onClick={() => {
-                              setProof("password");
-                              setFieldError(null);
-                              setServerError(null);
-                              setNotice(null);
-                            }}>
-                            {t("SSO_ACCOUNT_LINK.USE_PASSWORD_INSTEAD")}
-                          </button>
-                        )}
-                      </div>
+                      {submitButton(t("SSO_ACCOUNT_LINK.CONFIRM"))}
+                      <button
+                        type="button"
+                        className="oidc-sci-fi-link self-center text-sm font-medium bg-transparent border-0 p-0 tabular-nums disabled:pointer-events-none disabled:opacity-60"
+                        disabled={disabled || resendWait > 0}
+                        onClick={sendCode}>
+                        {resendWait > 0
+                          ? t("SSO_ACCOUNT_LINK.RESEND_CODE_IN", { time: formatWait(resendWait) })
+                          : t("SSO_ACCOUNT_LINK.RESEND_CODE")}
+                      </button>
                     </form>
                   ) : (
                     <div className="flex flex-col gap-4">
@@ -531,19 +481,6 @@ export const SsoAccountLink = () => {
                           <span>{t("SSO_ACCOUNT_LINK.SEND_CODE")}</span>
                         )}
                       </button>
-                      {details.has_password && (
-                        <button
-                          type="button"
-                          className="oidc-sci-fi-link self-center text-sm font-medium bg-transparent border-0 p-0"
-                          disabled={disabled}
-                          onClick={() => {
-                            setProof("password");
-                            setServerError(null);
-                            setNotice(null);
-                          }}>
-                          {t("SSO_ACCOUNT_LINK.USE_PASSWORD_INSTEAD")}
-                        </button>
-                      )}
                     </div>
                   )}
                 </>

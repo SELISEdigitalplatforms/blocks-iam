@@ -20,8 +20,10 @@ import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-co
 import { isErrorWithErrors } from "@/lib/error";
 import {
   buildOIDCNavigationUrl,
+  getApplicationOrigin,
 } from "@blocks-idp/authentication/utils/oidc-utils";
 import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
+import { useSignInPageExpiry } from "@blocks-idp/authentication/hooks/use-sign-in-page-expiry";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
 import { SsoSignin } from "@blocks-idp/authentication/pages/login/sso-signin";
 import { sha256 } from "js-sha256";
@@ -190,6 +192,11 @@ export const OidcLoginForm = ({
   // replaces the form so the user has a way back if the OS does not open the app.
   const [appHandoffUrl, setAppHandoffUrl] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  // The application's sign-in lives ten minutes on the server. A page left open longer would sign
+  // the user in here and then fail at the application, so past the limit the page stops and sends
+  // the user back to the application to start again. Pages without a redirect_uri (device flow)
+  // have no such sign-in to lose.
+  const pageExpired = useSignInPageExpiry(state, !!state && !!redirectUri);
 
   const isAuthenticating =
     isLoading ||
@@ -540,6 +547,7 @@ export const OidcLoginForm = ({
   // One provider and nothing else to choose (see autoStartSingleProvider): the only provider.
   const onlyProvider =
     autoStartSingleProvider &&
+    !pageExpired &&
     !isOptionsLoading &&
     !!loginOption &&
     !showPasswordLogin &&
@@ -612,6 +620,23 @@ export const OidcLoginForm = ({
     setRoundTripError(null);
   };
 
+  /**
+   * Leaves an expired page for the application's own address, where the application starts a new
+   * sign-in. Its redirect_uri is a callback that needs a code, so the origin is used instead; an
+   * app-scheme redirect_uri has no web origin and is handed back as leaveToApplication does.
+   */
+  const backToApplication = () => {
+    const applicationOrigin = getApplicationOrigin(redirectUri);
+    if (applicationOrigin) {
+      globalThis.location.href = applicationOrigin;
+      return;
+    }
+    leaveToApplication();
+  };
+
+  // Not over a sign-in already under way: one that started before the limit still has time left.
+  const showPageExpired = pageExpired && !isAuthenticating;
+
   if (showActivationError) {
     return (
       <div className="flex flex-col gap-4">
@@ -649,13 +674,22 @@ export const OidcLoginForm = ({
 
   return (
     <>
-      {roundTripError && (
+      {showPageExpired ? (
         <OidcErrorDialog
-          title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
-          message={roundTripError}
-          actionLabel={loginCopy.backToLoginButton}
-          onAction={leaveToApplication}
+          title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
+          message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
+          actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
+          onAction={backToApplication}
         />
+      ) : (
+        roundTripError && (
+          <OidcErrorDialog
+            title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
+            message={roundTripError}
+            actionLabel={loginCopy.backToLoginButton}
+            onAction={leaveToApplication}
+          />
+        )
       )}
 
       {noSignInMethod && (

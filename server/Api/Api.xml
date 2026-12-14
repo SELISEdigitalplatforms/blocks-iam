@@ -798,22 +798,23 @@
             <summary>The JSON <c>status</c> when the account's second factor is the next step.</summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.GetSsoAccountLink(System.String)">
-            <summary>What the "This email already has an account" page shows. Only the browser holding the link's cookie gets it.</summary>
-        </member>
-        <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkPassword(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest)">
-            <summary>
-            The account's password. Answers <c>{ status: "mfa_required", mfa_type }</c> when the account's second factor is
-            next, otherwise links and finishes the paused OIDC request (<c>{ redirect_uri }</c> or <c>{ success: true }</c>).
-            </summary>
+            <summary>What the "Confirm it's you" page shows. Only the browser holding the link's cookie gets it.</summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.SendSsoAccountLinkCode(System.String)">
-            <summary>Sends (or re-sends) a code to the account's email. Answers <c>{ sent: true }</c>.</summary>
+            <summary>
+            Sends (or re-sends) a code to the account's email. Answers <c>{ sent: true, resend_after_seconds }</c>: the next
+            send is refused with <c>resend_too_soon</c> until then.
+            </summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkCode(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest)">
-            <summary>The emailed code. Answers like <see cref="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkPassword(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest)"/>.</summary>
+            <summary>
+            The emailed code, the only proof the page takes. Answers <c>{ status: "mfa_required", mfa_type }</c> when the
+            account's second factor is next, otherwise links and finishes the paused OIDC request (<c>{ redirect_uri }</c>
+            or <c>{ success: true }</c>).
+            </summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.VerifySsoAccountLinkMfa(System.String,Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest)">
-            <summary>The account's second factor, after the password or email code. Links and finishes the OIDC request.</summary>
+            <summary>The account's second factor, after the email code. Links and finishes the OIDC request.</summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.SwitchSsoAccountLinkAccount(System.String)">
             <summary>"Use a different Microsoft account": answers <c>{ authorizationUrl }</c> as the social initiate does.</summary>

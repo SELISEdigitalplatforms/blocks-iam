@@ -609,13 +609,13 @@ namespace XUnitTest.ApiTests
         }
 
         [Fact]
-        public async Task AccountLinkPassword_SecondFactorNext_AnswersMfaRequired()
+        public async Task AccountLinkCode_SecondFactorNext_AnswersMfaRequired()
         {
-            _accountLinks.Setup(a => a.VerifyPasswordAsync(LinkId, "pw", It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+            _accountLinks.Setup(a => a.VerifyCodeAsync(LinkId, "246810", It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
                 .ReturnsAsync(SsoAccountLinkOutcome<SsoAccountLinkStep>.Success(new SsoAccountLinkStep { MfaType = "TOTP" }));
 
-            var result = await CreateController().VerifySsoAccountLinkPassword(
-                LinkId, new Authentication.DomainService.Oidc.Contracts.SsoAccountLinkPasswordRequest { Password = "pw" });
+            var result = await CreateController().VerifySsoAccountLinkCode(
+                LinkId, new Authentication.DomainService.Oidc.Contracts.SsoAccountLinkCodeRequest { Code = "246810" });
 
             result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new
             {
@@ -646,21 +646,19 @@ namespace XUnitTest.ApiTests
         }
 
         [Fact]
-        public async Task AccountLinkCode_Send_AnswersSent()
+        public async Task AccountLinkCode_Send_AnswersSent_AndWhenTheNextOneIsAccepted()
         {
             _accountLinks.Setup(a => a.SendCodeAsync(LinkId, It.IsAny<HttpRequest>())).ReturnsAsync(SsoAccountLinkOutcome<bool>.Success(true));
 
             var result = await CreateController().SendSsoAccountLinkCode(LinkId);
 
-            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new { sent = true });
+            result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeEquivalentTo(new { sent = true, resend_after_seconds = 30 });
         }
 
         [Theory]
         [InlineData(SsoAccountLinkError.Expired, 400, "account_link_expired")]
         [InlineData(SsoAccountLinkError.NotThisBrowser, 403, "account_link_invalid")]
-        [InlineData(SsoAccountLinkError.InvalidPassword, 401, "invalid_credentials")]
         [InlineData(SsoAccountLinkError.AccountLocked, 423, "account_locked")]
-        [InlineData(SsoAccountLinkError.PasswordNotSet, 400, "password_not_set")]
         [InlineData(SsoAccountLinkError.InvalidCode, 401, "invalid_code")]
         [InlineData(SsoAccountLinkError.CodeExpired, 400, "code_expired")]
         [InlineData(SsoAccountLinkError.TooManyAttempts, 429, "too_many_attempts")]
@@ -669,15 +667,26 @@ namespace XUnitTest.ApiTests
         [InlineData(SsoAccountLinkError.UserInactive, 403, "user_inactive")]
         public async Task AccountLink_Refusals_UseTheOidcErrorShape(SsoAccountLinkError error, int status, string code)
         {
-            _accountLinks.Setup(a => a.VerifyPasswordAsync(LinkId, It.IsAny<string?>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
+            _accountLinks.Setup(a => a.VerifyCodeAsync(LinkId, It.IsAny<string?>(), It.IsAny<HttpRequest>(), It.IsAny<HttpResponse>()))
                 .ReturnsAsync(SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(error));
 
-            var result = await CreateController().VerifySsoAccountLinkPassword(LinkId);
+            var result = await CreateController().VerifySsoAccountLinkCode(LinkId);
 
             var objectResult = result.Should().BeOfType<ObjectResult>().Subject;
             objectResult.StatusCode.Should().Be(status);
             objectResult.Value.Should().BeEquivalentTo(new { error = code }, options => options.ExcludingMissingMembers());
             VerifyNoAuthorize();
+        }
+
+        [Fact]
+        public void AccountLink_HasNoPasswordRoute()
+        {
+            typeof(AuthorizationController).GetMethods()
+                .SelectMany(m => m.GetCustomAttributes(typeof(Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute), false))
+                .Cast<Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute>()
+                .Select(a => a.Template)
+                .Should().NotContain(t => t != null && t.StartsWith("account-links/", StringComparison.Ordinal) && t.EndsWith("/password", StringComparison.Ordinal),
+                    "the email code is the only proof of the account-link page");
         }
 
         [Fact]

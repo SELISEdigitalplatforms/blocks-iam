@@ -27,6 +27,14 @@ namespace Authentication.DomainService.OAuth
         /// provider's JSON: only server code that validated a token sets it.
         /// </summary>
         public string? ExternalIssuer { get => null; set { } }
+
+        /// <summary>
+        /// The Microsoft <c>xms_edov</c> ("email domain owner verified") value from the validated id_token: true when
+        /// the issuing directory owns the email's domain, false when it explicitly does not, null when the token did
+        /// not carry it. Used only as a veto on a first email-based link (false = the email is not the directory's to
+        /// vouch for). Never read from a provider's JSON; only server code that validated the token sets it.
+        /// </summary>
+        public bool? EmailDomainVerified { get => null; set { } }
     }
 
     public sealed class GoogleUserData : IExternalUserData
@@ -100,6 +108,11 @@ namespace Authentication.DomainService.OAuth
         [System.Text.Json.Serialization.JsonIgnore]
         [Newtonsoft.Json.JsonIgnore]
         public string? ExternalIssuer { get; set; }
+
+        /// <summary>The validated id_token's <c>xms_edov</c>; see <see cref="IExternalUserData.EmailDomainVerified"/>.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        public bool? EmailDomainVerified { get; set; }
     }
 
     public sealed class BYOSsoUserData : IExternalUserData

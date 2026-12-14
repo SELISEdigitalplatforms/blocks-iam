@@ -121,5 +121,47 @@ namespace XUnitTest.Auth.Shared
             var services = Registered();
             services.Count.Should().BeGreaterThan(50);
         }
+    
+        [Fact]
+        public void RegisterAllServices_AsksForConfirmItsYou_OnTheHostedPages()
+        {
+            // One settings instance, proof on (the hosted pages ask for the email code on an account's first Microsoft
+            // link; an app's own form never asks, whatever this says), shared by the singleton provisioning service.
+            var services = Registered();
+
+            var settings = services.Should().ContainSingle(d => d.ServiceType == typeof(Authentication.DomainService.Shared.Services.SsoAccountLinkSettings))
+                .Which;
+            settings.Lifetime.Should().Be(ServiceLifetime.Singleton);
+            settings.ImplementationInstance.Should().BeOfType<Authentication.DomainService.Shared.Services.SsoAccountLinkSettings>()
+                .Which.RequireProof.Should().BeTrue();
+            services.Should().ContainSingle(d =>
+                d.ServiceType == typeof(Authentication.DomainService.Shared.Services.ISsoUserProvisioningService)
+                && d.ImplementationType == typeof(Authentication.DomainService.Shared.Services.SsoUserProvisioningService)
+                && d.Lifetime == ServiceLifetime.Singleton);
+        }
+
+        [Fact]
+        public void TheProvisioningService_IsGivenTheRegisteredSettings_ByTheContainer()
+        {
+            // The constructor's settings parameter is optional: prove the container fills it rather than leaving the
+            // default (proof on), using the value that differs from the default (the switch back to linking by email on
+            // the hosted pages). Only the service and its own dependencies are resolved, with stand-ins.
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(new Authentication.DomainService.Shared.Services.SsoAccountLinkSettings { RequireProof = false });
+            services.AddSingleton(new Moq.Mock<IUserRepository>().Object);
+            services.AddSingleton(new Moq.Mock<Iam.DomainService.Resources.IResourceMutationService>().Object);
+            services.AddSingleton(new Moq.Mock<IResourceRepository>().Object);
+            services.AddSingleton(new Moq.Mock<Iam.DomainService.Accounts.ISignupOrganizationResolver>().Object);
+            services.AddSingleton(new Moq.Mock<Authentication.DomainService.Shared.Services.IExternalIdentityLinkRepository>().Object);
+            services.AddSingleton<Authentication.DomainService.Shared.Services.ISsoUserProvisioningService,
+                Authentication.DomainService.Shared.Services.SsoUserProvisioningService>();
+
+            var service = services.BuildServiceProvider().GetRequiredService<Authentication.DomainService.Shared.Services.ISsoUserProvisioningService>();
+
+            var field = typeof(Authentication.DomainService.Shared.Services.SsoUserProvisioningService)
+                .GetField("_requireLinkProof", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            field.GetValue(service).Should().Be(false);
+        }
     }
 }

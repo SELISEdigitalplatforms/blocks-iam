@@ -43,22 +43,36 @@ namespace Authentication.DomainService.Shared.Services
         }
 
         /// <summary>
-        /// Rule (b): an account today's SSO sign-up created from this very Microsoft identity may be linked without
-        /// asking. The object id it saved (<c>Attributes.ExternalProviderUserId</c>) is the proof. Legacy
-        /// <c>ExternalIdentities</c> entries (Issuer = the provider name) are not: older paths accepted caller ids.
+        /// The identity (object id) this provider's SSO sign-up created the account from. Sign-up saves it once, in
+        /// <c>Attributes.ExternalProviderUserId</c> (since 2026-05), and nothing overwrites it. Null when the account was
+        /// not made by this provider's sign-up: a password or invited account, or one created through another provider,
+        /// whose saved id belongs to that provider and cannot be compared. Legacy <c>ExternalIdentities</c> entries
+        /// (Issuer = the provider name) are never read here: older paths accepted caller ids.
         /// </summary>
-        public static bool WasCreatedFromThisIdentity(User user, string provider, string providerUserId)
+        public static string? SignUpIdentityOf(User user, string provider)
         {
             if (!string.Equals(user.Platform, provider, StringComparison.OrdinalIgnoreCase)
                 || user.ProvisioningSource != UserProvisioningSource.Social
-                || string.IsNullOrWhiteSpace(providerUserId)
                 || user.Attributes == null
                 || !user.Attributes.TryGetValue("ExternalProviderUserId", out var saved))
             {
-                return false;
+                return null;
             }
 
-            return string.Equals(saved?.ToString(), providerUserId, StringComparison.OrdinalIgnoreCase);
+            var id = saved?.ToString()?.Trim();
+            return string.IsNullOrEmpty(id) ? null : id;
+        }
+
+        /// <summary>
+        /// Rule (b): an account this provider's SSO sign-up created from this very identity may be linked without asking.
+        /// The object id it saved (<see cref="SignUpIdentityOf"/>) is the proof.
+        /// </summary>
+        public static bool WasCreatedFromThisIdentity(User user, string provider, string providerUserId)
+        {
+            var signUpIdentity = SignUpIdentityOf(user, provider);
+            return signUpIdentity != null
+                && !string.IsNullOrWhiteSpace(providerUserId)
+                && string.Equals(signUpIdentity, providerUserId.Trim(), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -73,6 +87,21 @@ namespace Authentication.DomainService.Shared.Services
         /// the account holds the link afterwards. Never rewrites the rest of the account.
         /// </summary>
         Task<bool> AddAsync(string userId, ExternalIdentity identity);
+
+        /// <summary>
+        /// Whether the account, or any other account with its email (any case: duplicate records), already holds a
+        /// verified link for this provider. That link is the account's pin; legacy entries (issuer = the provider name)
+        /// are not pins.
+        /// </summary>
+        Task<bool> HasVerifiedLinkAsync(string userId, string? email, string provider);
+
+        /// <summary>
+        /// "Replace": the identity becomes the account's only verified link for its provider. Every other verified link
+        /// for that provider is removed from the account and from every other account with its email, then the identity
+        /// is added (as <see cref="AddAsync"/>). Legacy entries stay. <c>Linked</c>: the account holds the link afterwards;
+        /// <c>AccountsChanged</c>: how many accounts lost a link.
+        /// </summary>
+        Task<(bool Linked, long AccountsChanged)> ReplaceAsync(string userId, string? email, ExternalIdentity identity);
     }
 
     public sealed class ExternalIdentityLinkRepository : IExternalIdentityLinkRepository
@@ -136,6 +165,82 @@ namespace Authentication.DomainService.Shared.Services
             var linked = await FindUserAsync(identity.Provider, identity.Issuer ?? string.Empty, identity.ProviderUserId);
             return linked != null && string.Equals(linked.ItemId, userId, StringComparison.Ordinal);
         }
+
+        public async Task<bool> HasVerifiedLinkAsync(string userId, string? email, string provider)
+        {
+            var collection = _repository.GetCollection<User>();
+            var ids = await FindIdsAsync(
+                collection,
+                AccountOrEmail(userId, email) & HoldingVerified(provider),
+                "ExternalIdentityLinkRepository.HasVerifiedLinkAsync");
+            return ids.Count > 0;
+        }
+
+        public async Task<(bool Linked, long AccountsChanged)> ReplaceAsync(string userId, string? email, ExternalIdentity identity)
+        {
+            const string callSite = "ExternalIdentityLinkRepository.ReplaceAsync";
+            var collection = _repository.GetCollection<User>();
+            EnsureIndex(collection);
+
+            long changed = 0;
+            var ids = await FindIdsAsync(collection, AccountOrEmail(userId, email) & HoldingVerified(identity.Provider), callSite);
+            if (ids.Count > 0)
+            {
+                var result = await _dataAccess.UpdateManyAsync(
+                    collection, IamSchemas.User, Builders<User>.Filter.In(u => u.ItemId, ids), RemoveOtherVerified(identity, DateTime.UtcNow), callSite);
+                changed = result?.ModifiedCount ?? 0;
+            }
+
+            return (await AddAsync(userId, identity), changed);
+        }
+
+        /// <summary>Removes every verified link of the identity's provider except the identity itself.</summary>
+        public static UpdateDefinition<User> RemoveOtherVerified(ExternalIdentity identity, DateTime nowUtc)
+        {
+            var keep = Builders<ExternalIdentity>.Filter.Eq(e => e.ProviderUserId, identity.ProviderUserId)
+                       & Builders<ExternalIdentity>.Filter.Eq(e => e.Issuer, identity.Issuer);
+            return Builders<User>.Update
+                .PullFilter(u => u.ExternalIdentities, VerifiedFor(identity.Provider) & !keep)
+                .Set(u => u.LastUpdatedDate, nowUtc);
+        }
+
+        /// <summary>A verified link for the provider: its issuer is a real token issuer, not empty or the provider name.</summary>
+        public static FilterDefinition<ExternalIdentity> VerifiedFor(string provider)
+        {
+            var name = provider.Trim().ToLowerInvariant();
+            var legacyMarker = new MongoDB.Bson.BsonRegularExpression($"^\\s*{System.Text.RegularExpressions.Regex.Escape(name)}\\s*$", "i");
+            return Builders<ExternalIdentity>.Filter.Eq(e => e.Provider, name)
+                   & Builders<ExternalIdentity>.Filter.Nin(e => e.Issuer, new string?[] { null, string.Empty })
+                   & Builders<ExternalIdentity>.Filter.Not(Builders<ExternalIdentity>.Filter.Regex(e => e.Issuer, legacyMarker));
+        }
+
+        public static FilterDefinition<User> HoldingVerified(string provider) =>
+            Builders<User>.Filter.ElemMatch(u => u.ExternalIdentities, VerifiedFor(provider));
+
+        public static FilterDefinition<User> AccountOrEmail(string userId, string? email)
+        {
+            var byId = Builders<User>.Filter.Eq(u => u.ItemId, userId);
+            return string.IsNullOrWhiteSpace(email)
+                ? byId
+                : byId | Builders<User>.Filter.Eq(u => u.Email, email.Trim());
+        }
+
+        /// <summary>Ids of the matching accounts, with email compared in any case (as the email lookup does).</summary>
+        private async Task<List<string>> FindIdsAsync(IMongoCollection<User> collection, FilterDefinition<User> filter, string callSite)
+        {
+            var scope = await _dataAccess.ReadAsync(IamSchemas.User, filter, callSite, useProjection: false);
+            if (!scope.Granted)
+            {
+                return [];
+            }
+
+            return await collection
+                .Find(scope.Filter, new FindOptions { Collation = EmailCollation })
+                .Project(u => u.ItemId)
+                .ToListAsync();
+        }
+
+        private static readonly Collation EmailCollation = new("en", strength: CollationStrength.Secondary);
 
         private void EnsureIndex(IMongoCollection<User> collection)
         {

@@ -396,7 +396,7 @@ namespace Blocks.Api.Controllers
 
         #endregion
 
-        #region SSO account link ("This email already has an account")
+        #region SSO account link ("Confirm it's you")
 
         /// <summary>The JSON <c>status</c> when a JSON caller must open the account-link page.</summary>
         public const string AccountLinkRequiredStatus = "account_link_required";
@@ -404,7 +404,7 @@ namespace Blocks.Api.Controllers
         /// <summary>The JSON <c>status</c> when the account's second factor is the next step.</summary>
         public const string AccountLinkMfaRequiredStatus = "mfa_required";
 
-        /// <summary>What the "This email already has an account" page shows. Only the browser holding the link's cookie gets it.</summary>
+        /// <summary>What the "Confirm it's you" page shows. Only the browser holding the link's cookie gets it.</summary>
         [HttpGet("account-links/{linkId}")]
         [AllowAnonymous]
         public async Task<IActionResult> GetSsoAccountLink([FromRoute] string linkId)
@@ -414,27 +414,24 @@ namespace Blocks.Api.Controllers
         }
 
         /// <summary>
-        /// The account's password. Answers <c>{ status: "mfa_required", mfa_type }</c> when the account's second factor is
-        /// next, otherwise links and finishes the paused OIDC request (<c>{ redirect_uri }</c> or <c>{ success: true }</c>).
+        /// Sends (or re-sends) a code to the account's email. Answers <c>{ sent: true, resend_after_seconds }</c>: the next
+        /// send is refused with <c>resend_too_soon</c> until then.
         /// </summary>
-        [HttpPost("account-links/{linkId}/password")]
-        [AllowAnonymous]
-        public async Task<IActionResult> VerifySsoAccountLinkPassword([FromRoute] string linkId, [FromBody] SsoAccountLinkPasswordRequest? request = null)
-        {
-            var outcome = await _accountLinks.VerifyPasswordAsync(linkId, request?.Password, Request, Response);
-            return await FinishAccountLinkStepAsync(outcome);
-        }
-
-        /// <summary>Sends (or re-sends) a code to the account's email. Answers <c>{ sent: true }</c>.</summary>
         [HttpPost("account-links/{linkId}/code")]
         [AllowAnonymous]
         public async Task<IActionResult> SendSsoAccountLinkCode([FromRoute] string linkId)
         {
             var outcome = await _accountLinks.SendCodeAsync(linkId, Request);
-            return outcome.IsSuccess ? Ok(new { sent = true }) : AccountLinkFailure(outcome.Error, outcome.Message, outcome.RetryAfterSeconds);
+            return outcome.IsSuccess
+                ? Ok(new { sent = true, resend_after_seconds = Iam.DomainService.Utilities.IdpConstants.SsoAccountLinkResendCooldownSeconds })
+                : AccountLinkFailure(outcome.Error, outcome.Message, outcome.RetryAfterSeconds);
         }
 
-        /// <summary>The emailed code. Answers like <see cref="VerifySsoAccountLinkPassword"/>.</summary>
+        /// <summary>
+        /// The emailed code, the only proof the page takes. Answers <c>{ status: "mfa_required", mfa_type }</c> when the
+        /// account's second factor is next, otherwise links and finishes the paused OIDC request (<c>{ redirect_uri }</c>
+        /// or <c>{ success: true }</c>).
+        /// </summary>
         [HttpPost("account-links/{linkId}/code/verify")]
         [AllowAnonymous]
         public async Task<IActionResult> VerifySsoAccountLinkCode([FromRoute] string linkId, [FromBody] SsoAccountLinkCodeRequest? request = null)
@@ -443,7 +440,7 @@ namespace Blocks.Api.Controllers
             return await FinishAccountLinkStepAsync(outcome);
         }
 
-        /// <summary>The account's second factor, after the password or email code. Links and finishes the OIDC request.</summary>
+        /// <summary>The account's second factor, after the email code. Links and finishes the OIDC request.</summary>
         [HttpPost("account-links/{linkId}/mfa")]
         [AllowAnonymous]
         public async Task<IActionResult> VerifySsoAccountLinkMfa([FromRoute] string linkId, [FromBody] SsoAccountLinkCodeRequest? request = null)
@@ -516,10 +513,6 @@ namespace Blocks.Api.Controllers
                     "This account is not active. Contact your administrator to get access."),
                 SsoAccountLinkError.AccountLocked => (StatusCodes.Status423Locked, "account_locked",
                     "This account is temporarily locked after too many failed attempts. Try again later."),
-                SsoAccountLinkError.InvalidPassword => (StatusCodes.Status401Unauthorized, "invalid_credentials",
-                    "The password is not correct."),
-                SsoAccountLinkError.PasswordNotSet => (StatusCodes.Status400BadRequest, "password_not_set",
-                    "This account has no password. Use an email code instead."),
                 SsoAccountLinkError.InvalidCode => (StatusCodes.Status401Unauthorized, "invalid_code",
                     "The code is not correct."),
                 SsoAccountLinkError.CodeExpired => (StatusCodes.Status400BadRequest, "code_expired",
