@@ -19,7 +19,7 @@ export interface ISignupByEmailResponse {
 export interface ISigninByEmailPayload {
   username: string;
   password: string;
-   clientId?: string;
+  clientId?: string;
   state?: string;
   nonce?: string;
   scope?: string;
@@ -72,7 +72,27 @@ export interface LoginOptionSsoInfo {
 export interface LoginOption {
   allowedGrantTypes: string[];
   ssoInfo?: LoginOptionSsoInfo[];
+  /**
+   * What works in each place for this app. `oidc.emailFirst` is true when the IAM login page asks for
+   * the email first; absent (older servers) or anything but true means it does not.
+   */
+  signIn?: {
+    embedded?: { password?: boolean; social?: boolean };
+    oidc?: { password?: boolean; social?: boolean; emailFirst?: boolean };
+  };
   [key: string]: unknown;
+}
+
+/** Body of `POST /api/auth/login-options/by-email` as the IAM login page sends it. */
+export interface ILoginOptionsByEmailPayload {
+  email: string;
+  client_id: string;
+}
+
+/** The provider entries that serve the email's domain (`ssoInfo` items), or none. */
+export interface ILoginOptionsByEmailResponse {
+  method: "provider" | "password";
+  providers: LoginOptionSsoInfo[];
 }
 
 export interface IOidcTokenExchangeResponse {

@@ -75,12 +75,15 @@ export async function startOidcSocialSignIn({
   oidcContext,
   replace = false,
   intent = "login",
+  loginHint,
 }: {
   provider: string;
   providerClientId: string;
   oidcContext: OidcSocialSignInContext;
   replace?: boolean;
   intent?: SsoSignInIntent;
+  /** The email step's email, sent to the provider as `login_hint`; absent on every other start. */
+  loginHint?: string;
 }): Promise<boolean> {
   try {
     const iamBaseUrl = getRuntimeEnv("BLOCKS_IAM_BASE_URL");
@@ -97,6 +100,7 @@ export async function startOidcSocialSignIn({
       provider_client_id: providerClientId,
       provider_redirect_uri: `${iamBaseUrl}/oidc/${provider}/callback/${oidcContext.tenantId}`,
       intent,
+      ...(loginHint && { loginHint }),
     });
 
     if (res.error) {
@@ -104,7 +108,9 @@ export async function startOidcSocialSignIn({
       return false;
     }
     if (!res.authorizationUrl) {
-      showErrorToast({ errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.NO_AUTHORIZATION_URL") });
+      showErrorToast({
+        errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.NO_AUTHORIZATION_URL"),
+      });
       return false;
     }
 

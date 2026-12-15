@@ -202,7 +202,9 @@ describe("OidcLoginForm", () => {
   });
 
   it("posts credentials to the OIDC login endpoint on a valid submit", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm();
@@ -225,7 +227,9 @@ describe("OidcLoginForm", () => {
   it("adds no challenge for an outside relying party that sent none", async () => {
     // A secret-only client ("PKCE Enabled" off) exchanges the code without a verifier; a
     // challenge made here would make the token endpoint refuse it. Prod regression 2026-12-02.
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
     vi.stubGlobal("fetch", fetchMock);
     setPageOrigin("https://iam.example.com");
 
@@ -241,7 +245,9 @@ describe("OidcLoginForm", () => {
   });
 
   it("makes its own PKCE pair when IAM itself is the relying party", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
     vi.stubGlobal("fetch", fetchMock);
     setPageOrigin("https://iam.example.com");
 
@@ -257,7 +263,9 @@ describe("OidcLoginForm", () => {
   });
 
   it("forwards a caller-supplied code challenge verbatim without touching sessionStorage", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm({ codeChallenge: "external-challenge", codeChallengeMethod: "S256" });
@@ -376,7 +384,9 @@ describe("OidcLoginForm", () => {
   it("navigates to the MFA check screen when the backend signals mfa_enabled", async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(jsonResponse(200, { error: "mfa_enabled", mfa_id: "mfa-9", user_mfa: "authenticator" }));
+      .mockResolvedValue(
+        jsonResponse(200, { error: "mfa_enabled", mfa_id: "mfa-9", user_mfa: "authenticator" }),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm();
@@ -419,7 +429,10 @@ describe("OidcLoginForm", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
         200,
-        { status: "account_selection_required", accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }] },
+        {
+          status: "account_selection_required",
+          accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }],
+        },
         { ok: false },
       ),
     );
@@ -441,7 +454,10 @@ describe("OidcLoginForm", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
         200,
-        { status: "account_selection_required", accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }] },
+        {
+          status: "account_selection_required",
+          accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }],
+        },
         { ok: false },
       ),
     );
@@ -461,7 +477,10 @@ describe("OidcLoginForm", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
         200,
-        { status: "account_selection_required", accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }] },
+        {
+          status: "account_selection_required",
+          accounts: [{ user_id: "u1", tenant_id: "t1", email: "a@x.com" }],
+        },
         { ok: false },
       ),
     );
@@ -484,9 +503,7 @@ describe("OidcLoginForm", () => {
     fillValid();
     fireEvent.click(screen.getByRole("button", { name: /login/i }));
 
-    expect(
-      await screen.findByText(/Your account is locked/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Your account is locked/)).toBeInTheDocument();
   });
 
   it("shows the organization disabled message in the alert slot for organization_disabled", async () => {
@@ -498,9 +515,11 @@ describe("OidcLoginForm", () => {
       resetAnimation: vi.fn(),
     };
     const message = "Your organization is disabled. Please contact your administrator or support.";
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse(403, { error: "organization_disabled", error_description: "Server text" }),
-    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(403, { error: "organization_disabled", error_description: "Server text" }),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm();
@@ -514,9 +533,11 @@ describe("OidcLoginForm", () => {
   });
 
   it("still follows the redirect when a successful login carries org_status disabled", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse(200, { redirect_uri: "https://app.example.com/next", org_status: "disabled" }),
-    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(200, { redirect_uri: "https://app.example.com/next", org_status: "disabled" }),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm();
@@ -527,7 +548,9 @@ describe("OidcLoginForm", () => {
   });
 
   it("shows the activation screen for account_not_verified and can return to login", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(403, { error: "account_not_verified" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(403, { error: "account_not_verified" }));
     vi.stubGlobal("fetch", fetchMock);
 
     renderForm();
@@ -564,7 +587,9 @@ describe("OidcLoginForm", () => {
     fillValid();
     fireEvent.click(screen.getByRole("button", { name: /login/i }));
 
-    expect(await screen.findByText("Captcha verification failed. Please try again.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Captcha verification failed. Please try again."),
+    ).toBeInTheDocument();
   });
 
   it("shows the server-provided description for an unrecognised error", async () => {
@@ -630,7 +655,10 @@ describe("OidcLoginForm", () => {
   });
 
   it("hides the password form when the application allows social only", () => {
-    h.loginOption = { allowedGrantTypes: ["authorization_code", "social"], ssoInfo: [{ provider: "google" }] };
+    h.loginOption = {
+      allowedGrantTypes: ["authorization_code", "social"],
+      ssoInfo: [{ provider: "google" }],
+    };
     renderForm();
     expect(screen.queryByPlaceholderText("••••••••")).not.toBeInTheDocument();
     expect(screen.getByTestId("sso-signin")).toBeInTheDocument();
@@ -717,28 +745,31 @@ describe("OidcLoginForm", () => {
       ["linkedin", "Redirecting to LinkedIn…"],
       ["apple", "Redirecting to Apple…"],
       ["ownsso", "Redirecting to your organization's sign-in…"],
-    ])("starts %s when it is the only option, keeping its button as a fallback", async (provider, status) => {
-      h.loginOption = onlyProvider(provider);
-      renderForm({ autoStartSingleProvider: true, state: "st-1", nonce: "n-1", scope: "openid" });
+    ])(
+      "starts %s when it is the only option, keeping its button as a fallback",
+      async (provider, status) => {
+        h.loginOption = onlyProvider(provider);
+        renderForm({ autoStartSingleProvider: true, state: "st-1", nonce: "n-1", scope: "openid" });
 
-      await waitFor(() => expect(h.startSso).toHaveBeenCalledTimes(1));
-      expect(h.startSso).toHaveBeenCalledWith({
-        provider,
-        providerClientId: `${provider}-cid`,
-        replace: true,
-        oidcContext: expect.objectContaining({
-          clientId: "client-1",
-          redirectUri: "https://app.example.com/callback",
-          tenantId: "tenant-1",
-          state: "st-1",
-          nonce: "n-1",
-          scope: "openid",
-        }),
-      });
-      expect(screen.getByTestId("oidc-auto-start")).toHaveTextContent(status);
-      // The button stays in view but cannot start a second sign-in while this one leaves.
-      expect(screen.getByTestId("sso-signin")).toHaveAttribute("data-disabled", "true");
-    });
+        await waitFor(() => expect(h.startSso).toHaveBeenCalledTimes(1));
+        expect(h.startSso).toHaveBeenCalledWith({
+          provider,
+          providerClientId: `${provider}-cid`,
+          replace: true,
+          oidcContext: expect.objectContaining({
+            clientId: "client-1",
+            redirectUri: "https://app.example.com/callback",
+            tenantId: "tenant-1",
+            state: "st-1",
+            nonce: "n-1",
+            scope: "openid",
+          }),
+        });
+        expect(screen.getByTestId("oidc-auto-start")).toHaveTextContent(status);
+        // The button stays in view but cannot start a second sign-in while this one leaves.
+        expect(screen.getByTestId("sso-signin")).toHaveAttribute("data-disabled", "true");
+      },
+    );
 
     it("leaves the provider buttons usable when nothing is started", () => {
       h.loginOption = onlyProvider("google");
@@ -747,17 +778,42 @@ describe("OidcLoginForm", () => {
     });
 
     it.each([
-      ["the password form is allowed", { allowedGrantTypes: ["password", "social"], ssoInfo: [{ provider: "google", clientId: "g" }] }, {}],
-      ["the grant list is missing (password stays)", { ssoInfo: [{ provider: "google", clientId: "g" }] }, {}],
       [
-        "there are two providers",
-        { allowedGrantTypes: ["social"], ssoInfo: [{ provider: "google", clientId: "g" }, { provider: "microsoft", clientId: "m" }] },
+        "the password form is allowed",
+        {
+          allowedGrantTypes: ["password", "social"],
+          ssoInfo: [{ provider: "google", clientId: "g" }],
+        },
         {},
       ],
-      ["the only provider is one this page cannot show", { allowedGrantTypes: ["social"], ssoInfo: [{ provider: "facebook", clientId: "f" }] }, {}],
+      [
+        "the grant list is missing (password stays)",
+        { ssoInfo: [{ provider: "google", clientId: "g" }] },
+        {},
+      ],
+      [
+        "there are two providers",
+        {
+          allowedGrantTypes: ["social"],
+          ssoInfo: [
+            { provider: "google", clientId: "g" },
+            { provider: "microsoft", clientId: "m" },
+          ],
+        },
+        {},
+      ],
+      [
+        "the only provider is one this page cannot show",
+        { allowedGrantTypes: ["social"], ssoInfo: [{ provider: "facebook", clientId: "f" }] },
+        {},
+      ],
       ["no provider is offered", { allowedGrantTypes: ["authorization_code"], ssoInfo: [] }, {}],
       ["the sign-up link is shown", onlyProvider("google"), { signUp: true }],
-      ["the user came back with an error", onlyProvider("google"), { initialError: "Sign-in failed at Google." }],
+      [
+        "the user came back with an error",
+        onlyProvider("google"),
+        { initialError: "Sign-in failed at Google." },
+      ],
       ["it is a device-flow sign-in", onlyProvider("google"), { returnUrl: "/oidc/device/entry" }],
       ["the caller did not opt in", onlyProvider("google"), { optOut: true }],
     ] as const)("does not start anything when %s", async (_case, loginOption, opts) => {
@@ -808,8 +864,7 @@ describe("OidcLoginForm", () => {
   });
 
   describe("an error carried back from a failed SSO round trip", () => {
-    const SSO_ERROR =
-      "No account exists for this email, and signing up with SSO is turned off.";
+    const SSO_ERROR = "No account exists for this email, and signing up with SSO is turned off.";
 
     it("states it in a modal rather than a line under the form", async () => {
       h.loginOption = { ssoInfo: [{ provider: "microsoft" }] };
