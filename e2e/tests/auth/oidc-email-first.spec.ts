@@ -110,6 +110,14 @@ const screenshot = async (page: Page, testInfo: TestInfo, name: string) => {
   await testInfo.attach(name, { path, contentType: "image/png" });
 };
 
+/** The stubbed provider page (exact host, not a pattern that could match elsewhere in a URL). */
+const isProviderUrl = (url: URL) => url.host === "login.microsoftonline.com";
+/** The stubbed application callback with the code the stubbed login returned. */
+const isAppCallbackUrl = (url: URL) =>
+  url.origin === "https://example.com" &&
+  url.pathname === "/cb" &&
+  url.searchParams.get("code") === "x";
+
 test.describe("IAM login page email step (blocks-iam#754)", () => {
   // Anonymous: the page must show the login form, not a signed-in session.
   test.use({ storageState: { cookies: [], origins: [] } });
@@ -243,7 +251,7 @@ test.describe("IAM login page email step (blocks-iam#754)", () => {
 
     await test.step("Start with provider_client_id and login_hint; the browser reaches the provider", async () => {
       await expect.poll(() => heldStarts.length).toBe(1);
-      const providerPage = page.waitForURL(/login\.microsoftonline\.com/);
+      const providerPage = page.waitForURL(isProviderUrl);
       holdProviderStart = false;
       await answerProviderStart(heldStarts[0], providerStarts()[0]);
       await providerPage;
@@ -272,7 +280,7 @@ test.describe("IAM login page email step (blocks-iam#754)", () => {
     await test.step("Buttons Selise HQ, Microsoft, Google; the second starts its own entry (H4)", async () => {
       await expect(heading(page)).toHaveText(/Choose\s*how\s*to\s*sign\s*in/);
       await expect(providerButtons(page)).toHaveText(["Selise HQ", "Microsoft", "Google"]);
-      const providerPage = page.waitForURL(/login\.microsoftonline\.com/);
+      const providerPage = page.waitForURL(isProviderUrl);
       await providerButtons(page).nth(1).click();
       await providerPage;
       expect(providerStarts()[0]).toMatchObject({
@@ -302,7 +310,7 @@ test.describe("IAM login page email step (blocks-iam#754)", () => {
     await expect(page.getByText(NO_MATCH_TEXT)).toHaveCount(0);
 
     await page.locator("#oidc-password").fill("not-a-real-password");
-    const callback = page.waitForURL(/example\.com\/cb\?code=x/);
+    const callback = page.waitForURL(isAppCallbackUrl);
     await page.getByRole("button", { name: /log\s*in/i }).click();
     await callback;
     const passwordPost = oidcLoginBodies.find((b) => typeof b.username === "string");
@@ -318,7 +326,7 @@ test.describe("IAM login page email step (blocks-iam#754)", () => {
     await submitEmail(page);
     await expect(page.getByText(NO_MATCH_TEXT)).toBeVisible();
     await expect(providerButtons(page)).toHaveCount(2);
-    const providerPage = page.waitForURL(/login\.microsoftonline\.com/);
+    const providerPage = page.waitForURL(isProviderUrl);
     await providerButtons(page).filter({ hasText: "Google" }).click();
     await providerPage;
     expect(providerStarts()[0]).toMatchObject({ provider: "google", login_hint: EMAIL });
@@ -339,7 +347,7 @@ test.describe("IAM login page email step (blocks-iam#754)", () => {
     const url = loginUrl(uniqueState(testInfo), `&login_hint=${encodeURIComponent(EMAIL)}`);
 
     await test.step("Hint looked up without step 1; the provider is reached (H10)", async () => {
-      const providerPage = page.waitForURL(/login\.microsoftonline\.com/);
+      const providerPage = page.waitForURL(isProviderUrl);
       await page.goto(url);
       await providerPage;
       expect(lookupRequests).toHaveLength(1);
