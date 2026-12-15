@@ -14,6 +14,7 @@ import { useT } from "@seliseblocks/genesis-os/i18n";
 import { authService } from "@blocks-idp/authentication/services/auth.service";
 import { SSOSigninCard } from "@blocks-idp/authentication/components/sso-signin-card";
 import type { IOidcUiTemplate } from "@blocks-idp/authentication/models/oidc-ui-template";
+import type { LoginOption } from "@blocks-idp/authentication/models/auth.model";
 import {
   startOidcSocialSignIn,
   type OidcSocialSignInContext,
@@ -35,6 +36,10 @@ import {
  */
 
 export type EmailFirstCopy = IOidcUiTemplate["pages"]["emailFirst"];
+
+/** The email step applies: the options are in and IAM says it can change the outcome (rule 10). */
+export const isEmailFirstOn = (loginOption: LoginOption | undefined, isOptionsLoading: boolean) =>
+  !isOptionsLoading && loginOption?.signIn?.oidc?.emailFirst === true;
 
 export type EmailFirstView = "step1" | "busy" | "redirect" | "choice" | "step2";
 
@@ -71,6 +76,14 @@ interface EmailFirstFlowOptions {
   showPasswordLogin: boolean;
   /** Step 2 is about to show for this email: prefill the password form. */
   onStep2: (email: string) => void;
+  /** The login options are still loading: the page shows its skeleton. */
+  optionsLoading?: boolean;
+  /** The template's email-step texts; the step's own views need them. */
+  copy?: EmailFirstCopy;
+  /** Told the shell heading for the current view (undefined: the login page's own). */
+  onHeadingChange?: (heading: string | undefined) => void;
+  /** Step 2 has appeared: move the focus (password, or the first provider). */
+  focusStep2: () => void;
 }
 
 interface PendingLookup {
@@ -114,6 +127,10 @@ export const useEmailFirstFlow = ({
   ssoContext,
   showPasswordLogin,
   onStep2,
+  optionsLoading = false,
+  copy,
+  onHeadingChange,
+  focusStep2,
 }: EmailFirstFlowOptions) => {
   const [state, setState] = useState<EmailFirstState>(() =>
     initialEmailFirstState(loginHint, hintBlocked, hintAlreadyStarted),
@@ -233,18 +250,49 @@ export const useEmailFirstFlow = ({
     if (state.view === "busy" && state.fromHint) runLookup(state.email, true);
   });
 
+  // The view the page shows; none while the step does not apply.
+  const view = enabled ? state.view : undefined;
+  const heading = emailFirstHeading(view, copy);
+  const reportedHeadingRef = useRef<string | undefined>(undefined);
+  const focusStep2Ref = useRef(focusStep2);
+
+  useEffect(() => {
+    focusStep2Ref.current = focusStep2;
+  });
+
+  useEffect(() => {
+    if (reportedHeadingRef.current === heading) return;
+    reportedHeadingRef.current = heading;
+    onHeadingChange?.(heading);
+  }, [heading, onHeadingChange]);
+
+  useEffect(() => {
+    if (view === "step2") focusStep2Ref.current();
+  }, [view]);
+
+  const isStep2 = view === "step2" && !!copy;
+
   return {
     state,
+    view,
+    /** The options are loading, or a hint lookup runs: the skeleton stands in for the page. */
+    showSkeleton: optionsLoading || (view === "busy" && state.fromHint),
+    /** Step 1, the redirect or the choice view: the step's own views replace the form. */
+    ownView: !!copy && !!view && view !== "step2",
+    /** Step 2: today's form with the step's additions. */
+    isStep2,
+    /** Step 2 after a lookup with no match while password sign-in is off. */
+    showNoMatch: isStep2 && state.noMatch,
     /** Continue on step 1 with an email that passed the form's rule. */
     submitEmail: (email: string) => runLookup(email.trim(), false),
     /** "Sign in another way": step 2 with today's buttons, no no-match message. */
     signInAnotherWay: () => goToStep2(state.email, false),
-    /** "Use a different email": back to step 1 with this email in the field. */
+    /** "Use a different email": back to step 1 with this email (else the last one) in the field. */
     chooseDifferentEmail: (email: string) =>
       setState((s) => ({
         ...s,
         view: "step1",
-        email,
+        email: email || s.email,
         entries: [],
         noMatch: false,
         emailInvalid: false,

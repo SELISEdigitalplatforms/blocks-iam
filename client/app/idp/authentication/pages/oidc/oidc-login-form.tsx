@@ -43,7 +43,7 @@ import { OidcAppHandoff } from "./oidc-app-handoff";
 import {
   EmailFirstLink,
   OidcEmailFirstViews,
-  emailFirstHeading,
+  isEmailFirstOn,
   useEmailFirstFlow,
 } from "./oidc-email-step";
 import { toLoginHint } from "@blocks-idp/authentication/utils/email-first.util";
@@ -564,22 +564,20 @@ export const OidcLoginForm = ({
 
   // The email step (blocks-iam#754): only when IAM says it can change the outcome (rule 10).
   // Decided once the options are in; with it, the page never starts the only provider by itself.
-  const emailFirst = !isOptionsLoading && loginOption?.signIn?.oidc?.emailFirst === true;
+  const emailFirst = isEmailFirstOn(loginOption, isOptionsLoading);
 
   // One provider and nothing else to choose (see autoStartSingleProvider): the only provider.
-  const onlyProvider =
-    autoStartSingleProvider &&
-    !emailFirst &&
-    !pageExpired &&
-    !isOptionsLoading &&
-    !!loginOption &&
-    !showPasswordLogin &&
-    !isSignUpEnabled &&
-    !initialError &&
-    !returnUrl &&
-    ssoProviders.length === 1
-      ? ssoProviders[0]
-      : undefined;
+  const onlyProvider = pickOnlyProvider(ssoProviders, [
+    autoStartSingleProvider,
+    !emailFirst,
+    !pageExpired,
+    !isOptionsLoading,
+    !!loginOption,
+    !showPasswordLogin,
+    !isSignUpEnabled,
+    !initialError,
+    !returnUrl,
+  ]);
   // Keyed by the sign-in request: once it has been tried (and the user is back here, e.g.
   // having left the provider without finishing), the page waits for their click instead. The
   // last attempt is read once, as this page loads, so recording this one does not hide it.
@@ -588,10 +586,10 @@ export const OidcLoginForm = ({
   const [autoStartFailed, setAutoStartFailed] = useState(false);
   const autoStartedRef = useRef(false);
   // The provider being started, while the page leaves for it.
-  const autoStartProvider =
-    onlyProvider && attemptBeforeThisPage !== autoStartAttempt && !autoStartFailed
-      ? onlyProvider
-      : undefined;
+  const autoStartProvider = pickOnlyProvider(onlyProvider ? [onlyProvider] : [], [
+    attemptBeforeThisPage !== autoStartAttempt,
+    !autoStartFailed,
+  ]);
   const autoStartProviderId = autoStartProvider?.provider;
   const autoStartProviderClientId = autoStartProvider?.clientId;
 
@@ -611,8 +609,10 @@ export const OidcLoginForm = ({
     });
   }, [autoStartProviderId, autoStartProviderClientId, autoStartAttempt, ssoContext]);
 
+  const step2ProvidersRef = useRef<HTMLDivElement>(null);
   const emailFlow = useEmailFirstFlow({
     enabled: emailFirst,
+    optionsLoading: isOptionsLoading,
     clientId,
     tenantId,
     loginHint,
@@ -621,31 +621,11 @@ export const OidcLoginForm = ({
     recordHintStart: () => recordAutoStartAttempt(autoStartAttempt),
     ssoContext,
     showPasswordLogin,
-    onStep2: (email) => {
-      if (showPasswordLogin) form.setValue("username", email);
-    },
+    onStep2: (email) => prefillStepTwo(form, showPasswordLogin, email),
+    copy: oidcUiConfig?.template?.pages.emailFirst,
+    onHeadingChange,
+    focusStep2: () => focusStepTwo(form, showPasswordLogin, step2ProvidersRef.current),
   });
-  const emailView = emailFirst ? emailFlow.state.view : undefined;
-  const emailFirstCopy = oidcUiConfig?.template?.pages.emailFirst;
-  const shellHeading = emailFirstHeading(emailView, emailFirstCopy);
-  const reportedHeadingRef = useRef<string | undefined>(undefined);
-  const step2ProvidersRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (reportedHeadingRef.current === shellHeading) return;
-    reportedHeadingRef.current = shellHeading;
-    onHeadingChange?.(shellHeading);
-  }, [shellHeading, onHeadingChange]);
-
-  // Step 2 of the email step: on to the password when the email is filled in, else the first provider.
-  useEffect(() => {
-    if (emailView !== "step2") return;
-    if (!showPasswordLogin) {
-      step2ProvidersRef.current?.querySelector("button")?.focus();
-      return;
-    }
-    form.setFocus(form.getValues("username") ? "password" : "username");
-  }, [emailView, showPasswordLogin, form]);
 
   if (appHandoffUrl) return <OidcAppHandoff url={appHandoffUrl} />;
 
@@ -655,7 +635,7 @@ export const OidcLoginForm = ({
   // Which methods to draw is the server's answer, so none is drawn before it arrives: drawing
   // the password form first and removing it once a social-only answer lands reads as a blink.
   // OIDCSignin normally has both answers cached before this form mounts.
-  if (isOptionsLoading || (emailView === "busy" && emailFlow.state.fromHint)) {
+  if (emailFlow.showSkeleton) {
     return <OidcLoginFormSkeleton />;
   }
 
@@ -694,7 +674,6 @@ export const OidcLoginForm = ({
   };
 
   // Not over a sign-in already under way: one that started before the limit still has time left.
-  const showPageExpired = pageExpired && !isAuthenticating;
 
   if (showActivationError) {
     return (
@@ -737,26 +716,19 @@ export const OidcLoginForm = ({
     );
   }
 
-  const dialogs = showPageExpired ? (
-    <OidcErrorDialog
-      title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
-      message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
-      actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
-      onAction={backToApplication}
+  const dialogs = (
+    <OidcLoginDialogs
+      expired={pageExpired && !isAuthenticating}
+      roundTripError={roundTripError}
+      backToLoginLabel={loginCopy.backToLoginButton}
+      onExpiredAction={backToApplication}
+      onErrorAction={leaveToApplication}
     />
-  ) : (
-    roundTripError && (
-      <OidcErrorDialog
-        title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
-        message={roundTripError}
-        actionLabel={loginCopy.backToLoginButton}
-        onAction={leaveToApplication}
-      />
-    )
   );
 
-  const signupLine = isSignUpEnabled && (
+  const signupLine = (
     <OidcSignupLine
+      enabled={isSignUpEnabled}
       tenantId={tenantId}
       prompt={loginCopy.signupPrompt}
       linkText={loginCopy.signupLink}
@@ -764,7 +736,8 @@ export const OidcLoginForm = ({
   );
 
   // The email step's own views (step 1, the redirect and the choice); step 2 is the form below.
-  if (emailView && emailView !== "step2" && emailFirstCopy) {
+  const emailFirstCopy = oidcUiConfig.template.pages.emailFirst;
+  if (emailFlow.ownView) {
     return (
       <>
         {dialogs}
@@ -778,14 +751,11 @@ export const OidcLoginForm = ({
     );
   }
 
-  const isEmailFirstStep2 = emailView === "step2" && !!emailFirstCopy;
+  const isEmailFirstStep2 = emailFlow.isStep2;
   // "Use a different email" on step 2: back to step 1 with the email as it now stands.
   const backToEmailStep = () => {
-    const typed = showPasswordLogin ? form.getValues("username").trim() : "";
-    form.setValue("password", "");
-    form.clearErrors();
     setServerError(null);
-    emailFlow.chooseDifferentEmail(typed || emailFlow.state.email);
+    emailFlow.chooseDifferentEmail(leaveStepTwo(form, showPasswordLogin));
   };
 
   return (
@@ -986,7 +956,7 @@ export const OidcLoginForm = ({
         </div>
       )}
 
-      {isEmailFirstStep2 && emailFlow.state.noMatch && (
+      {emailFlow.showNoMatch && (
         // <output> is a live status region (role "status").
         <output className="mb-4 block text-sm" style={{ color: "var(--muted)" }}>
           {emailFirstCopy.noMatchMessage}
@@ -1019,16 +989,87 @@ export const OidcLoginForm = ({
   );
 };
 
+type OidcLoginFormApi = ReturnType<typeof useForm<OidcLoginFormValues>>;
+
+/** Step 2 of the email step: the password form starts with the step's email. */
+const prefillStepTwo = (form: OidcLoginFormApi, showPasswordLogin: boolean, email: string) => {
+  if (showPasswordLogin) form.setValue("username", email);
+};
+
+/** Step 2 appeared: on to the password when the email is filled in, else the first provider. */
+const focusStepTwo = (
+  form: OidcLoginFormApi,
+  showPasswordLogin: boolean,
+  providers: HTMLElement | null,
+) => {
+  if (!showPasswordLogin) {
+    providers?.querySelector("button")?.focus();
+    return;
+  }
+  form.setFocus(form.getValues("username") ? "password" : "username");
+};
+
+/** Leaving step 2 for step 1: clears the password and errors; returns the email as typed there. */
+const leaveStepTwo = (form: OidcLoginFormApi, showPasswordLogin: boolean): string => {
+  const typed = showPasswordLogin ? form.getValues("username").trim() : "";
+  form.setValue("password", "");
+  form.clearErrors();
+  return typed;
+};
+
+/** The single provider when there is exactly one and every condition holds, else undefined. */
+const pickOnlyProvider = <T,>(providers: readonly T[], conditions: readonly boolean[]) =>
+  providers.length === 1 && conditions.every(Boolean) ? providers[0] : undefined;
+
+/** The page's dialogs: the expired sign-in, else the error the sign-in request arrived with. */
+const OidcLoginDialogs = ({
+  expired,
+  roundTripError,
+  backToLoginLabel,
+  onExpiredAction,
+  onErrorAction,
+}: {
+  expired: boolean;
+  roundTripError: string | null;
+  backToLoginLabel: string;
+  onExpiredAction: () => void;
+  onErrorAction: () => void;
+}) => {
+  const { t } = useT("iam.oidc");
+  if (expired) {
+    return (
+      <OidcErrorDialog
+        title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
+        message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
+        actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
+        onAction={onExpiredAction}
+      />
+    );
+  }
+  if (!roundTripError) return null;
+  return (
+    <OidcErrorDialog
+      title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
+      message={roundTripError}
+      actionLabel={backToLoginLabel}
+      onAction={onErrorAction}
+    />
+  );
+};
+
 /** The login page's "create an account" line. The link keeps the sign-in request, never an email. */
 const OidcSignupLine = ({
+  enabled,
   tenantId,
   prompt,
   linkText,
 }: {
+  enabled: boolean;
   tenantId?: string;
   prompt: string;
   linkText: string;
 }) => {
+  if (!enabled) return null;
   const signupUrl = buildOIDCNavigationUrl("/oidc/signup");
   const signupQuery = signupUrl.includes("?") ? `?${signupUrl.split("?")[1]}` : "";
   const to = tenantId
