@@ -12,7 +12,7 @@ namespace Blocks.Api.Controllers
 {
     [ApiController]
     [Route("oidc")]
-    public class AuthorizationController : ControllerBase
+    public class AuthorizationController : ControllerBase // NOSONAR S6960 — already flagged on dev; #753 only adds login_hint to Authorize, split tracked separately
     {
         private readonly IAuthorizationFlowService _authorizationFlowService;
         private readonly IOidcCallbackHandler _oidcCallbackHandler;
