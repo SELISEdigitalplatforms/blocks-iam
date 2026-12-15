@@ -73,7 +73,9 @@ namespace Authentication.DomainService.Authentication
                 PasswordPolicyMessage = config?.PasswordPolicyMessage ?? string.Empty,
                 config?.CollectPasswordOnActivation,
                 DefaultLanguage = await _authenticationRepository.GetDefaultLanguageAsync(),
-                ConfirmSsoSignUp = await _authenticationRepository.GetConfirmSsoSignUpAsync()
+                ConfirmSsoSignUp = await _authenticationRepository.GetConfirmSsoSignUpAsync(),
+                // Stored as saved, whatever IsOidcEnabled says; the login page applies it only while OIDC is on.
+                EmailFirstSignIn = await _authenticationRepository.GetEmailFirstSignInAsync()
             });
         }
 
@@ -333,6 +335,11 @@ namespace Authentication.DomainService.Authentication
             if (configuration.ConfirmSsoSignUp.HasValue)
             {
                 await _authenticationRepository.UpdateConfirmSsoSignUpAsync(authConfiguration.ItemId, configuration.ConfirmSsoSignUp.Value);
+            }
+
+            if (configuration.EmailFirstSignIn.HasValue)
+            {
+                await _authenticationRepository.UpdateEmailFirstSignInAsync(authConfiguration.ItemId, configuration.EmailFirstSignIn.Value);
             }
 
             return new BaseResponse

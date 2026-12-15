@@ -48,7 +48,8 @@ namespace Authentication.DomainService.Authentication
             string nonce,
             string codeChallenge,
             string codeChallengeMethod,
-            string? tenantId)
+            string? tenantId,
+            string? loginHint = null)
         {
             var loginUrl = new StringBuilder("/oidc/login?");
             loginUrl.Append($"client_id={Uri.EscapeDataString(clientId ?? string.Empty)}");
@@ -63,6 +64,12 @@ namespace Authentication.DomainService.Authentication
             if (!string.IsNullOrWhiteSpace(tenantId))
             {
                 loginUrl.Append($"&tenant_id={Uri.EscapeDataString(tenantId)}");
+            }
+
+            // Only the unauthenticated /authorize redirect passes a hint; error and restart URLs never do.
+            if (!string.IsNullOrWhiteSpace(loginHint))
+            {
+                loginUrl.Append($"&login_hint={Uri.EscapeDataString(loginHint)}");
             }
 
             return loginUrl.ToString();

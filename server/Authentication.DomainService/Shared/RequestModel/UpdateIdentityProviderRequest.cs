@@ -29,5 +29,8 @@ namespace Authentication.DomainService.Shared.RequestModel
         public string? KeyId { get; set; }
         public string? PrivateKey { get; set; }
         public string? AppleAudience { get; set; }
+
+        /// <summary>Email domains whose users this social provider serves. Null keeps the stored list, [] clears it, a list replaces it. Only social providers can have domains.</summary>
+        public List<string>? Domains { get; set; }
     }
 }

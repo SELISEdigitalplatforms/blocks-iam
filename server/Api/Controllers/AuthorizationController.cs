@@ -64,9 +64,10 @@ namespace Blocks.Api.Controllers
             [FromQuery] string? code_challenge,
             [FromQuery] string code_challenge_method = "S256",
             [FromQuery] string? prompt = null,
-            [FromQuery] string? tenant_id = null)
+            [FromQuery] string? tenant_id = null,
+            [FromQuery] string? login_hint = null)
         {
-            
+            // login_hint (OIDC Core 3.1.2.1) only reaches the login page URL of an unauthenticated request.
             return await _authorizationFlowService.AuthorizeAsync(
                 client_id,
                 response_type,
@@ -79,7 +80,8 @@ namespace Blocks.Api.Controllers
                 prompt,
                 tenant_id,
                 Request,
-                Response);
+                Response,
+                loginHint: login_hint);
         }
 
         /// <summary>

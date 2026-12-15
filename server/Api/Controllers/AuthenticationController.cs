@@ -13,6 +13,7 @@ using Iam.DomainService.AccessGrant;
 using Authentication.DomainService.SignupLinks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Api.Controllers;
@@ -97,6 +98,21 @@ public class AuthenticationController : ControllerBase
         [FromQuery(Name = "oidcClientId")] string? appClientId = null)
     {
         return _authenticationService.GetLoginOptionsAsync(clientId, appClientId);
+    }
+
+    /// <summary>
+    /// The social provider entries that serve an email's domain, for the IAM login page's email step and
+    /// apps' own login forms. No authentication required. The body is the only input (no query string):
+    /// exactly one of email or domain, and at most one of client_id (the IAM login page's OIDC client) or
+    /// oidcClientId (an app's own form). Always 200 with { method: "provider", providers: [ssoInfo items] }
+    /// or { method: "password", providers: [] }; never reads accounts, never returns a domain list.
+    /// </summary>
+    [HttpPost("login-options/by-email")]
+    [AllowAnonymous]
+    public Task<IActionResult> RetrieveLoginOptionsByEmail(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LoginOptionsByEmailRequest? request)
+    {
+        return _authenticationService.GetLoginOptionsByEmailAsync(request);
     }
 
     /// <summary>
@@ -262,6 +278,18 @@ public class AuthenticationController : ControllerBase
         [FromQuery(Name = "oidcClientId")] string? appClientId = null)
     {
         return _authenticationService.GetSocialAuthorizationUrlAsync(clientId, redirectUri, appClientId);
+    }
+
+    /// <summary>
+    /// Initiate social provider authentication from a JSON body: the GET's checks, errors and response
+    /// ({ authorizationUrl, requirePkce }), plus an optional loginHint (a valid email) and prompt
+    /// ("select_account"), appended for Google and Microsoft. clientId and redirectUri are required.
+    /// </summary>
+    [HttpPost("social/initiate")]
+    [AllowAnonymous]
+    public Task<IActionResult> InitiateSocialAuthenticationWithHint([FromBody] InitiateSocialAuthenticationRequest request)
+    {
+        return _authenticationService.InitiateSocialAuthenticationAsync(request);
     }
 
     /// <summary>

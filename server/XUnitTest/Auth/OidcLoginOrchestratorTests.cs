@@ -607,5 +607,94 @@ namespace XUnitTest.Auth
             _mfaIssuer.Verify(m => m.WriteAuditAsync(It.Is<MfaAuditEvent>(e => e.Status == "success"), It.IsAny<CancellationToken>()), Times.Once);
             _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Outcome == "success")), Times.AtLeastOnce);
         }
+
+        // ---------- #753 §6.5: login_hint on the social start (H11, C14) ----------
+
+        [Fact]
+        public async Task H11_SocialStart_WithAValidLoginHint_StoresItInTheCachedContext()
+        {
+            string? context = null;
+            _cache.Setup(c => c.AddStringValueAsync(It.Is<string>(k => k.StartsWith("oidc_context:")), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, value, _) => context = value)
+                .ReturnsAsync(true);
+            var started = new OkObjectResult(new { authorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth?x=1" });
+            _authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync("prov-1", It.IsAny<string>(), "https://cb")).ReturnsAsync(started);
+
+            var result = await Create().ExecuteAsync(
+                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = "jdoe+x@selisegroup.com" }, Req(), Res());
+
+            result.Should().BeSameAs(started);
+            JsonDocument.Parse(context!).RootElement.GetProperty("loginHint").GetString().Should().Be("jdoe+x@selisegroup.com");
+            JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(context!)!.LoginHint.Should().Be("jdoe+x@selisegroup.com");
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        public async Task H11_SocialStart_WithoutAHint_StoresNone(string? hint)
+        {
+            string? context = null;
+            _cache.Setup(c => c.AddStringValueAsync(It.Is<string>(k => k.StartsWith("oidc_context:")), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, value, _) => context = value)
+                .ReturnsAsync(true);
+            _authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new OkObjectResult(new { }));
+
+            await Create().ExecuteAsync(
+                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
+
+            JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(context!)!.LoginHint.Should().BeNull();
+        }
+
+        public static TheoryData<string> InvalidLoginHints() => new()
+        {
+            "not-an-email",
+            "jdoe@",
+            " ",
+            "jdoe@selisegroup.com ",
+            new string('a', 239) + "@selisegroup.com", // 255 characters
+        };
+
+        [Theory]
+        [MemberData(nameof(InvalidLoginHints))]
+        public async Task C14_SocialStart_WithAnInvalidLoginHint_Is400_BeforeAnyCacheWriteOrProviderRead(string hint)
+        {
+            var result = await Create().ExecuteAsync(
+                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
+
+            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
+            JsonSerializer.Serialize(bad.Value).Should().Be(
+                "{\"error\":\"invalid_request\",\"error_description\":\"login_hint must be a valid email address of at most 254 characters.\"}");
+            _cache.Verify(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()), Times.Never);
+            _authService.Verify(s => s.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _repo.Verify(r => r.GetIdentityProviderByClientIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task C14_PasswordPath_IgnoresAnInvalidLoginHint()
+        {
+            SetupOidcClientExists();
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
+            var request = PasswordRequest();
+            request.LoginHint = "not-an-email";
+
+            var result = await Create().ExecuteAsync(request, Req(), Res());
+
+            var unauth = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            Prop(unauth.Value, "error").Should().Be("invalid_credentials");
+        }
+
+        [Fact]
+        public async Task C14_MfaPath_IgnoresAnInvalidLoginHint()
+        {
+            _cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>())).ReturnsAsync((string)null!);
+            var request = MfaRequest();
+            request.LoginHint = "not-an-email";
+
+            var result = await Create().ExecuteAsync(request, Req(), Res());
+
+            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
+            Prop(bad.Value, "error").Should().Be("invalid_mfa_session");
+        }
     }
 }

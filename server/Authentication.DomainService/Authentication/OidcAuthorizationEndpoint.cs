@@ -1,4 +1,5 @@
 ﻿using Authentication.DomainService.Utilities;
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.OAuth.RequestModel;
 using Authentication.DomainService.Oidc.Repositories;
@@ -81,7 +82,8 @@ namespace Authentication.DomainService.Authentication
             string? blocksUserId = null,
             bool returnRedirectResponse = true,
             bool mfaCompleted = false,
-            string? loginMethod = null)
+            string? loginMethod = null,
+            string? loginHint = null)
         {
             var canRedirectToClient = false;
 
@@ -296,7 +298,11 @@ namespace Authentication.DomainService.Authentication
                 if (string.IsNullOrWhiteSpace(resolvedUserId))
                 {
                     _logger.LogInformation("Unauthenticated authorization request for {ClientId}", client_id);
-                    return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginUrl(client_id, response_type, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, tenant_id));
+                    // An app's login_hint (OIDC Core 3.1.2.1) is passed on to the login page as given; only
+                    // this redirect carries it. IAM's own log line masks its local part.
+                    if (!string.IsNullOrWhiteSpace(loginHint))
+                        _logger.LogDebug("Authorization request for {ClientId} carries a login hint {LoginHint}", client_id, EmailLogMask.Mask(loginHint));
+                    return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginUrl(client_id, response_type, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, tenant_id, loginHint));
                 }
 
                 var lockoutCheckUser = await _userRepository.GetUserByIdAsync(resolvedUserId);

@@ -111,6 +111,42 @@ No Node process is required on the server at runtime.
 
 Controller route templates omit the `api` segment in code; `GlobalApiRoutePrefixConvention` in `Program.cs` prefixes `api` for all attribute-routed controllers. `/api` is reserved for the HTTP API; the React router redirects mistaken navigations to `/api` back home.
 
+### Email-domain SSO routing
+
+A project can send people with a given email domain to a social sign-in (for example, its own Microsoft Entra entry). Nothing changes for a project that has no domains and leaves the switch off. The routing only advises: the signed-in identity always comes from the provider, and password sign-in stays as the login policy allows.
+
+- **Domains on identity providers.** `POST /api/auth/identity-providers` and `PUT /api/auth/identity-providers/{id}` accept an optional `domains: string[]`. The permissions don't change.
+  - Only `social` providers can have domains. A non-empty list on any other type returns 400 `errors["Domains"]`.
+  - Each entry is trimmed, lower-cased, has one trailing dot removed and is converted to punycode.
+  - An entry is valid only as a host name with at least two labels. Each label has 1–63 characters of `a-z`, `0-9` and `-`. The whole name has at most 253 characters, and the last label is not all digits. So `@`, a scheme, a path, a port, a wildcard, `localhost` and IPv4 addresses are refused.
+  - Each invalid entry returns 400 `errors["Domains[i]"]`. Duplicates are collapsed, keeping the first order. More than 50 distinct domains returns 400 `errors["Domains"]`.
+  - On update, an omitted or `null` list keeps the stored domains, `[]` clears them and a list replaces them.
+  - The domains are written after the provider is saved. If that write fails, the response is a 500 and the provider stays saved; sending the same update again repairs it.
+  - Reads (`GET /api/auth/identity-providers` and `GET /api/auth/identity-providers/{id}`) return `domains` on every provider, `[]` when there are none.
+  - Deleting a provider deletes its domains. Activating or deactivating it keeps them.
+  - The domains live in the project collection `IdentityProviderDomains` (one record per provider id). It has no data access schema, and a domains write follows the provider's own edit permission.
+- **Lookup: `POST /api/auth/login-options/by-email`** (anonymous). The project comes from the usual `x-blocks-key` / `tenant_id`, never from the body, and the query string is ignored.
+  - Body: `{ "email"?: string, "domain"?: string, "client_id"?: string, "oidcClientId"?: string }`. Send exactly one of `email` (its domain is the part after the last `@`) or `domain`, and at most one client id.
+  - `client_id` uses the IAM login page's options for that OIDC client. `oidcClientId` uses an app's own form, narrowed by that client. With neither, the embedded options with the tenant policy apply.
+  - It answers 200 `{ "method": "provider", "providers": [ { "provider", "displayName", "icon", "clientId" } ] }` with the allowed entries whose domains contain the domain exactly, in `ssoInfo` order (oldest first). With no match it answers `{ "method": "password", "providers": [] }`.
+  - Every input error returns 400 `{ "error": "invalid_request", "error_description": "Send exactly one of email or domain with a valid domain, and at most one of client_id or oidcClientId." }`. An unknown or inactive client returns 400 `invalid_client`.
+  - It never reads accounts and never returns a domain list. It is not cached and not rate-limited, and it doesn't depend on the email-first switch.
+- **`POST /api/auth/social/initiate`** (anonymous). Body: `{ "clientId": string, "redirectUri": string, "oidcClientId"?: string, "loginHint"?: string, "prompt"?: string }`.
+  - `clientId` and `redirectUri` are required. It runs the same checks and returns the same errors and response as `GET /api/auth/social/initiate` (`{ authorizationUrl, requirePkce }`).
+  - `loginHint` must be a valid email of at most 254 characters. Otherwise it returns 400 `invalid_request` "loginHint must be a valid email address of at most 254 characters.".
+  - `prompt` accepts only `select_account`. Otherwise it returns 400 `invalid_request` "prompt supports only select_account.".
+  - For Google and Microsoft, `&login_hint=<percent-encoded>` and/or `&prompt=select_account` are added to `authorizationUrl`. Other providers accept both but get neither. The GET takes no hint.
+- **Login hints in the OIDC flow.** `POST /api/oidc/login` takes an optional `login_hint` with `provider_client_id`. It is validated as above (400 `invalid_request` "login_hint must be a valid email address of at most 254 characters."), kept in the OIDC context and sent to Google and Microsoft. "Use a different account" clears it.
+  - `GET /api/oidc/authorize` takes an optional `login_hint` and passes it on, unchecked and percent-encoded, only in the login page URL of an unauthenticated request. Error redirects and restart URLs never carry it.
+- **The email-first switch.** `GET /api/auth/config` returns `emailFirstSignIn` (`false` if never saved). `POST /api/auth/config` accepts `emailFirstSignIn`, and an omitted or `null` value keeps the stored one.
+  - `GET /api/auth/login-options` adds `signIn.oidc.emailFirst`. It is `true` only when all three hold:
+    - the switch and the project's OIDC switch are both on;
+    - the IAM login page offers more than one way to sign in for that client (password and at least one provider entry, or at least two entries);
+    - at least one of its entries has a domain.
+- **Template page.** The OIDC UI template may carry `pages.emailFirst` with `heading`, `emailLabel`, `continueButton`, `providerChoiceHeading`, `signInAnotherWayLink` and `useDifferentEmailLink` (at most 200 characters each), plus `redirectingMessage` and `noMatchMessage` (at most 500 each).
+  - The page and each field are optional. A field that is sent must not be blank (400 `errors["Pages.EmailFirst.<Field>"]`).
+- **Logging.** IAM's own log lines never hold a typed email or hint in full. The local part is masked (`***@example.com`).
+
 ## Role assignment
 
 After the endpoint permission check, organization callers may assign live roles they already
