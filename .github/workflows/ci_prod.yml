@@ -302,6 +302,7 @@ jobs:
       GITOPS_REPO: SELISEdigitalplatforms/AZ-HELM
       VALUES_PATH_PREFIX: clusters/
       GITOPS_PUSH_MODE: pull-request
+      EXTRA_CLUSTER_NAMES: rke2-blocksos-npd
       # GITOPS_BRANCH: "main"
     secrets:
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
@@ -353,6 +354,7 @@ jobs:
       GITOPS_REPO: SELISEdigitalplatforms/AZ-HELM
       VALUES_PATH_PREFIX: clusters/
       GITOPS_PUSH_MODE: pull-request
+      EXTRA_CLUSTER_NAMES: rke2-blocksos-npd
       # GITOPS_BRANCH: "main"
     secrets:
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
