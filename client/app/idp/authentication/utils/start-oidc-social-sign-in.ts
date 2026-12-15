@@ -104,7 +104,9 @@ export async function startOidcSocialSignIn({
       return false;
     }
     if (!res.authorizationUrl) {
-      showErrorToast({ errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.NO_AUTHORIZATION_URL") });
+      showErrorToast({
+        errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.NO_AUTHORIZATION_URL"),
+      });
       return false;
     }
 

@@ -38,7 +38,9 @@ export const SSOSigninCard = ({
 
   const onClickHandler = useCallback(async () => {
     if (!providerConfig.provider)
-      return showErrorToast({ errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.SOMETHING_WENT_WRONG") });
+      return showErrorToast({
+        errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.SOMETHING_WENT_WRONG"),
+      });
 
     // OIDC social login flow
     if (mode === "oidc" && oidcContext) {
@@ -64,11 +66,7 @@ export const SSOSigninCard = ({
 
   return (
     <Button variant="outline" className="w-full gap-2" onClick={onClickHandler} disabled={disabled}>
-      <img
-        src={imageSrc}
-        className="size-5 object-contain"
-        alt={providerConfig.provider}
-      />
+      <img src={imageSrc} className="size-5 object-contain" alt={providerConfig.provider} />
       {(labelMode === "full" || (labelMode === undefined && withLabel)) && (
         <>{t("SSO_SIGNIN_CARD.SIGN_IN_WITH", { provider: providerConfig.label })}</>
       )}
@@ -76,4 +74,3 @@ export const SSOSigninCard = ({
     </Button>
   );
 };
-

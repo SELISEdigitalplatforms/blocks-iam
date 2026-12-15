@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DEFAULT_OIDC_UI_TEMPLATE, normalizeOidcUiTemplate, type IOidcUiTemplate } from "./oidc-ui-template";
+import {
+  DEFAULT_OIDC_UI_TEMPLATE,
+  normalizeOidcUiTemplate,
+  type IOidcUiTemplate,
+} from "./oidc-ui-template";
 import { useOidcUiConfig } from "../hooks/use-oidc-ui-config";
 
 const h = vi.hoisted(() => ({ get: vi.fn() }));
@@ -15,8 +19,12 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
 
 describe("OIDC layout defaults", () => {
   it.each([undefined, null, {}, { showAnimationPanel: undefined }, { showAnimationPanel: null }])(
-    "defaults legacy layout %j to visible", (layout) => {
-      const input = { branding: { brandName: "Legacy tenant" }, layout } as unknown as IOidcUiTemplate;
+    "defaults legacy layout %j to visible",
+    (layout) => {
+      const input = {
+        branding: { brandName: "Legacy tenant" },
+        layout,
+      } as unknown as IOidcUiTemplate;
       const normalized = normalizeOidcUiTemplate(input);
       expect(normalized.layout.showAnimationPanel).toBe(true);
       expect(normalized.branding.brandName).toBe("Legacy tenant");
@@ -24,14 +32,21 @@ describe("OIDC layout defaults", () => {
   );
 
   it.each([true, false])("preserves the explicit value %s", (showAnimationPanel) => {
-    const normalized = normalizeOidcUiTemplate({ ...DEFAULT_OIDC_UI_TEMPLATE, layout: { showAnimationPanel } });
+    const normalized = normalizeOidcUiTemplate({
+      ...DEFAULT_OIDC_UI_TEMPLATE,
+      layout: { showAnimationPanel },
+    });
     expect(normalized.layout.showAnimationPanel).toBe(showAnimationPanel);
     expect(DEFAULT_OIDC_UI_TEMPLATE.layout.showAnimationPanel).toBe(true);
   });
 
   it("keeps the panel visible while configuration loads and when no template is stored", async () => {
     let resolve!: (value: unknown) => void;
-    h.get.mockReturnValue(new Promise(value => { resolve = value; }));
+    h.get.mockReturnValue(
+      new Promise((value) => {
+        resolve = value;
+      }),
+    );
     const { result } = renderHook(() => useOidcUiConfig("layout-loading"), { wrapper });
     expect(result.current.data.template!.layout.showAnimationPanel).toBe(true);
     resolve({ captcha: null, template: null });

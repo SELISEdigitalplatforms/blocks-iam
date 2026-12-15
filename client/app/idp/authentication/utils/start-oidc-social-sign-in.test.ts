@@ -45,8 +45,14 @@ beforeEach(() => {
 
 describe("startOidcSocialSignIn", () => {
   it("asks IAM for the provider's URL for this OIDC request and its own callback", async () => {
-    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://login.microsoftonline.com/authorize" });
-    await startOidcSocialSignIn({ provider: "microsoft", providerClientId: "ms-cid", oidcContext: context });
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://login.microsoftonline.com/authorize",
+    });
+    await startOidcSocialSignIn({
+      provider: "microsoft",
+      providerClientId: "ms-cid",
+      oidcContext: context,
+    });
     expect(h.signinByOidcEmail).toHaveBeenCalledWith({
       provider: "microsoft",
       clientId: "client-1",
@@ -64,14 +70,27 @@ describe("startOidcSocialSignIn", () => {
   });
 
   it("says when the sign-in started on the sign-up page, so no 'No account yet' question is asked", async () => {
-    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://accounts.google.com/o/oauth2/auth" });
-    await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context, intent: "signup" });
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/auth",
+    });
+    await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+      intent: "signup",
+    });
     expect(h.signinByOidcEmail).toHaveBeenCalledWith(expect.objectContaining({ intent: "signup" }));
   });
 
   it("navigates like a link by default (the button's behaviour)", async () => {
-    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://accounts.google.com/o/oauth2/auth" });
-    const leaving = await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context });
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/auth",
+    });
+    const leaving = await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+    });
     expect(leaving).toBe(true);
     expect(h.hrefSpy).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/auth");
     expect(h.replaceSpy).not.toHaveBeenCalled();
@@ -79,7 +98,9 @@ describe("startOidcSocialSignIn", () => {
   });
 
   it("replaces the page in history when asked, so Back skips it", async () => {
-    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://accounts.google.com/o/oauth2/auth" });
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/auth",
+    });
     const leaving = await startOidcSocialSignIn({
       provider: "google",
       providerClientId: "g",
@@ -93,7 +114,12 @@ describe("startOidcSocialSignIn", () => {
 
   it("stays and explains when IAM refuses to start", async () => {
     h.signinByOidcEmail.mockResolvedValue({ error: "invalid_redirect_uri" });
-    const leaving = await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context, replace: true });
+    const leaving = await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+      replace: true,
+    });
     expect(leaving).toBe(false);
     expect(h.showError).toHaveBeenCalledWith({
       errors: "This sign-in option is not set up for this page. Contact your administrator.",
@@ -103,7 +129,11 @@ describe("startOidcSocialSignIn", () => {
 
   it("stays when IAM returns no provider URL", async () => {
     h.signinByOidcEmail.mockResolvedValue({});
-    const leaving = await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context });
+    const leaving = await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+    });
     expect(leaving).toBe(false);
     expect(h.showError).toHaveBeenCalledWith({ errors: "No authorization URL provided." });
   });
@@ -111,7 +141,11 @@ describe("startOidcSocialSignIn", () => {
   it("stays when the request throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     h.signinByOidcEmail.mockRejectedValue(new Error("network"));
-    const leaving = await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context });
+    const leaving = await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+    });
     expect(leaving).toBe(false);
     expect(h.showError).toHaveBeenCalledWith({ errors: "Something went wrong" });
   });

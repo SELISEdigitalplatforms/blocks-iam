@@ -218,7 +218,11 @@ describe("SSOSigninCard", () => {
   it("shows an error toast when the oidc endpoint returns an error", async () => {
     h.signinByOidcEmail.mockResolvedValue({ error: "provider down" });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(h.showError).toHaveBeenCalledWith({ errors: "provider down" }));
@@ -227,7 +231,11 @@ describe("SSOSigninCard", () => {
   it("explains an unregistered provider redirect URI", async () => {
     h.signinByOidcEmail.mockResolvedValue({ error: "invalid_redirect_uri" });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() =>
@@ -241,7 +249,11 @@ describe("SSOSigninCard", () => {
   it("explains an inactive application when the request is refused", async () => {
     h.signinByOidcEmail.mockRejectedValue({ errors: { error: "invalid_client" } });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() =>

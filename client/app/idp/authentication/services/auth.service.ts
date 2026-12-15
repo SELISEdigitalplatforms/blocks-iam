@@ -18,9 +18,7 @@ import {
 import { AUTH_ENDPOINTS } from "../constants/endpoint.constant";
 
 export class AuthService {
-  signinByEmail(
-    payload: ISigninByEmailPayload,
-  ): Promise<ISigninByEmailResponse> {
+  signinByEmail(payload: ISigninByEmailPayload): Promise<ISigninByEmailResponse> {
     if (payload.clientId) {
       sessionStorage.setItem("blocks-auth-client-id", payload.clientId);
     } else {
@@ -110,15 +108,11 @@ export class AuthService {
     );
   }
 
-  activateAccount(
-    payload: IActivateAccountPayload,
-  ): Promise<IActivateAccountResponse> {
+  activateAccount(payload: IActivateAccountPayload): Promise<IActivateAccountResponse> {
     return serviceInstances.idpService.post(AUTH_ENDPOINTS.ACTIVATE_ACCOUNT, payload);
   }
 
-  recoverAccount(
-    payload: IRecoverAccountPayload,
-  ): Promise<IRecoverAccountResponse> {
+  recoverAccount(payload: IRecoverAccountPayload): Promise<IRecoverAccountResponse> {
     return serviceInstances.idpService.post(AUTH_ENDPOINTS.RECOVER, payload);
   }
 
@@ -131,9 +125,7 @@ export class AuthService {
     const url = query
       ? `${AUTH_ENDPOINTS.GET_LOGIN_OPTIONS}?${query}`
       : AUTH_ENDPOINTS.GET_LOGIN_OPTIONS;
-    const headers: Record<string, string> = tenantId
-      ? { "X-Blocks-Key": tenantId }
-      : {};
+    const headers: Record<string, string> = tenantId ? { "X-Blocks-Key": tenantId } : {};
     return serviceInstances.idpService.get(
       url,
       headers,
@@ -161,10 +153,8 @@ export class AuthService {
     intent?: "login" | "signup";
   }): Promise<IOidcLoginResponse> {
     const tenantId = payload.tenantId?.trim();
-    
-    const headers: Record<string, string> = tenantId
-      ? { "X-Blocks-Key": tenantId }
-      : {};
+
+    const headers: Record<string, string> = tenantId ? { "X-Blocks-Key": tenantId } : {};
     return serviceInstances.idpService.post(
       AUTH_ENDPOINTS.OIDC_LOGIN,
       {

@@ -59,9 +59,13 @@ describe("AuthService", () => {
 
       const result = await service.verifyMfa(mockVerifyMfaPayload);
 
-      expect(http.post).toHaveBeenCalledWith(AUTH_ENDPOINTS.OIDC_TOKEN, expect.any(URLSearchParams), {
-        "Content-Type": "application/x-www-form-urlencoded",
-      });
+      expect(http.post).toHaveBeenCalledWith(
+        AUTH_ENDPOINTS.OIDC_TOKEN,
+        expect.any(URLSearchParams),
+        {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+      );
 
       const body = vi.mocked(http.post).mock.calls[0][1] as URLSearchParams;
       expect(body.get("grant_type")).toBe("mfa_code");
@@ -124,7 +128,10 @@ describe("AuthService", () => {
       });
 
       expect(vi.mocked(http.post).mock.calls[0][1]).toEqual(
-        expect.objectContaining({ createOrganizationDuringSignup: true, organizationName: "AJ Org 2" }),
+        expect.objectContaining({
+          createOrganizationDuringSignup: true,
+          organizationName: "AJ Org 2",
+        }),
       );
     });
   });

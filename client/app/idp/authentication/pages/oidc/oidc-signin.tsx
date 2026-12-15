@@ -6,7 +6,10 @@ import { useAuthStore } from "@seliseblocks/genesis-os";
 import { Signin } from "@blocks-idp/authentication/pages/login";
 import { oauthService } from "@blocks-idp/authentication/services/oauth.service";
 import { useOIDCContext } from "@/layouts/oidc-layout";
-import { buildOIDCNavigationUrl, getCurrentOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
+import {
+  buildOIDCNavigationUrl,
+  getCurrentOIDCParams,
+} from "@blocks-idp/authentication/utils/oidc-utils";
 import { OidcLoginForm } from "./oidc-login-form";
 import { OidcAuthShell, OidcFooter } from "./oidc-auth-shell";
 import {
@@ -56,7 +59,14 @@ export const OIDCSignin = () => {
       redirectUri: oidcContext.redirectUri,
       themeColor: oidcContext.themeColor,
     }),
-    [oidcContext.clientId, oidcContext.nonce, oidcContext.redirectUri, oidcContext.scope, oidcContext.state, oidcContext.themeColor],
+    [
+      oidcContext.clientId,
+      oidcContext.nonce,
+      oidcContext.redirectUri,
+      oidcContext.scope,
+      oidcContext.state,
+      oidcContext.themeColor,
+    ],
   );
 
   const isOidcPasswordFlow = window.location.pathname.includes("/oidc/login");
@@ -144,7 +154,15 @@ export const OIDCSignin = () => {
     };
 
     activateSocial();
-  }, [code, navigate, oidcContext.clientId, oidcContext.userName, setAuthenticated, setTokens, state]);
+  }, [
+    code,
+    navigate,
+    oidcContext.clientId,
+    oidcContext.userName,
+    setAuthenticated,
+    setTokens,
+    state,
+  ]);
 
   // `/oidc/login` with no application at all — no client, no return address, no tenant —
   // is reached from a bookmark or an IAM page whose "Sign in" link lost the flow. The

@@ -158,18 +158,21 @@ describe("OIDCSignin", () => {
       },
     };
     renderAt("/oidc/login?client_id=client-1&redirect_uri=https://app/cb");
-    expect(h.shellProps).toEqual(expect.objectContaining({
-      showAnimationPanel: false,
-      heading: "Welcome to Acme",
-      logoUrlLight: "https://example.test/logo-light.svg",
-      logoUrlDark: "https://example.test/logo-dark.svg",
-      brandName: "Acme",
-      theme: OIDC_UI_TEMPLATE_FIXTURE.theme,
-    }));
+    expect(h.shellProps).toEqual(
+      expect.objectContaining({
+        showAnimationPanel: false,
+        heading: "Welcome to Acme",
+        logoUrlLight: "https://example.test/logo-light.svg",
+        logoUrlDark: "https://example.test/logo-dark.svg",
+        brandName: "Acme",
+        theme: OIDC_UI_TEMPLATE_FIXTURE.theme,
+      }),
+    );
   });
 
   describe("loading the page's configuration", () => {
-    const LOGIN_URL = "/oidc/login?client_id=client-1&redirect_uri=https://app/cb&tenant_id=tenant-1";
+    const LOGIN_URL =
+      "/oidc/login?client_id=client-1&redirect_uri=https://app/cb&tenant_id=tenant-1";
 
     beforeEach(() => {
       setPath("/oidc/login");
@@ -319,16 +322,16 @@ describe("OIDCSignin", () => {
     renderAt("/oidc/callback?code=abc&state=xyz");
 
     // Loader while activating.
-    await waitFor(() => expect(h.signinBySSO).toHaveBeenCalledWith({
-      code: "abc",
-      state: "xyz",
-      clientId: "client-1",
-    }));
+    await waitFor(() =>
+      expect(h.signinBySSO).toHaveBeenCalledWith({
+        code: "abc",
+        state: "xyz",
+        clientId: "client-1",
+      }),
+    );
     expect(h.setAuthenticated).toHaveBeenCalled();
     await waitFor(() =>
-      expect(h.navigate).toHaveBeenCalledWith(
-        expect.stringContaining("/oidc/permission?"),
-      ),
+      expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining("/oidc/permission?")),
     );
   });
 
@@ -354,9 +357,7 @@ describe("OIDCSignin", () => {
     h.signinBySSO.mockResolvedValue({ redirect_url: "https://done.example.com" });
     renderAt("/oidc/callback?code=abc&state=xyz");
 
-    await waitFor(() =>
-      expect(window.location.href).toBe("https://done.example.com"),
-    );
+    await waitFor(() => expect(window.location.href).toBe("https://done.example.com"));
   });
 
   it("shows an error toast when social sign-in fails", async () => {

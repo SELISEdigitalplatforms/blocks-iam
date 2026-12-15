@@ -143,7 +143,11 @@ describe("useOidcUiConfig", () => {
       ...OIDC_UI_TEMPLATE_FIXTURE,
       pages: {
         ...OIDC_UI_TEMPLATE_FIXTURE.pages,
-        signup: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.signup, heading: "Create Your KLAX Account", emailSentSubtitle: null },
+        signup: {
+          ...OIDC_UI_TEMPLATE_FIXTURE.pages.signup,
+          heading: "Create Your KLAX Account",
+          emailSentSubtitle: null,
+        },
         forgotPassword: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.forgotPassword, successSubtitle: null },
       },
     };
@@ -156,8 +160,12 @@ describe("useOidcUiConfig", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     const pages = result.current.data.template!.pages;
     expect(pages.signup.heading).toBe("Create Your KLAX Account");
-    expect(pages.signup.emailSentSubtitle).toBe(DEFAULT_OIDC_UI_TEMPLATE.pages.signup.emailSentSubtitle);
-    expect(pages.forgotPassword.successSubtitle).toBe(DEFAULT_OIDC_UI_TEMPLATE.pages.forgotPassword.successSubtitle);
+    expect(pages.signup.emailSentSubtitle).toBe(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.signup.emailSentSubtitle,
+    );
+    expect(pages.forgotPassword.successSubtitle).toBe(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.forgotPassword.successSubtitle,
+    );
   });
 
   it("uses the template returned by the public endpoint", async () => {

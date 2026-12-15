@@ -46,10 +46,11 @@ const OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED = "OIDC_LOGIN_FORM.SELECT_ACCOUNT_FA
 
 const base64UrlEncode = (bytes: Uint8Array) => {
   const binary = String.fromCharCode(...bytes);
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+  const base64 = btoa(binary).replaceAll("+", "-").replaceAll("/", "_");
+  // Base64url drops the trailing "=" padding (at most two characters).
+  let end = base64.length;
+  while (end > 0 && base64[end - 1] === "=") end -= 1;
+  return base64.slice(0, end);
 };
 
 const generatePkcePair = async () => {
@@ -199,9 +200,7 @@ export const OidcLoginForm = ({
   const pageExpired = useSignInPageExpiry(state, !!state && !!redirectUri);
 
   const isAuthenticating =
-    isLoading ||
-    animCtx?.phase === "submitting" ||
-    animCtx?.phase === "succeeded";
+    isLoading || animCtx?.phase === "submitting" || animCtx?.phase === "succeeded";
 
   function shake() {
     if (!formRef.current) return;
@@ -222,11 +221,14 @@ export const OidcLoginForm = ({
     formState: { isValid },
   } = form;
 
-  const googleSiteKey =
-    oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
+  const googleSiteKey = oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
   const captchaType =
     oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
-  const { captcha, code: captchaCode, reset: resetCaptcha } = useCaptcha({
+  const {
+    captcha,
+    code: captchaCode,
+    reset: resetCaptcha,
+  } = useCaptcha({
     siteKey: googleSiteKey,
     type: captchaType,
     generator: oidcUiConfig?.captcha?.generator,
@@ -325,11 +327,8 @@ export const OidcLoginForm = ({
   };
 
   /** Shows why a login the server refused (non-2xx JSON) failed, by its error code. */
-  const showLoginFailure = async (
-    data: OidcLoginResponseBody | null | undefined,
-  ) => {
-    const errorMsg =
-      data?.error_description || data?.message || t("OIDC_LOGIN_FORM.LOGIN_FAILED");
+  const showLoginFailure = async (data: OidcLoginResponseBody | null | undefined) => {
+    const errorMsg = data?.error_description || data?.message || t("OIDC_LOGIN_FORM.LOGIN_FAILED");
     const errorCode = data?.error;
 
     shake();
@@ -378,8 +377,7 @@ export const OidcLoginForm = ({
       } = await ensurePkceState();
 
       // Use provided tenantId; if absent, fallback to configured tenant key when available.
-      const finalTenantId =
-        tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || undefined;
+      const finalTenantId = tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || undefined;
 
       const payload = {
         username: values.username,
@@ -399,7 +397,6 @@ export const OidcLoginForm = ({
         ...(isTokenNeed && captchaCode ? { captcha_code: captchaCode } : {}),
       };
 
- 
       const response = await fetch(AUTH_ENDPOINTS.OIDC_LOGIN, {
         method: "POST",
         headers: {
@@ -441,10 +438,7 @@ export const OidcLoginForm = ({
       }
 
       if (response.ok || response.status === 200) {
-        if (
-          data?.status === "account_selection_required" &&
-          data?.accounts?.length > 0
-        ) {
+        if (data?.status === "account_selection_required" && data?.accounts?.length > 0) {
           animCtx?.resetAnimation();
           setAccounts(data.accounts);
           setIsSelectingAccount(true);
@@ -477,10 +471,7 @@ export const OidcLoginForm = ({
         codeChallengeMethod: effectiveCodeChallengeMethod,
       } = await ensurePkceState();
       const effectiveTenantId =
-        account.tenant_id ||
-        tenantId ||
-        getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") ||
-        "";
+        account.tenant_id || tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || "";
 
       // Continue account selection with the same PKCE challenge to keep flow consistent.
       const response = await authService.selectOidcAccount({
@@ -507,7 +498,7 @@ export const OidcLoginForm = ({
         const errorDesc = error.errors?.error_description;
         const message = Array.isArray(errorDesc)
           ? errorDesc[0]
-          : (errorDesc || errorCode || t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED)) as string;
+          : ((errorDesc || errorCode || t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED)) as string);
         setServerError(message);
       } else {
         setServerError(t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED));
@@ -541,7 +532,17 @@ export const OidcLoginForm = ({
       tenantId,
       returnUrl,
     }),
-    [clientId, redirectUri, scope, state, nonce, activeCodeChallenge, activeCodeChallengeMethod, tenantId, returnUrl],
+    [
+      clientId,
+      redirectUri,
+      scope,
+      state,
+      nonce,
+      activeCodeChallenge,
+      activeCodeChallengeMethod,
+      tenantId,
+      returnUrl,
+    ],
   );
 
   // One provider and nothing else to choose (see autoStartSingleProvider): the only provider.
@@ -644,7 +645,10 @@ export const OidcLoginForm = ({
           className="rounded-lg p-4"
           style={{ background: "var(--danger-soft)", border: "1px solid var(--danger-border)" }}
         >
-          <p className="mb-1 text-sm font-semibold oidc-font-orbitron" style={{ color: "var(--danger)" }}>
+          <p
+            className="mb-1 text-sm font-semibold oidc-font-orbitron"
+            style={{ color: "var(--danger)" }}
+          >
             {loginCopy.activationErrorTitle}
           </p>
           <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }}>
@@ -661,7 +665,10 @@ export const OidcLoginForm = ({
           </button>
           <button
             type="button"
-            onClick={() => { setShowActivationError(false); form.reset(); }}
+            onClick={() => {
+              setShowActivationError(false);
+              form.reset();
+            }}
             className="oidc-sci-fi-btn-outline w-full"
             style={{ opacity: 0.7 }}
           >
@@ -728,7 +735,10 @@ export const OidcLoginForm = ({
                         {...field}
                       />
                     </FormControl>
-                    <FormMessage className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }} />
+                    <FormMessage
+                      className="text-xs oidc-font-rajdhani"
+                      style={{ color: "var(--danger)" }}
+                    />
                   </div>
                 </FormItem>
               )}
@@ -769,16 +779,29 @@ export const OidcLoginForm = ({
                         <button
                           type="button"
                           tabIndex={-1}
-                          onClick={() => setShowPassword(v => !v)}
+                          onClick={() => setShowPassword((v) => !v)}
                           className="absolute right-3 top-1/2 -translate-y-1/2"
-                          style={{ color: "var(--muted)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                          aria-label={showPassword ? t("OIDC_LOGIN_FORM.HIDE_PASSWORD") : t("OIDC_LOGIN_FORM.SHOW_PASSWORD")}
+                          style={{
+                            color: "var(--muted)",
+                            background: "none",
+                            border: "none",
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                          aria-label={
+                            showPassword
+                              ? t("OIDC_LOGIN_FORM.HIDE_PASSWORD")
+                              : t("OIDC_LOGIN_FORM.SHOW_PASSWORD")
+                          }
                         >
                           {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                         </button>
                       </div>
                     </FormControl>
-                    <FormMessage className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }} />
+                    <FormMessage
+                      className="text-xs oidc-font-rajdhani"
+                      style={{ color: "var(--danger)" }}
+                    />
                   </div>
                 </FormItem>
               )}
@@ -789,7 +812,11 @@ export const OidcLoginForm = ({
 
             {/* Inline server error */}
             {serverError && (
-              <p role="alert" className="text-sm" style={{ color: "var(--danger)", fontFamily: "system-ui, sans-serif" }}>
+              <p
+                role="alert"
+                className="text-sm"
+                style={{ color: "var(--danger)", fontFamily: "system-ui, sans-serif" }}
+              >
                 {serverError}
               </p>
             )}
@@ -817,11 +844,11 @@ export const OidcLoginForm = ({
       )}
 
       {showPasswordLogin && showSocialLogin && (
-        <div
-          className="my-2 mt-4 flex items-center gap-3"
-        >
+        <div className="my-2 mt-4 flex items-center gap-3">
           <div className="flex-1 border-t" style={{ borderColor: "var(--border)" }} />
-          <span className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>{loginCopy.ssoSeparatorText}</span>
+          <span className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
+            {loginCopy.ssoSeparatorText}
+          </span>
           <div className="flex-1 border-t" style={{ borderColor: "var(--border)" }} />
         </div>
       )}
@@ -842,7 +869,12 @@ export const OidcLoginForm = ({
             border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--surface))",
           }}
         >
-          <Loader size={18} className="oidc-spin-slow shrink-0" style={{ color: "var(--accent)" }} aria-hidden />
+          <Loader
+            size={18}
+            className="oidc-spin-slow shrink-0"
+            style={{ color: "var(--accent)" }}
+            aria-hidden
+          />
           <span className="text-sm font-semibold" style={{ color: "var(--fg)" }}>
             {/* A tenant's own SSO has no brand name here ("Bring your own SSO" is a setup
                 label), so it gets a generic line. */}
