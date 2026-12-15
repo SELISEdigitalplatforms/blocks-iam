@@ -12,7 +12,8 @@ import {
 
 // blocks-iam#754 (S2 of story blocks-os#409), spec §6.2, §6.4 and §6.6.
 
-const emailOfLength = (length: number) => `${"a".repeat(length - "@example.com".length)}@example.com`;
+const emailOfLength = (length: number) =>
+  `${"a".repeat(length - "@example.com".length)}@example.com`;
 
 describe("isValidEmail (§6.2: the login form's z.email() rule after trimming)", () => {
   it.each(["rafi@selisegroup.com", "  rafi@selisegroup.com  ", "a.b+c@sub.example.org"])(
@@ -156,7 +157,10 @@ describe("classifyLookupError (§6.6, T1)", () => {
     ["403", { status: 403, errors: {} }],
     ["404", { status: 404, errors: {} }],
     ["500", { status: 500, errors: { message: "boom" } }],
-    ["network", { status: 500, errors: { general: "Failed to fetch", message: "Failed to fetch" } }],
+    [
+      "network",
+      { status: 500, errors: { general: "Failed to fetch", message: "Failed to fetch" } },
+    ],
     ["abort", new DOMException("The operation was aborted.", "AbortError")],
     ["a string", "oops"],
     ["null", null],

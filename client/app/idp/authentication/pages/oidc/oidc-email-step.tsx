@@ -297,12 +297,13 @@ export const OidcEmailStep = ({
     defaultValues: { email },
     resolver: zodResolver(schema),
   });
-  const { setError, setFocus } = form;
+  const { setError } = form;
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Focus on the field when the step appears.
   useEffect(() => {
-    setFocus("email");
-  }, [setFocus]);
+    inputRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (invalid) {
@@ -341,6 +342,10 @@ export const OidcEmailStep = ({
                       aria-invalid={!!form.formState.errors.email}
                       readOnly={busy}
                       {...field}
+                      ref={(element) => {
+                        field.ref(element);
+                        inputRef.current = element;
+                      }}
                     />
                   </FormControl>
                   <FormMessage
