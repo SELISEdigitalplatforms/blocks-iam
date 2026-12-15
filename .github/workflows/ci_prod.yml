@@ -288,7 +288,7 @@ jobs:
       always() &&
       needs.initialization.result == 'success' &&
       needs.build-client.result == 'success'
-    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/update-gitops-central.yml@1d905f1dcf42f50bf1761577b1307fd4c6c945bc # main
+    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/update-gitops-central.yml@25a79acede0f1ffbe08ec81269b98177529908d6 # main
     with:
       SERVICE_NAME: ${{ needs.initialization.outputs.service_name }}
       SERVICE_TYPE: "webservice" # Match the service type from build job
@@ -340,7 +340,7 @@ jobs:
       always() &&
       needs.initialization.result == 'success' &&
       needs.build-worker.result == 'success'
-    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/update-gitops-central.yml@1d905f1dcf42f50bf1761577b1307fd4c6c945bc # main
+    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/update-gitops-central.yml@25a79acede0f1ffbe08ec81269b98177529908d6 # main
     with:
       SERVICE_NAME: ${{ needs.initialization.outputs.service_name }}
       SERVICE_TYPE: "worker"
