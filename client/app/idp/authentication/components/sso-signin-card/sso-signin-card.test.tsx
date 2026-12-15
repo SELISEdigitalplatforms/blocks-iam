@@ -111,6 +111,38 @@ describe("SSOSigninCard", () => {
     await waitFor(() => expect(h.hrefSpy).toHaveBeenCalledWith("https://oidc.google/authorize"));
   });
 
+  it("H8: passes the email step's login hint on to the start (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://oidc.google/authorize" });
+    render(
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", redirectUri: "r", tenantId: "t1" }}
+        loginHint="rafi@selisegroup.com"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(h.signinByOidcEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ loginHint: "rafi@selisegroup.com" }),
+      ),
+    );
+  });
+
+  it("C19: without a login hint the start carries none (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://oidc.google/authorize" });
+    render(
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", redirectUri: "r", tenantId: "t1" }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(h.signinByOidcEmail).toHaveBeenCalled());
+    expect(h.signinByOidcEmail.mock.calls[0][0]).not.toHaveProperty("loginHint");
+  });
+
   it.each([
     [undefined, "login"],
     ["signup", "signup"],

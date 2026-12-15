@@ -92,5 +92,15 @@ export const OIDC_UI_TEMPLATE_FIXTURE: IOidcUiTemplate = {
     mfa: { heading: "Verify", submitButton: "Verify", resendButton: "Resend" },
     accountSelector: { heading: "Accounts", subheading: "Choose one" },
     shared: { footerText: "Test footer {year}" },
+    emailFirst: {
+      heading: "Test email first",
+      emailLabel: "Work address",
+      continueButton: "Next step",
+      providerChoiceHeading: "Pick your sign-in",
+      redirectingMessage: "Off to {provider} now",
+      signInAnotherWayLink: "Other ways",
+      useDifferentEmailLink: "Change address",
+      noMatchMessage: "No company sign-in matched.",
+    },
   },
 };

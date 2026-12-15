@@ -121,6 +121,20 @@ export interface IOidcUiTemplate {
     mfa: { heading: string; submitButton: string; resendButton: string | null };
     accountSelector: { heading: string; subheading: string | null; bodyText: string };
     shared: { footerText: string; helpPrompt: string; supportLinkText: string };
+    /**
+     * The login page's email step (shown when the project asks for the email first). In
+     * redirectingMessage, every `{provider}` is replaced by the matched sign-in's name.
+     */
+    emailFirst: {
+      heading: string;
+      emailLabel: string;
+      continueButton: string;
+      providerChoiceHeading: string;
+      redirectingMessage: string;
+      signInAnotherWayLink: string;
+      useDifferentEmailLink: string;
+      noMatchMessage: string;
+    };
   };
 }
 
@@ -363,6 +377,28 @@ export const DEFAULT_OIDC_UI_TEMPLATE: IOidcUiTemplate = {
         footerText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_FOOTER_TEXT"),
         helpPrompt: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_HELP_PROMPT"),
         supportLinkText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_SUPPORT_LINK_TEXT"),
+      },
+      emailFirst: {
+        heading: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.EMAIL_FIRST_HEADING"),
+        emailLabel: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.EMAIL_FIRST_EMAIL_LABEL"),
+        continueButton: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.EMAIL_FIRST_CONTINUE_BUTTON"),
+        providerChoiceHeading: tStatic(
+          IAM_SHARED_MODULE,
+          "OIDC_UI_TEMPLATE.EMAIL_FIRST_PROVIDER_CHOICE_HEADING",
+        ),
+        redirectingMessage: tStatic(
+          IAM_SHARED_MODULE,
+          "OIDC_UI_TEMPLATE.EMAIL_FIRST_REDIRECTING_MESSAGE",
+        ),
+        signInAnotherWayLink: tStatic(
+          IAM_SHARED_MODULE,
+          "OIDC_UI_TEMPLATE.EMAIL_FIRST_SIGN_IN_ANOTHER_WAY_LINK",
+        ),
+        useDifferentEmailLink: tStatic(
+          IAM_SHARED_MODULE,
+          "OIDC_UI_TEMPLATE.EMAIL_FIRST_USE_DIFFERENT_EMAIL_LINK",
+        ),
+        noMatchMessage: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.EMAIL_FIRST_NO_MATCH_MESSAGE"),
       },
     };
   },

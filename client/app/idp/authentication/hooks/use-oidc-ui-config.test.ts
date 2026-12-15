@@ -168,6 +168,40 @@ describe("useOidcUiConfig", () => {
     );
   });
 
+  it("H11, H12: keeps saved email-first texts and fills a missing page or null fields (blocks-iam#754)", async () => {
+    const { emailFirst: _omitted, ...pagesWithoutEmailFirst } = OIDC_UI_TEMPLATE_FIXTURE.pages;
+    vi.mocked(http.get).mockResolvedValueOnce({
+      captcha: null,
+      template: { ...OIDC_UI_TEMPLATE_FIXTURE, pages: pagesWithoutEmailFirst },
+    });
+    const missing = renderHook(() => useOidcUiConfig("tenant-ef-missing"), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(missing.result.current.isSuccess).toBe(true));
+    expect(missing.result.current.data.template!.pages.emailFirst).toEqual(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.emailFirst,
+    );
+
+    vi.mocked(http.get).mockResolvedValueOnce({
+      captcha: null,
+      template: {
+        ...OIDC_UI_TEMPLATE_FIXTURE,
+        pages: {
+          ...OIDC_UI_TEMPLATE_FIXTURE.pages,
+          emailFirst: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.emailFirst, heading: null },
+        },
+      },
+    });
+    const partial = renderHook(() => useOidcUiConfig("tenant-ef-partial"), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(partial.result.current.isSuccess).toBe(true));
+    const emailFirst = partial.result.current.data.template!.pages.emailFirst;
+    expect(emailFirst.heading).toBe("Sign in");
+    expect(emailFirst.continueButton).toBe("Next step");
+    expect(emailFirst.redirectingMessage).toBe("Off to {provider} now");
+  });
+
   it("uses the template returned by the public endpoint", async () => {
     const customTemplate = {
       ...OIDC_UI_TEMPLATE_FIXTURE,

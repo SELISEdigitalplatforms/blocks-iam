@@ -6,7 +6,7 @@ import {
   FormMessage,
 } from "@/components/ui-kits/form/form";
 import { getRuntimeEnv } from "@/lib/runtime-env";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "react-router";
 import { z } from "zod";
@@ -26,6 +26,7 @@ import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
 import { useSignInPageExpiry } from "@blocks-idp/authentication/hooks/use-sign-in-page-expiry";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
 import { SsoSignin } from "@blocks-idp/authentication/pages/login/sso-signin";
+import type { LoginOption } from "@blocks-idp/authentication/models/auth.model";
 import { sha256 } from "js-sha256";
 import { OidcAccountInfo, OidcAccountSelector } from "./oidc-account-selector";
 import { useOidcAuthAnimation } from "./oidc-auth-shell";
@@ -39,6 +40,13 @@ import {
 } from "@blocks-idp/authentication/utils/start-oidc-social-sign-in";
 import { ArrowRight, Eye, EyeOff, Loader } from "lucide-react";
 import { OidcAppHandoff } from "./oidc-app-handoff";
+import {
+  EmailFirstLink,
+  OidcEmailFirstViews,
+  emailFirstHeading,
+  useEmailFirstFlow,
+} from "./oidc-email-step";
+import { toLoginHint } from "@blocks-idp/authentication/utils/email-first.util";
 import { isAppRedirectUrl, navigateToSameOrigin, navigateToUrl } from "@/lib/utils";
 import { useT, type TFunction } from "@seliseblocks/genesis-os/i18n";
 
@@ -129,6 +137,13 @@ interface OidcLoginFormProps {
    * device flow, or a second time for the same sign-in request. Off unless the caller opts in.
    */
   autoStartSingleProvider?: boolean;
+  /**
+   * `login_hint` from the page URL. Used only when the project asks for the email first: a valid
+   * one is looked up as if typed (once per sign-in request), else ignored.
+   */
+  loginHint?: string;
+  /** The shell heading for the email step's current view; undefined for the login page's own. */
+  onHeadingChange?: (heading: string | undefined) => void;
 }
 
 /** One automatic start per sign-in request: the request this tab last started one for. */
@@ -162,6 +177,8 @@ export const OidcLoginForm = ({
   tenantId,
   initialError,
   autoStartSingleProvider = false,
+  loginHint,
+  onHeadingChange,
 }: OidcLoginFormProps) => {
   const { t } = useT("iam.oidc");
   const loginFormSchema = useMemo(() => buildOidcLoginFormSchema(t), [t]);
@@ -545,9 +562,14 @@ export const OidcLoginForm = ({
     ],
   );
 
+  // The email step (blocks-iam#754): only when IAM says it can change the outcome (rule 10).
+  // Decided once the options are in; with it, the page never starts the only provider by itself.
+  const emailFirst = !isOptionsLoading && loginOption?.signIn?.oidc?.emailFirst === true;
+
   // One provider and nothing else to choose (see autoStartSingleProvider): the only provider.
   const onlyProvider =
     autoStartSingleProvider &&
+    !emailFirst &&
     !pageExpired &&
     !isOptionsLoading &&
     !!loginOption &&
@@ -589,6 +611,42 @@ export const OidcLoginForm = ({
     });
   }, [autoStartProviderId, autoStartProviderClientId, autoStartAttempt, ssoContext]);
 
+  const emailFlow = useEmailFirstFlow({
+    enabled: emailFirst,
+    clientId,
+    tenantId,
+    loginHint,
+    hintBlocked: !!initialError || pageExpired,
+    hintAlreadyStarted: attemptBeforeThisPage === autoStartAttempt,
+    recordHintStart: () => recordAutoStartAttempt(autoStartAttempt),
+    ssoContext,
+    showPasswordLogin,
+    onStep2: (email) => {
+      if (showPasswordLogin) form.setValue("username", email);
+    },
+  });
+  const emailView = emailFirst ? emailFlow.state.view : undefined;
+  const emailFirstCopy = oidcUiConfig?.template?.pages.emailFirst;
+  const shellHeading = emailFirstHeading(emailView, emailFirstCopy);
+  const reportedHeadingRef = useRef<string | undefined>(undefined);
+  const step2ProvidersRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (reportedHeadingRef.current === shellHeading) return;
+    reportedHeadingRef.current = shellHeading;
+    onHeadingChange?.(shellHeading);
+  }, [shellHeading, onHeadingChange]);
+
+  // Step 2 of the email step: on to the password when the email is filled in, else the first provider.
+  useEffect(() => {
+    if (emailView !== "step2") return;
+    if (!showPasswordLogin) {
+      step2ProvidersRef.current?.querySelector("button")?.focus();
+      return;
+    }
+    form.setFocus(form.getValues("username") ? "password" : "username");
+  }, [emailView, showPasswordLogin, form]);
+
   if (appHandoffUrl) return <OidcAppHandoff url={appHandoffUrl} />;
 
   if (!oidcUiConfig?.template) return null;
@@ -597,7 +655,7 @@ export const OidcLoginForm = ({
   // Which methods to draw is the server's answer, so none is drawn before it arrives: drawing
   // the password form first and removing it once a social-only answer lands reads as a blink.
   // OIDCSignin normally has both answers cached before this form mounts.
-  if (isOptionsLoading) {
+  if (isOptionsLoading || (emailView === "busy" && emailFlow.state.fromHint)) {
     return <OidcLoginFormSkeleton />;
   }
 
@@ -679,24 +737,67 @@ export const OidcLoginForm = ({
     );
   }
 
+  const dialogs = showPageExpired ? (
+    <OidcErrorDialog
+      title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
+      message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
+      actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
+      onAction={backToApplication}
+    />
+  ) : (
+    roundTripError && (
+      <OidcErrorDialog
+        title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
+        message={roundTripError}
+        actionLabel={loginCopy.backToLoginButton}
+        onAction={leaveToApplication}
+      />
+    )
+  );
+
+  const signupLine = isSignUpEnabled && (
+    <OidcSignupLine
+      tenantId={tenantId}
+      prompt={loginCopy.signupPrompt}
+      linkText={loginCopy.signupLink}
+    />
+  );
+
+  // The email step's own views (step 1, the redirect and the choice); step 2 is the form below.
+  if (emailView && emailView !== "step2" && emailFirstCopy) {
+    return (
+      <>
+        {dialogs}
+        <OidcEmailFirstViews
+          flow={emailFlow}
+          copy={emailFirstCopy}
+          ssoContext={ssoContext}
+          signupLine={signupLine}
+        />
+      </>
+    );
+  }
+
+  const isEmailFirstStep2 = emailView === "step2" && !!emailFirstCopy;
+  // "Use a different email" on step 2: back to step 1 with the email as it now stands.
+  const useDifferentEmail = () => {
+    const typed = showPasswordLogin ? form.getValues("username").trim() : "";
+    form.setValue("password", "");
+    form.clearErrors();
+    setServerError(null);
+    emailFlow.useDifferentEmail(typed || emailFlow.state.email);
+  };
+
   return (
     <>
-      {showPageExpired ? (
-        <OidcErrorDialog
-          title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
-          message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
-          actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
-          onAction={backToApplication}
-        />
-      ) : (
-        roundTripError && (
-          <OidcErrorDialog
-            title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
-            message={roundTripError}
-            actionLabel={loginCopy.backToLoginButton}
-            onAction={leaveToApplication}
-          />
-        )
+      {dialogs}
+
+      {isEmailFirstStep2 && (
+        <div className="mb-4">
+          <EmailFirstLink onClick={useDifferentEmail}>
+            {emailFirstCopy.useDifferentEmailLink}
+          </EmailFirstLink>
+        </div>
       )}
 
       {noSignInMethod && (
@@ -885,7 +986,25 @@ export const OidcLoginForm = ({
         </div>
       )}
 
-      {showSocialLogin && (
+      {isEmailFirstStep2 && emailFlow.state.noMatch && (
+        <p className="mb-4 text-sm" style={{ color: "var(--muted)" }} role="status">
+          {emailFirstCopy.noMatchMessage}
+        </p>
+      )}
+
+      {showSocialLogin && isEmailFirstStep2 && (
+        <div ref={step2ProvidersRef} className="contents">
+          <EmailFirstSsoSignin
+            control={form.control}
+            showPasswordLogin={showPasswordLogin}
+            stepOneEmail={emailFlow.state.email}
+            loginOption={loginOption}
+            oidcContext={ssoContext}
+          />
+        </div>
+      )}
+
+      {showSocialLogin && !isEmailFirstStep2 && (
         <SsoSignin
           loginOption={loginOption}
           mode="oidc"
@@ -894,28 +1013,59 @@ export const OidcLoginForm = ({
         />
       )}
 
-      {isSignUpEnabled && (
-        <div className="mt-4">
-          <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
-            {loginCopy.signupPrompt}{" "}
-            <Link
-              to={
-                tenantId
-                  ? `/oidc/signup/${encodeURIComponent(tenantId)}${
-                      buildOIDCNavigationUrl("/oidc/signup").includes("?")
-                        ? `?${buildOIDCNavigationUrl("/oidc/signup").split("?")[1]}`
-                        : ""
-                    }`
-                  : "/oidc/signup"
-              }
-              className="oidc-sci-fi-link"
-              style={{ fontSize: "0.75rem" }}
-            >
-              {loginCopy.signupLink}
-            </Link>
-          </p>
-        </div>
-      )}
+      {signupLine}
     </>
+  );
+};
+
+/** The login page's "create an account" line. The link keeps the sign-in request, never an email. */
+const OidcSignupLine = ({
+  tenantId,
+  prompt,
+  linkText,
+}: {
+  tenantId?: string;
+  prompt: string;
+  linkText: string;
+}) => {
+  const signupUrl = buildOIDCNavigationUrl("/oidc/signup");
+  const signupQuery = signupUrl.includes("?") ? `?${signupUrl.split("?")[1]}` : "";
+  const to = tenantId
+    ? `/oidc/signup/${encodeURIComponent(tenantId)}${signupQuery}`
+    : "/oidc/signup";
+  return (
+    <div className="mt-4">
+      <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
+        {prompt}{" "}
+        <Link to={to} className="oidc-sci-fi-link" style={{ fontSize: "0.75rem" }}>
+          {linkText}
+        </Link>
+      </p>
+    </div>
+  );
+};
+
+/**
+ * Step 2's provider buttons: today's one button per kind, each sending the email as `login_hint`
+ * (T4): the email field's value when the password form shows and it is valid, else step 1's.
+ * Its own component, so typing in the email field re-renders only these buttons.
+ */
+const EmailFirstSsoSignin = ({
+  control,
+  showPasswordLogin,
+  stepOneEmail,
+  loginOption,
+  oidcContext,
+}: {
+  control: Control<OidcLoginFormValues>;
+  showPasswordLogin: boolean;
+  stepOneEmail: string;
+  loginOption: LoginOption;
+  oidcContext: OidcSocialSignInContext;
+}) => {
+  const typed = useWatch({ control, name: "username" });
+  const hint = (showPasswordLogin && toLoginHint(typed)) || toLoginHint(stepOneEmail);
+  return (
+    <SsoSignin loginOption={loginOption} mode="oidc" oidcContext={oidcContext} loginHint={hint} />
   );
 };

@@ -238,4 +238,100 @@ describe("AuthService", () => {
       );
     });
   });
+  // ─── getLoginOptionsByEmail (blocks-iam#754, H2, AC12, D20) ─────────────────
+  describe("getLoginOptionsByEmail", () => {
+    it("POSTs the email and client id in the body with the page's project key and no root key", async () => {
+      vi.mocked(http.post).mockResolvedValue({ method: "password", providers: [] });
+      const signal = new AbortController().signal;
+      const result = await service.getLoginOptionsByEmail({
+        email: "rafi@selisegroup.com",
+        clientId: "app-1",
+        tenantId: "proj-1",
+        signal,
+      });
+      expect(result).toEqual({ method: "password", providers: [] });
+      expect(http.post).toHaveBeenCalledTimes(1);
+      expect(http.post).toHaveBeenCalledWith(
+        "/api/auth/login-options/by-email",
+        { email: "rafi@selisegroup.com", client_id: "app-1" },
+        { "X-Blocks-Key": "proj-1" },
+        { skipBlocksKey: true, signal },
+      );
+    });
+
+    it("without a tenant sends no explicit key and keeps the client's default key, still with the signal", async () => {
+      vi.mocked(http.post).mockResolvedValue({ method: "password", providers: [] });
+      const signal = new AbortController().signal;
+      await service.getLoginOptionsByEmail({ email: "a@b.co", clientId: "app-1", signal });
+      expect(http.post).toHaveBeenCalledWith(
+        AUTH_ENDPOINTS.GET_LOGIN_OPTIONS_BY_EMAIL,
+        { email: "a@b.co", client_id: "app-1" },
+        {},
+        { signal },
+      );
+    });
+
+    it("never puts the email in the URL", async () => {
+      vi.mocked(http.post).mockResolvedValue({ method: "password", providers: [] });
+      await service.getLoginOptionsByEmail({ email: "a@b.co", clientId: "c", tenantId: "t" });
+      const [url] = vi.mocked(http.post).mock.calls[0];
+      expect(url).not.toContain("a@b.co");
+      expect(url).not.toContain("?");
+    });
+  });
+
+  // ─── signinByOidcEmail (login_hint, blocks-iam#754, H3, H8, C19) ────────────
+  describe("signinByOidcEmail", () => {
+    const basePayload = {
+      provider: "microsoft",
+      clientId: "app-1",
+      redirectUri: "https://app.example/cb",
+      scope: "openid",
+      state: "s1",
+      nonce: "n1",
+      code_challenge: "cc",
+      code_challenge_method: "S256",
+      tenantId: "proj-1",
+      provider_client_id: "ms-a",
+      provider_redirect_uri: "https://iam.example/oidc/microsoft/callback/proj-1",
+    };
+    const todaysBody = {
+      provider: "microsoft",
+      client_id: "app-1",
+      redirect_uri: "https://app.example/cb",
+      scope: "openid",
+      state: "s1",
+      nonce: "n1",
+      code_challenge: "cc",
+      code_challenge_method: "S256",
+      tenant_id: "proj-1",
+      provider_client_id: "ms-a",
+      provider_redirect_uri: "https://iam.example/oidc/microsoft/callback/proj-1",
+    };
+    const options = { absoluteUrl: true, skipTokenRotation: true, skipBlocksKey: true };
+
+    it("C19: without a login hint the body has exactly today's keys", async () => {
+      vi.mocked(http.post).mockResolvedValue({ authorizationUrl: "https://p" });
+      await service.signinByOidcEmail(basePayload);
+      expect(http.post).toHaveBeenCalledWith(
+        AUTH_ENDPOINTS.OIDC_LOGIN,
+        todaysBody,
+        { "X-Blocks-Key": "proj-1" },
+        options,
+      );
+      const body = vi.mocked(http.post).mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(body)).not.toContain("login_hint");
+    });
+
+    it("H3, H8: adds login_hint to the body when a hint is given", async () => {
+      vi.mocked(http.post).mockResolvedValue({ authorizationUrl: "https://p" });
+      await service.signinByOidcEmail({ ...basePayload, loginHint: "rafi@selisegroup.com" });
+      expect(http.post).toHaveBeenCalledWith(
+        AUTH_ENDPOINTS.OIDC_LOGIN,
+        { ...todaysBody, login_hint: "rafi@selisegroup.com" },
+        { "X-Blocks-Key": "proj-1" },
+        options,
+      );
+    });
+  });
 });

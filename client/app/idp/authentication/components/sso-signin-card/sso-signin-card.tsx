@@ -22,6 +22,8 @@ type SSOSigninCardProps = {
   disabled?: boolean;
   // Where the button sits: the sign-up page sends "signup", so a new account is created without asking.
   intent?: SsoSignInIntent;
+  // The email the user gave the IAM login page's email step, passed on as `login_hint`.
+  loginHint?: string;
 };
 
 export const SSOSigninCard = ({
@@ -32,6 +34,7 @@ export const SSOSigninCard = ({
   oidcContext,
   disabled = false,
   intent = "login",
+  loginHint,
 }: SSOSigninCardProps) => {
   const { t } = useT(IAM_SHARED_MODULE);
   const { resolvedTheme } = useTheme();
@@ -49,6 +52,7 @@ export const SSOSigninCard = ({
         providerClientId: providerConfig.clientId,
         oidcContext,
         intent,
+        ...(loginHint && { loginHint }),
       });
       return;
     }
@@ -56,7 +60,7 @@ export const SSOSigninCard = ({
     // No OIDC request on this page, so there is nothing for the provider callback to return
     // to. IAM's own /login starts one and shows these same buttons inside it.
     window.location.href = "/login";
-  }, [mode, providerConfig, oidcContext, intent]);
+  }, [mode, providerConfig, oidcContext, intent, loginHint]);
 
   const imageSrc = useMemo(() => {
     return resolvedTheme === "light"

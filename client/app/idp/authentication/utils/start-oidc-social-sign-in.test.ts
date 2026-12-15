@@ -44,6 +44,29 @@ beforeEach(() => {
 });
 
 describe("startOidcSocialSignIn", () => {
+  it("H3, H8: sends the email step's login hint with the start (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://login.microsoftonline.com/authorize",
+    });
+    await startOidcSocialSignIn({
+      provider: "microsoft",
+      providerClientId: "ms-cid",
+      oidcContext: context,
+      loginHint: "rafi@selisegroup.com",
+    });
+    expect(h.signinByOidcEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ provider_client_id: "ms-cid", loginHint: "rafi@selisegroup.com" }),
+    );
+  });
+
+  it("C19: without a hint the start's payload has no loginHint key (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://login.microsoftonline.com/authorize",
+    });
+    await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context });
+    expect(h.signinByOidcEmail.mock.calls[0][0]).not.toHaveProperty("loginHint");
+  });
+
   it("asks IAM for the provider's URL for this OIDC request and its own callback", async () => {
     h.signinByOidcEmail.mockResolvedValue({
       authorizationUrl: "https://login.microsoftonline.com/authorize",

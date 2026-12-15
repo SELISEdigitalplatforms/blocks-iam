@@ -28,6 +28,8 @@ export const AUTH_ENDPOINTS = {
   OIDC_ACCOUNT_LINKS: `/api/oidc/account-links`,
   TOKEN_EXCHANGE: `/api/token/exchange`,
   GET_LOGIN_OPTIONS: `/api/auth/login-options`,
+  // The IAM login page's email step: the provider entries that serve an email's domain (POST, body only).
+  GET_LOGIN_OPTIONS_BY_EMAIL: `/api/auth/login-options/by-email`,
   SIGNUP: `/api/auth/signup`,
   ACTIVATE_ACCOUNT: `/api/iam/users/activate`,
 } as const;
