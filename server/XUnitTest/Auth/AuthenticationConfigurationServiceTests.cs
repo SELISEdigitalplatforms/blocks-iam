@@ -840,5 +840,122 @@ namespace XUnitTest.Auth
             result.IsSuccess.Should().BeTrue();
             saved!.AccountActionBaseUrl.Should().Be("https://app.example.com");
         }
+
+        // ---------- #753 §6.7: EmailFirstSignIn (H13, cc 16, cc 17) ----------
+
+        [Theory]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        [InlineData(true, false)]
+        [InlineData(false, false)]
+        public async Task H13_GetAuthenticationConfig_ReturnsEmailFirstSignInAsStored_WhateverIsOidcEnabledSays(bool stored, bool oidcEnabled)
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync())
+                .ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId(), IsOidcEnabled = oidcEnabled });
+            _repo.Setup(r => r.GetEmailFirstSignInAsync()).ReturnsAsync(stored);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().GetAuthenticationConfigAsync();
+
+            var value = ((OkObjectResult)result).Value!;
+            value.GetType().GetProperty("EmailFirstSignIn")!.GetValue(value).Should().Be(stored);
+            value.GetType().GetProperty("IsOidcEnabled")!.GetValue(value).Should().Be(oidcEnabled);
+            _repo.Verify(r => r.GetEmailFirstSignInAsync(), Times.Once);
+        }
+
+        [Fact]
+        public async Task H13_GetAuthenticationConfig_NeverSaved_IsFalse_InCamelCaseJson()
+        {
+            // The repository reads an unsaved switch as false (spec §6.7); the field is a plain boolean on the wire.
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _repo.Setup(r => r.GetEmailFirstSignInAsync()).ReturnsAsync(false);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().GetAuthenticationConfigAsync();
+
+            System.Text.Json.JsonSerializer.Serialize(((OkObjectResult)result).Value, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+                .Should().Contain("\"emailFirstSignIn\":false");
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task H13_Update_PersistsEmailFirstSignIn_WithItsOwnWrite_AfterTheMainUpdate(bool value)
+        {
+            var current = new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() };
+            var order = new List<string>();
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.UpdateAuthenticationConfigurationAsync(It.IsAny<IdentityConfiguration>()))
+                .Callback(() => order.Add("main"))
+                .Returns(Task.CompletedTask);
+            _repo.Setup(r => r.UpdateEmailFirstSignInAsync(It.IsAny<ObjectId>(), It.IsAny<bool>()))
+                .Callback(() => order.Add("emailFirst"))
+                .Returns(Task.CompletedTask);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true,
+                EmailFirstSignIn = value
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateEmailFirstSignInAsync(current.ItemId, value), Times.Once);
+            _repo.Verify(r => r.UpdateEmailFirstSignInAsync(It.IsAny<ObjectId>(), It.IsAny<bool>()), Times.Once);
+            order.Should().Equal("main", "emailFirst");
+        }
+
+        [Fact]
+        public async Task H13_Update_WithoutEmailFirstSignIn_NeverWritesIt()
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() });
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = "507f1f77bcf86cd799439011",
+                IsOidcEnabled = true,
+                EmailFirstSignIn = null
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateEmailFirstSignInAsync(It.IsAny<ObjectId>(), It.IsAny<bool>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task H13_EmailFirstSignIn_SaveThenGet_RoundTrips_AndAnUnrelatedSaveKeepsIt()
+        {
+            bool? storedValue = null;
+            var current = new IdentityConfiguration { ItemId = ObjectId.GenerateNewId() };
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.UpdateEmailFirstSignInAsync(current.ItemId, It.IsAny<bool>()))
+                .Callback<ObjectId, bool>((_, v) => storedValue = v)
+                .Returns(Task.CompletedTask);
+            _repo.Setup(r => r.GetEmailFirstSignInAsync()).ReturnsAsync(() => storedValue ?? false);
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant?)null);
+            var service = Create();
+
+            var before = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
+            before.GetType().GetProperty("EmailFirstSignIn")!.GetValue(before).Should().Be(false);
+
+            await service.UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true,
+                EmailFirstSignIn = true
+            });
+            // cc 17: a later save that omits the switch keeps it.
+            await service.UpdateAuthenticationConfigAsync(new UpdateAuthenticationConfigurationRequest
+            {
+                ItemId = current.ItemId.ToString(),
+                IsOidcEnabled = true
+            });
+
+            var after = ((OkObjectResult)await service.GetAuthenticationConfigAsync()).Value!;
+            after.GetType().GetProperty("EmailFirstSignIn")!.GetValue(after).Should().Be(true);
+            _repo.Verify(r => r.UpdateEmailFirstSignInAsync(It.IsAny<ObjectId>(), It.IsAny<bool>()), Times.Once);
+        }
     }
 }

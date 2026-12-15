@@ -1,4 +1,6 @@
 using Authentication.DomainService.Dtos;
+using Authentication.DomainService.Authentication.EmailDomainRouting;
+using Authentication.DomainService.Authentication.RequestModel;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.Utilities;
 using Authentication.DomainService.Entities;
@@ -620,13 +622,7 @@ namespace Authentication.DomainService.Authentication
 
             // Return only metadata, NOT authorization URLs
             var ssoInfo = socialProviders.Any()
-                          ? socialProviders.Select(provider => new
-                          {
-                              provider = provider.Provider,
-                              displayName = provider.DisplayName,
-                              icon = provider.Provider, // Can be URL or icon name
-                              clientId = provider.ClientId,
-                          }).ToList()
+                          ? socialProviders.Select(SsoInfoItem.From).ToList()
                           : null;
 
 
@@ -651,9 +647,123 @@ namespace Authentication.DomainService.Authentication
                 SignIn = new
                 {
                     Embedded = new { byPlace.Embedded.Password, byPlace.Embedded.Social },
-                    Oidc = new { byPlace.Oidc.Password, byPlace.Oidc.Social }
+                    Oidc = new { byPlace.Oidc.Password, byPlace.Oidc.Social, EmailFirst = await IsEmailFirstAsync(byPlace.Oidc) }
                 }
             });
+        }
+
+        /// <summary>
+        /// One item of <c>ssoInfo</c>: metadata only, never an authorization URL. Shared by <c>login-options</c>
+        /// and the email lookup, so both list a provider entry exactly the same way.
+        /// </summary>
+        private sealed record SsoInfoItem(
+            [property: System.Text.Json.Serialization.JsonPropertyName("provider")] string Provider,
+            [property: System.Text.Json.Serialization.JsonPropertyName("displayName")] string? DisplayName,
+            [property: System.Text.Json.Serialization.JsonPropertyName("icon")] string Icon,
+            [property: System.Text.Json.Serialization.JsonPropertyName("clientId")] string ClientId)
+        {
+            public static SsoInfoItem From(IdentityProvider provider) =>
+                new(provider.Provider, provider.DisplayName, provider.Provider /* Can be URL or icon name */, provider.ClientId);
+        }
+
+        /// <summary>
+        /// Whether the IAM login page asks for the email first (<c>signIn.oidc.emailFirst</c>): (a) the project's
+        /// switch and its OIDC switch are both on, (c) the page offers more than one way to sign in, counting
+        /// provider entries, not kinds, and (b) at least one of its entries has a domain. (b) is asked last,
+        /// so a project with the switch off costs one configuration read and no domains query.
+        /// </summary>
+        private async Task<bool> IsEmailFirstAsync(LoginOptions oidc)
+        {
+            var state = await _authenticationRepository.GetEmailFirstSignInStateAsync();
+            if (state is not { EmailFirstSignIn: true, IsOidcEnabled: true })
+                return false;
+
+            var entries = oidc.Providers.Count;
+            var moreThanOneWay = (oidc.Password && entries >= 1) || entries >= 2;
+            if (!moreThanOneWay)
+                return false;
+
+            return await _authenticationRepository.AnyIdentityProviderHasDomainsAsync(oidc.Providers.Select(p => p.ItemId).ToList());
+        }
+
+        private const string LookupInvalidRequestMessage =
+            "Send exactly one of email or domain with a valid domain, and at most one of client_id or oidcClientId.";
+
+        /// <summary>
+        /// <c>POST auth/login-options/by-email</c>: the provider entries the place and client allow (as
+        /// <c>login-options</c> lists them in <c>ssoInfo</c>, oldest first) whose domains contain the email's
+        /// domain exactly. Never reads accounts, so the answer is the same whether an account exists or not;
+        /// never returns a domain list; not cached; not governed by the email-first switch or OIDC switch.
+        /// </summary>
+        public async Task<IActionResult> GetLoginOptionsByEmailAsync(LoginOptionsByEmailRequest? request)
+        {
+            if (request == null || !TryReadLookupDomain(request, out var domain))
+                return new BadRequestObjectResult(new { error = LoginHintRules.InvalidRequest, error_description = LookupInvalidRequestMessage });
+
+            var target = await ResolveLookupTargetAsync(request.ClientId, request.OidcClientId);
+            if (target.Refusal != null)
+                return target.Refusal;
+
+            var allowed = (await _loginPolicy.GetOptionsByPlaceAsync(target.Client)).For(target.Channel).Providers;
+            var matching = allowed.Count == 0
+                ? []
+                : await _authenticationRepository.GetIdentityProviderIdsWithDomainAsync(allowed.Select(p => p.ItemId).ToList(), domain)
+                  ?? [];
+            var providers = allowed.Where(p => matching.Contains(p.ItemId)).Select(SsoInfoItem.From).ToList();
+
+            _logger.LogDebug("Login options by email for domain {Domain}: {MatchCount} match(es)", domain, providers.Count);
+
+            return new OkObjectResult(new { method = providers.Count > 0 ? "provider" : "password", providers });
+        }
+
+        /// <summary>
+        /// Exactly one of email or domain, at most one client id, and a valid domain: the part after the
+        /// last '@' of the email, or the domain as given, normalised. The local part is never used.
+        /// </summary>
+        private static bool TryReadLookupDomain(LoginOptionsByEmailRequest request, out string domain)
+        {
+            domain = string.Empty;
+            var hasEmail = !string.IsNullOrWhiteSpace(request.Email);
+            var hasDomain = !string.IsNullOrWhiteSpace(request.Domain);
+            if (hasEmail == hasDomain)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(request.ClientId) && !string.IsNullOrWhiteSpace(request.OidcClientId))
+                return false;
+
+            string raw;
+            if (hasEmail)
+            {
+                var at = request.Email!.LastIndexOf('@');
+                if (at < 0)
+                    return false;
+                raw = request.Email[(at + 1)..];
+            }
+            else
+            {
+                raw = request.Domain!;
+            }
+
+            return EmailDomainNormalizer.TryNormalize(raw, out domain);
+        }
+
+        /// <summary>
+        /// client_id: the IAM login page's options for that client, which must exist and be active (stricter
+        /// than <c>login-options</c>, so a wrong project fails instead of answering with its providers).
+        /// oidcClientId: an app's own form, narrowed by that client. Neither: the embedded options.
+        /// </summary>
+        private async Task<LoginOptionsTarget> ResolveLookupTargetAsync(string? oidcClientId, string? appClientId)
+        {
+            if (!string.IsNullOrWhiteSpace(oidcClientId))
+            {
+                var client = await _authenticationRepository.GetOidcClientRegistrationAsync(oidcClientId);
+                return client is { IsActive: true }
+                    ? new LoginOptionsTarget(LoginChannel.Oidc, client, null)
+                    : new LoginOptionsTarget(LoginChannel.Oidc, null, UnknownAppClient());
+            }
+
+            var (appClient, refused) = await ResolveAppClientAsync(appClientId);
+            return new LoginOptionsTarget(LoginChannel.Embedded, appClient, refused ? UnknownAppClient() : null);
         }
 
         /// <summary>
@@ -661,7 +771,30 @@ namespace Authentication.DomainService.Authentication
         /// Standard OAuth 2.0 Authorization Code flow initialization. An app that names its OIDC client
         /// (appClientId) is held to that client's sign-in rules as well; naming none changes nothing.
         /// </summary>
-        public async Task<IActionResult> GetSocialAuthorizationUrlAsync(string clientId, string redirectUri, string? appClientId = null)
+        public Task<IActionResult> GetSocialAuthorizationUrlAsync(string clientId, string redirectUri, string? appClientId = null) =>
+            StartSocialAuthorizationAsync(clientId, redirectUri, appClientId, loginHint: null, prompt: null);
+
+        /// <summary>
+        /// <c>POST auth/social/initiate</c>: the GET's checks, errors and response, plus an optional login hint
+        /// and <c>prompt=select_account</c>, both validated before anything is read or cached, and appended for
+        /// Google and Microsoft only. The cached state never holds the hint.
+        /// </summary>
+        public Task<IActionResult> InitiateSocialAuthenticationAsync(InitiateSocialAuthenticationRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (!LoginHintRules.IsValidHint(request.LoginHint))
+                return Task.FromResult<IActionResult>(HintInvalidRequest(LoginHintRules.InvalidLoginHintMessage));
+
+            if (!LoginHintRules.IsValidPrompt(request.Prompt))
+                return Task.FromResult<IActionResult>(HintInvalidRequest(LoginHintRules.InvalidPromptMessage));
+
+            return StartSocialAuthorizationAsync(request.ClientId, request.RedirectUri, request.OidcClientId, request.LoginHint, request.Prompt);
+        }
+
+        private static BadRequestObjectResult HintInvalidRequest(string description) =>
+            new(new { error = LoginHintRules.InvalidRequest, error_description = description });
+
+        private async Task<IActionResult> StartSocialAuthorizationAsync(string clientId, string redirectUri, string? appClientId, string? loginHint, string? prompt)
         {
             if (string.IsNullOrWhiteSpace(clientId))
                 return new BadRequestObjectResult(new { error = "client_id_required", error_description = "Client ID is required" });
@@ -705,7 +838,8 @@ namespace Authentication.DomainService.Authentication
 
                 // Build authorization URL
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
-                var authorizationUrl = BuildAuthorizationUrl(identityProvider, state, checkedRedirectUri, scope);
+                var authorizationUrl = BuildAuthorizationUrl(identityProvider, state, checkedRedirectUri, scope)
+                    + ProviderHintParameters(identityProvider, loginHint, prompt);
 
                 return new OkObjectResult(new
                 {
@@ -787,6 +921,9 @@ namespace Authentication.DomainService.Authentication
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
                 var authorizationUrl = BuildAuthorizationUrl(identityProvider, socialState, checkedRedirectUri, scope);
 
+                // The email the person typed on the IAM login page, for Google and Microsoft only.
+                authorizationUrl += ProviderHintParameters(identityProvider, oidcContext?.LoginHint, prompt: null);
+
                 // "Use a different account": only then does the provider get asked for its account chooser,
                 // and only Google and Microsoft, which both define prompt=select_account.
                 if (ShouldAskProviderToSelectAccount(oidcContext, identityProvider))
@@ -809,8 +946,35 @@ namespace Authentication.DomainService.Authentication
 
         internal static bool ShouldAskProviderToSelectAccount(OidcContext? context, IdentityProvider provider) =>
             string.Equals(context?.ProviderPrompt, SsoSignInIntent.SelectAccountPrompt, StringComparison.Ordinal)
-            && (string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Google, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Microsoft, StringComparison.OrdinalIgnoreCase));
+            && TakesLoginHintAndPrompt(provider);
+
+        /// <summary>Google and Microsoft both define <c>login_hint</c> and <c>prompt=select_account</c>.</summary>
+        private static bool TakesLoginHintAndPrompt(IdentityProvider provider) =>
+            string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Google, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Microsoft, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// <c>&amp;login_hint=</c> (percent-encoded, so it can never add or replace a parameter) and
+        /// <c>&amp;prompt=select_account</c> for Google and Microsoft; nothing for other providers or when
+        /// neither is given. The hint is logged with its local part masked.
+        /// </summary>
+        private string ProviderHintParameters(IdentityProvider provider, string? loginHint, string? prompt)
+        {
+            if (!TakesLoginHintAndPrompt(provider))
+                return string.Empty;
+
+            var parameters = string.Empty;
+            if (!LoginHintRules.IsAbsent(loginHint))
+            {
+                parameters += $"&login_hint={Uri.EscapeDataString(loginHint!)}";
+                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", provider.ClientId, EmailLogMask.Mask(loginHint));
+            }
+
+            if (!LoginHintRules.IsAbsent(prompt))
+                parameters += $"&prompt={Uri.EscapeDataString(LoginHintRules.SelectAccount)}";
+
+            return parameters;
+        }
 
         /// <summary>
         /// The redirect URI sent to a social provider. A caller-given URI is used only when it exactly
@@ -1549,12 +1713,12 @@ namespace Authentication.DomainService.Authentication
             return await _authenticationDomainService.GetIdentityProviderAsync(provider);
         }
 
-        public async Task<IdentityProvider?> GetIdentityProviderByIdAsync(string id)
+        public async Task<IdentityProviderResponse?> GetIdentityProviderByIdAsync(string id)
         {
             return await _authenticationDomainService.GetIdentityProviderByIdAsync(id);
         }
 
-        public async Task<List<IdentityProvider>> GetAllIdentityProvidersAsync()
+        public async Task<List<IdentityProviderResponse>> GetAllIdentityProvidersAsync()
         {
             return await _authenticationDomainService.GetAllIdentityProvidersAsync();
         }

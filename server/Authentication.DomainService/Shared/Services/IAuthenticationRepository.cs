@@ -9,6 +9,9 @@ using Blocks.Genesis.Entities.Iam;
 
 namespace Authentication.DomainService.Services
 {
+    /// <summary>The project's "email first" switch and its OIDC switch, read together.</summary>
+    public sealed record EmailFirstSignInState(bool EmailFirstSignIn, bool IsOidcEnabled);
+
     public interface IAuthenticationRepository
     {
         IMongoCollection<T> GetCollection<T>();
@@ -94,6 +97,44 @@ namespace Authentication.DomainService.Services
 
         /// <summary>Writes only IdentityConfigurations.ConfirmSsoSignUp with its own $set.</summary>
         Task UpdateConfirmSsoSignUpAsync(MongoDB.Bson.ObjectId configurationId, bool confirmSsoSignUp);
+
+        /// <summary>
+        /// "Ask for the email first on the IAM login page" (IdentityConfigurations.EmailFirstSignIn).
+        /// A value never saved reads as false.
+        /// </summary>
+        Task<bool> GetEmailFirstSignInAsync();
+
+        /// <summary>
+        /// EmailFirstSignIn and IsOidcEnabled in one read: the email step applies only while both are on.
+        /// </summary>
+        Task<EmailFirstSignInState> GetEmailFirstSignInStateAsync();
+
+        /// <summary>Writes only IdentityConfigurations.EmailFirstSignIn with its own $set.</summary>
+        Task UpdateEmailFirstSignInAsync(MongoDB.Bson.ObjectId configurationId, bool emailFirstSignIn);
+
+        /// <summary>
+        /// Whether the data access rules let the caller edit this identity provider. Its domains are written
+        /// only then, so they follow the provider's own write (a denied provider write is a silent no-op).
+        /// </summary>
+        Task<bool> CanEditIdentityProviderAsync(string providerId);
+
+        /// <summary>The stored domains of one provider; empty without a record.</summary>
+        Task<List<string>> GetIdentityProviderDomainsAsync(string providerId);
+
+        /// <summary>The stored domains of these providers in one query, by provider id; a provider without a record is left out.</summary>
+        Task<Dictionary<string, List<string>>> GetDomainsOfIdentityProvidersAsync(IReadOnlyCollection<string> providerIds);
+
+        /// <summary>Replaces the provider's domains record (created on first write).</summary>
+        Task SaveIdentityProviderDomainsAsync(string providerId, IReadOnlyList<string> domains);
+
+        /// <summary>Deletes the provider's domains record, if any.</summary>
+        Task DeleteIdentityProviderDomainsAsync(string providerId);
+
+        /// <summary>Of these providers, the ids whose domains contain exactly <paramref name="domain"/> (one query).</summary>
+        Task<HashSet<string>> GetIdentityProviderIdsWithDomainAsync(IReadOnlyCollection<string> providerIds, string domain);
+
+        /// <summary>Whether any of these providers has at least one domain (one query).</summary>
+        Task<bool> AnyIdentityProviderHasDomainsAsync(IReadOnlyCollection<string> providerIds);
         Task<OidcClientRegistration> GetOidcClientRegistrationAsync(string clientId);
         Task<List<OidcClientRegistration>> GetOIDCCredentialsByTenantAsync();
         /// <summary>As the caller may see it: properties a View column rule hides are cleared. Never save it back.</summary>

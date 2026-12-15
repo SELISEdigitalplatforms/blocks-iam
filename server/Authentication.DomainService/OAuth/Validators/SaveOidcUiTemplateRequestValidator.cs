@@ -94,6 +94,23 @@ namespace Authentication.DomainService.OAuth
                 When(x => x.Mfa is not null, () => RuleFor(x => x.Mfa!).SetValidator(new MfaValidator()));
                 When(x => x.AccountSelector is not null, () => RuleFor(x => x.AccountSelector!).SetValidator(new AccountSelectorValidator()));
                 When(x => x.Shared is not null, () => RuleFor(x => x.Shared!).SetValidator(new SharedValidator()));
+                // Optional page: not required, but checked like the others when sent.
+                When(x => x.EmailFirst is not null, () => RuleFor(x => x.EmailFirst!).SetValidator(new EmailFirstValidator()));
+            }
+        }
+
+        private sealed class EmailFirstValidator : AbstractValidator<OidcUiEmailFirstPage>
+        {
+            public EmailFirstValidator()
+            {
+                RuleFor(x => x.Heading).OptionalText(200);
+                RuleFor(x => x.EmailLabel).OptionalText(200);
+                RuleFor(x => x.ContinueButton).OptionalText(200);
+                RuleFor(x => x.ProviderChoiceHeading).OptionalText(200);
+                RuleFor(x => x.SignInAnotherWayLink).OptionalText(200);
+                RuleFor(x => x.UseDifferentEmailLink).OptionalText(200);
+                RuleFor(x => x.RedirectingMessage).OptionalText(500);
+                RuleFor(x => x.NoMatchMessage).OptionalText(500);
             }
         }
 

@@ -563,6 +563,317 @@ namespace XUnitTest.Auth.Shared
             (await Sut().UpdateImpersonationSessionAsync("s1", new Dictionary<string, object>())).Should().BeFalse();
         }
 
+        // ---------- blocks-iam#753: IdentityProviderDomains and the EmailFirstSignIn switch (spec §6.1, §6.2, §6.7) ----------
+
+        private AuthenticationRepository Sut(Iam.DomainService.Services.IIamDataAccess dataAccess) =>
+            new(_db.Object, new OidcDiscoveryClient(_httpFactory.Object), _keyValueStore.Object, dataAccess);
+
+        private static BsonDocument RenderDomains(FilterDefinition<IdentityProviderDomains> filter)
+        {
+            var registry = BsonSerializer.SerializerRegistry;
+            return filter.Render(new RenderArgs<IdentityProviderDomains>(registry.GetSerializer<IdentityProviderDomains>(), registry));
+        }
+
+        private Mock<IMongoCollection<IdentityProviderDomains>> RegisterDomains(params IdentityProviderDomains[] records)
+        {
+            var col = MongoMock.Collection(records);
+            _db.Setup(d => d.GetCollection<IdentityProviderDomains>("IdentityProviderDomains")).Returns(col.Object);
+            return col;
+        }
+
+        private static IdentityProviderDomains DomainsRecord(string id, params string[] domains) => new() { ItemId = id, Domains = domains.ToList() };
+
+        [Fact]
+        public async Task IdentityProviderDomains_H1_Save_IsOneUpsertUpdateOne_OnTheCollection_WithTheNoSchemaSchema()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains();
+            FilterDefinition<IdentityProviderDomains>? filter = null;
+            UpdateDefinition<IdentityProviderDomains>? update = null;
+            UpdateOptions? options = null;
+            col.Setup(c => c.UpdateOneAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<UpdateDefinition<IdentityProviderDomains>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+                .Callback<FilterDefinition<IdentityProviderDomains>, UpdateDefinition<IdentityProviderDomains>, UpdateOptions, CancellationToken>((f, u, o, _) => { filter = f; update = u; options = o; })
+                .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+
+            await Sut(access).SaveIdentityProviderDomainsAsync("idp-1", new[] { "selisegroup.com", "example.com" });
+
+            _db.Verify(d => d.GetCollection<IdentityProviderDomains>("IdentityProviderDomains"), Times.AtLeastOnce);
+            col.Verify(c => c.UpdateOneAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<UpdateDefinition<IdentityProviderDomains>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+            col.Verify(c => c.ReplaceOneAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<IdentityProviderDomains>(), It.IsAny<ReplaceOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+            col.Verify(c => c.InsertOneAsync(It.IsAny<IdentityProviderDomains>(), It.IsAny<InsertOneOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+            options!.IsUpsert.Should().BeTrue();
+            RenderDomains(filter!).Should().BeEquivalentTo(new BsonDocument("_id", "idp-1"));
+
+            var registry = BsonSerializer.SerializerRegistry;
+            var rendered = update!.Render(new RenderArgs<IdentityProviderDomains>(registry.GetSerializer<IdentityProviderDomains>(), registry)).AsBsonDocument;
+            var set = rendered["$set"].AsBsonDocument;
+            set["Domains"].AsBsonArray.Select(v => v.AsString).Should().Equal("selisegroup.com", "example.com");
+            set["LastUpdatedBy"].AsString.Should().Be("actor-1");
+            set.Contains("LastUpdatedDate").Should().BeTrue();
+            set.Contains("_id").Should().BeFalse();
+            var setOnInsert = rendered["$setOnInsert"].AsBsonDocument;
+            setOnInsert["CreatedBy"].AsString.Should().Be("actor-1");
+            setOnInsert.Contains("CreatedDate").Should().BeTrue();
+
+            access.Calls.Should().NotBeEmpty().And.OnlyContain(c => c.Schema == Iam.DomainService.Services.IamSchemas.IdentityProviderDomains);
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_H3_H4_Delete_DeletesOneById_WithTheNoSchemaSchema()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains();
+            FilterDefinition<IdentityProviderDomains>? filter = null;
+            col.Setup(c => c.DeleteOneAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<CancellationToken>()))
+                .Callback<FilterDefinition<IdentityProviderDomains>, CancellationToken>((f, _) => filter = f)
+                .ReturnsAsync(new DeleteResult.Acknowledged(1));
+
+            await Sut(access).DeleteIdentityProviderDomainsAsync("idp-1");
+
+            col.Verify(c => c.DeleteOneAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<CancellationToken>()), Times.Once);
+            col.Verify(c => c.DeleteManyAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<CancellationToken>()), Times.Never);
+            RenderDomains(filter!).Should().BeEquivalentTo(new BsonDocument("_id", "idp-1"));
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Delete", Iam.DomainService.Services.IamSchemas.IdentityProviderDomains));
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_H2_GetById_ReturnsStoredList_OrEmptyWithoutRecord()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains(DomainsRecord("idp-1", "selisegroup.com", "example.com"));
+
+            (await Sut(access).GetIdentityProviderDomainsAsync("idp-1")).Should().Equal("selisegroup.com", "example.com");
+            col.Verify(c => c.FindAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<FindOptions<IdentityProviderDomains, IdentityProviderDomains>>(), It.IsAny<CancellationToken>()), Times.Once);
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityProviderDomains));
+            access.ReadFilters.Should().ContainSingle().Which.Should().BeEquivalentTo(new BsonDocument("_id", "idp-1"));
+
+            RegisterDomains();
+            (await Sut(access).GetIdentityProviderDomainsAsync("idp-2")).Should().NotBeNull().And.BeEmpty();
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_H2_P3_GetForSetOfIds_IsOneQuery_ById()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains(DomainsRecord("idp-1", "selisegroup.com"), DomainsRecord("idp-3", "example.com", "a.com"));
+
+            var result = await Sut(access).GetDomainsOfIdentityProvidersAsync(new[] { "idp-1", "idp-2", "idp-3" });
+
+            col.Verify(c => c.FindAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<FindOptions<IdentityProviderDomains, IdentityProviderDomains>>(), It.IsAny<CancellationToken>()), Times.Once);
+            result.Keys.Should().BeEquivalentTo("idp-1", "idp-3");
+            result["idp-1"].Should().Equal("selisegroup.com");
+            result["idp-3"].Should().Equal("example.com", "a.com");
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityProviderDomains));
+            access.ReadFilters.Single()["_id"]["$in"].AsBsonArray.Select(v => v.AsString).Should().Equal("idp-1", "idp-2", "idp-3");
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_P3_GetForEmptySetOfIds_MakesNoQuery()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains(DomainsRecord("idp-1", "selisegroup.com"));
+
+            (await Sut(access).GetDomainsOfIdentityProvidersAsync(Array.Empty<string>())).Should().BeEmpty();
+
+            col.Invocations.Should().BeEmpty();
+            access.Calls.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_P1_IdsWithDomain_IsOneQuery_OnIdsAndDomain()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains();
+            MongoMock.SetupProjectedFind<IdentityProviderDomains, string>(col, new[] { "idp-1", "idp-3" });
+
+            var result = await Sut(access).GetIdentityProviderIdsWithDomainAsync(new[] { "idp-1", "idp-2", "idp-3" }, "selisegroup.com");
+
+            result.Should().BeEquivalentTo("idp-1", "idp-3");
+            col.Verify(c => c.FindAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<FindOptions<IdentityProviderDomains, string>>(), It.IsAny<CancellationToken>()), Times.Once);
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityProviderDomains));
+            var rendered = access.ReadFilters.Single().ToString();
+            rendered.Should().Contain("\"$in\"").And.Contain("idp-2").And.Contain("\"Domains\"").And.Contain("selisegroup.com");
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_P1_IdsWithDomain_EmptyIds_MakesNoQuery()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains();
+
+            (await Sut(access).GetIdentityProviderIdsWithDomainAsync(Array.Empty<string>(), "selisegroup.com")).Should().BeEmpty();
+
+            col.Invocations.Should().BeEmpty();
+            access.Calls.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_P2_AnyHasDomains_IsOneQuery_AndEmptyIdsMakeNone()
+        {
+            var access = new RecordingIamDataAccess();
+            var col = RegisterDomains(DomainsRecord("idp-1", "selisegroup.com"));
+
+            (await Sut(access).AnyIdentityProviderHasDomainsAsync(new[] { "idp-1", "idp-2" })).Should().BeTrue();
+            col.Verify(c => c.FindAsync(It.IsAny<FilterDefinition<IdentityProviderDomains>>(), It.IsAny<FindOptions<IdentityProviderDomains, IdentityProviderDomains>>(), It.IsAny<CancellationToken>()), Times.Once);
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityProviderDomains));
+            // SizeGt(Domains, 0) renders as "Domains.0" $exists: only a non-empty record counts.
+            access.ReadFilters.Single().ToString().Should().Contain("\"Domains.0\"").And.Contain("$exists");
+
+            var emptyAccess = new RecordingIamDataAccess();
+            var emptyCol = RegisterDomains(DomainsRecord("idp-1", "selisegroup.com"));
+            (await Sut(emptyAccess).AnyIdentityProviderHasDomainsAsync(Array.Empty<string>())).Should().BeFalse();
+            emptyCol.Invocations.Should().BeEmpty();
+            emptyAccess.Calls.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task IdentityProviderDomains_P2_AnyHasDomains_NoRecord_IsFalse()
+        {
+            RegisterDomains();
+
+            (await Sut(new RecordingIamDataAccess()).AnyIdentityProviderHasDomainsAsync(new[] { "idp-1" })).Should().BeFalse();
+        }
+
+        [Theory]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        public async Task IdentityProviderDomains_C6_CanEdit_FollowsTheProviderEditFilter(bool denied, bool expected)
+        {
+            var access = new RecordingIamDataAccess { DenyEdit = denied };
+            var col = RegisterDomains();
+
+            (await Sut(access).CanEditIdentityProviderAsync("idp-1")).Should().Be(expected);
+
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Edit", Iam.DomainService.Services.IamSchemas.IdentityProvider));
+            col.Invocations.Should().BeEmpty();
+        }
+
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        public async Task EmailFirstSignIn_H13_GetEmailFirstSignInAsync_NeverSavedReadsFalse(bool? stored, bool expected)
+        {
+            var access = new RecordingIamDataAccess();
+            Register(new[] { new Iam.DomainService.Dtos.IamConfiguration { EmailFirstSignIn = stored, IsOidcEnabled = true } });
+
+            (await Sut(access).GetEmailFirstSignInAsync()).Should().Be(expected);
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityConfiguration));
+        }
+
+        [Fact]
+        public async Task EmailFirstSignIn_H13_NoConfigurationDocument_ReadsFalse()
+        {
+            Register(Array.Empty<Iam.DomainService.Dtos.IamConfiguration>());
+
+            (await Sut(new RecordingIamDataAccess()).GetEmailFirstSignInAsync()).Should().BeFalse();
+            (await Sut(new RecordingIamDataAccess()).GetEmailFirstSignInStateAsync()).Should().Be(new EmailFirstSignInState(false, false));
+        }
+
+        [Theory]
+        [InlineData(null, false, false, false)]
+        [InlineData(true, false, true, false)]
+        [InlineData(true, true, true, true)]
+        [InlineData(false, true, false, true)]
+        public async Task EmailFirstSignIn_P2_State_ReadsBothSwitchesInOneRead(bool? stored, bool oidc, bool expectedSwitch, bool expectedOidc)
+        {
+            var access = new RecordingIamDataAccess();
+            var col = Register(new[] { new Iam.DomainService.Dtos.IamConfiguration { EmailFirstSignIn = stored, IsOidcEnabled = oidc } });
+
+            (await Sut(access).GetEmailFirstSignInStateAsync()).Should().Be(new EmailFirstSignInState(expectedSwitch, expectedOidc));
+
+            access.Calls.Should().ContainSingle().Which.Should().Be(("Read", Iam.DomainService.Services.IamSchemas.IdentityConfiguration));
+            col.Verify(c => c.FindAsync(It.IsAny<FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<FindOptions<Iam.DomainService.Dtos.IamConfiguration, Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<CancellationToken>()), Times.Once);
+            _db.Verify(d => d.GetCollection<Iam.DomainService.Dtos.IamConfiguration>("IdentityConfigurations"), Times.Once);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task EmailFirstSignIn_H13_Update_IsASingleFieldSet_NeverAReplace(bool value)
+        {
+            var access = new RecordingIamDataAccess();
+            var col = Register<Iam.DomainService.Dtos.IamConfiguration>();
+            UpdateDefinition<Iam.DomainService.Dtos.IamConfiguration>? captured = null;
+            FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>? filter = null;
+            col.Setup(c => c.UpdateOneAsync(It.IsAny<FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<UpdateDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+                .Callback<FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>, UpdateDefinition<Iam.DomainService.Dtos.IamConfiguration>, UpdateOptions, CancellationToken>((f, u, _, _) => { filter = f; captured = u; })
+                .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+            var id = ObjectId.GenerateNewId();
+
+            await Sut(access).UpdateEmailFirstSignInAsync(id, value);
+
+            col.Verify(c => c.UpdateOneAsync(It.IsAny<FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<UpdateDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+            col.Verify(c => c.ReplaceOneAsync(It.IsAny<FilterDefinition<Iam.DomainService.Dtos.IamConfiguration>>(), It.IsAny<Iam.DomainService.Dtos.IamConfiguration>(), It.IsAny<ReplaceOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+            var registry = BsonSerializer.SerializerRegistry;
+            var serializer = registry.GetSerializer<Iam.DomainService.Dtos.IamConfiguration>();
+            var rendered = captured!.Render(new RenderArgs<Iam.DomainService.Dtos.IamConfiguration>(serializer, registry)).AsBsonDocument;
+            rendered.Should().BeEquivalentTo(new BsonDocument("$set", new BsonDocument("EmailFirstSignIn", value)));
+            filter!.Render(new RenderArgs<Iam.DomainService.Dtos.IamConfiguration>(serializer, registry)).Should().BeEquivalentTo(new BsonDocument("_id", id));
+            access.Calls.Should().OnlyContain(c => c.Schema == Iam.DomainService.Services.IamSchemas.IdentityConfiguration);
+        }
+
+        /// <summary>Records the schema of every data access call; allows everything unless told to deny.</summary>
+        private sealed class RecordingIamDataAccess : Iam.DomainService.Services.IIamDataAccess
+        {
+            public List<(string Op, string Schema)> Calls { get; } = new();
+            public List<BsonDocument> ReadFilters { get; } = new();
+            public bool DenyRead { get; init; }
+            public bool DenyEdit { get; init; }
+
+            private static BsonDocument Render<T>(FilterDefinition<T> filter) =>
+                filter.Render(new RenderArgs<T>(BsonSerializer.SerializerRegistry.GetSerializer<T>(), BsonSerializer.SerializerRegistry));
+
+            public Task<Iam.DomainService.Services.ReadScope<T>> ReadAsync<T>(string schema, FilterDefinition<T> filter, string callSite, string? tenantId = null, bool useProjection = true)
+            {
+                Calls.Add(("Read", schema));
+                ReadFilters.Add(Render(filter));
+                return Task.FromResult(new Iam.DomainService.Services.ReadScope<T>(!DenyRead, filter, null));
+            }
+
+            public Task<FilterDefinition<T>?> EditFilterAsync<T>(string schema, FilterDefinition<T> filter, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("Edit", schema));
+                return Task.FromResult(DenyEdit ? null : filter);
+            }
+
+            public Task<FilterDefinition<T>?> DeleteFilterAsync<T>(string schema, FilterDefinition<T> filter, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("Delete", schema));
+                return Task.FromResult<FilterDefinition<T>?>(filter);
+            }
+
+            public Task<bool> InsertAllowedAsync(string schema, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("Insert", schema));
+                return Task.FromResult(true);
+            }
+
+            public Task<T> PrepareWriteAsync<T>(string schema, T entity, bool isInsert, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("PrepareWrite", schema));
+                return Task.FromResult(entity);
+            }
+
+            public Task<T> PrepareUpsertAsync<T>(string schema, T entity, IMongoCollection<T> collection, FilterDefinition<T> filter, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("PrepareUpsert", schema));
+                return Task.FromResult(entity);
+            }
+
+            public Task<T> PrepareReplaceAsync<T>(string schema, T entity, IMongoCollection<T> collection, FilterDefinition<T> filter, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("PrepareReplace", schema));
+                return Task.FromResult(entity);
+            }
+
+            public Task CheckUpdateAsync<T>(string schema, UpdateDefinition<T> update, string callSite, string? tenantId = null)
+            {
+                Calls.Add(("CheckUpdate", schema));
+                return Task.CompletedTask;
+            }
+        }
+
         private sealed class StubHandler : HttpMessageHandler
         {
             private readonly string _json;

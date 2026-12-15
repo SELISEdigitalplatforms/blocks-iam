@@ -50,7 +50,8 @@ namespace Authentication.DomainService.Authentication
             string? blocksUserId = null,
             bool returnRedirectResponse = true,
             bool mfaCompleted = false,
-            string? loginMethod = null)
+            string? loginMethod = null,
+            string? loginHint = null)
         {
             return _authorizationEndpoint.AuthorizeAsync(
                 client_id,
@@ -68,7 +69,8 @@ namespace Authentication.DomainService.Authentication
                 blocksUserId,
                 returnRedirectResponse,
                 mfaCompleted,
-                loginMethod);
+                loginMethod,
+                loginHint);
         }
 
         public Task<IActionResult> TokenAsync(string grantType, HttpRequest request)
