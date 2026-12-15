@@ -376,7 +376,7 @@ describe("Lookup outcomes (H3–H8, C4–C6, C13, C15, C16)", () => {
     renderForm();
     await typeAndContinue();
     const message = await screen.findByText(NO_MATCH);
-    expect(message).toHaveAttribute("role", "status");
+    expect(screen.getByRole("status")).toBe(message);
     const providers = screen.getByTestId("sso-signin");
     expect(providers).toHaveAttribute("data-login-hint", EMAIL);
     expect(

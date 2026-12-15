@@ -780,12 +780,12 @@ export const OidcLoginForm = ({
 
   const isEmailFirstStep2 = emailView === "step2" && !!emailFirstCopy;
   // "Use a different email" on step 2: back to step 1 with the email as it now stands.
-  const useDifferentEmail = () => {
+  const backToEmailStep = () => {
     const typed = showPasswordLogin ? form.getValues("username").trim() : "";
     form.setValue("password", "");
     form.clearErrors();
     setServerError(null);
-    emailFlow.useDifferentEmail(typed || emailFlow.state.email);
+    emailFlow.chooseDifferentEmail(typed || emailFlow.state.email);
   };
 
   return (
@@ -794,7 +794,7 @@ export const OidcLoginForm = ({
 
       {isEmailFirstStep2 && (
         <div className="mb-4">
-          <EmailFirstLink onClick={useDifferentEmail}>
+          <EmailFirstLink onClick={backToEmailStep}>
             {emailFirstCopy.useDifferentEmailLink}
           </EmailFirstLink>
         </div>
@@ -987,9 +987,10 @@ export const OidcLoginForm = ({
       )}
 
       {isEmailFirstStep2 && emailFlow.state.noMatch && (
-        <p className="mb-4 text-sm" style={{ color: "var(--muted)" }} role="status">
+        // <output> is a live status region (role "status").
+        <output className="mb-4 block text-sm" style={{ color: "var(--muted)" }}>
           {emailFirstCopy.noMatchMessage}
-        </p>
+        </output>
       )}
 
       {showSocialLogin && isEmailFirstStep2 && (

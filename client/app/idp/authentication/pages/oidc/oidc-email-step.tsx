@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -158,15 +158,18 @@ export const useEmailFirstFlow = ({
   const startEntry = (entry: EmailFirstEntry, email: string, fromHint: boolean) => {
     setState((s) => ({ ...s, view: "redirect", redirectEntry: entry, email, fromHint: false }));
     if (fromHint) recordHintStart();
-    void startOidcSocialSignIn({
+    // A failed start already said why in a toast; the usual form is the way on.
+    const afterStart = (leaving: boolean) => {
+      if (!leaving && mountedRef.current) goToStep2(email, false);
+    };
+    startOidcSocialSignIn({
       provider: entry.providerConfig.provider,
       providerClientId: entry.clientId,
       oidcContext: ssoContext,
       loginHint: toLoginHint(email),
-    }).then((leaving) => {
-      // A failed start already said why in a toast; the usual form is the way on.
-      if (!leaving && mountedRef.current) goToStep2(email, false);
-    });
+    })
+      .then(afterStart)
+      .catch(() => afterStart(false));
   };
 
   const applyAnswer = (response: unknown, email: string, fromHint: boolean) => {
@@ -237,7 +240,7 @@ export const useEmailFirstFlow = ({
     /** "Sign in another way": step 2 with today's buttons, no no-match message. */
     signInAnotherWay: () => goToStep2(state.email, false),
     /** "Use a different email": back to step 1 with this email in the field. */
-    useDifferentEmail: (email: string) =>
+    chooseDifferentEmail: (email: string) =>
       setState((s) => ({
         ...s,
         view: "step1",
@@ -290,9 +293,13 @@ export const OidcEmailStep = ({
   signupLine,
 }: OidcEmailStepProps) => {
   const { t } = useT("iam.oidc");
-  const schema = z.object({
-    email: z.string().refine(isValidEmail, t("OIDC_LOGIN_FORM.INVALID_EMAIL")),
-  });
+  const schema = useMemo(
+    () =>
+      z.object({
+        email: z.string().refine(isValidEmail, t("OIDC_LOGIN_FORM.INVALID_EMAIL")),
+      }),
+    [t],
+  );
   const form = useForm<{ email: string }>({
     defaultValues: { email },
     resolver: zodResolver(schema),
@@ -381,8 +388,8 @@ export const OidcEmailFirstRedirect = ({
   copy: EmailFirstCopy;
   entry: EmailFirstEntry;
 }) => (
-  <div
-    role="status"
+  // <output> is a live status region (role "status"), as today's auto-start row.
+  <output
     data-testid="oidc-email-first-redirect"
     className="mb-4 flex items-center gap-3 rounded-lg px-4 py-3"
     style={{
@@ -399,7 +406,7 @@ export const OidcEmailFirstRedirect = ({
     <span className="text-sm font-semibold break-words" style={{ color: "var(--fg)" }}>
       {formatRedirectMessage(copy.redirectingMessage, entry.label)}
     </span>
-  </div>
+  </output>
 );
 
 interface OidcEmailFirstChoiceProps {
@@ -489,7 +496,7 @@ export const OidcEmailFirstViews = ({
         ssoContext={ssoContext}
         email={state.email}
         onSignInAnotherWay={flow.signInAnotherWay}
-        onUseDifferentEmail={() => flow.useDifferentEmail(state.email)}
+        onUseDifferentEmail={() => flow.chooseDifferentEmail(state.email)}
       />
     );
   }

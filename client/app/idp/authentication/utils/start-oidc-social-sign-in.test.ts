@@ -63,7 +63,11 @@ describe("startOidcSocialSignIn", () => {
     h.signinByOidcEmail.mockResolvedValue({
       authorizationUrl: "https://login.microsoftonline.com/authorize",
     });
-    await startOidcSocialSignIn({ provider: "google", providerClientId: "g", oidcContext: context });
+    await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: context,
+    });
     expect(h.signinByOidcEmail.mock.calls[0][0]).not.toHaveProperty("loginHint");
   });
 
