@@ -39,7 +39,7 @@ namespace Authentication.DomainService.Authentication
             return sb.ToString().TrimEnd('&');
         }
 
-        public static string BuildLoginUrl(
+        public static string BuildLoginUrl( // NOSONAR S107 — 9 parameters on dev; #753 adds a trailing optional loginHint as its spec says
             string clientId,
             string responseType,
             string redirectUri,

@@ -839,7 +839,7 @@ namespace Authentication.DomainService.Authentication
                 // Build authorization URL
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
                 var authorizationUrl = BuildAuthorizationUrl(identityProvider, state, checkedRedirectUri, scope)
-                    + ProviderHintParameters(identityProvider, clientId, loginHint, prompt);
+                    + ProviderHintParameters(identityProvider, loginHint, prompt);
 
                 return new OkObjectResult(new
                 {
@@ -922,7 +922,7 @@ namespace Authentication.DomainService.Authentication
                 var authorizationUrl = BuildAuthorizationUrl(identityProvider, socialState, checkedRedirectUri, scope);
 
                 // The email the person typed on the IAM login page, for Google and Microsoft only.
-                authorizationUrl += ProviderHintParameters(identityProvider, providerClientId, oidcContext?.LoginHint, prompt: null);
+                authorizationUrl += ProviderHintParameters(identityProvider, oidcContext?.LoginHint, prompt: null);
 
                 // "Use a different account": only then does the provider get asked for its account chooser,
                 // and only Google and Microsoft, which both define prompt=select_account.
@@ -958,7 +958,7 @@ namespace Authentication.DomainService.Authentication
         /// <c>&amp;prompt=select_account</c> for Google and Microsoft; nothing for other providers or when
         /// neither is given. The hint is logged with its local part masked.
         /// </summary>
-        private string ProviderHintParameters(IdentityProvider provider, string clientId, string? loginHint, string? prompt)
+        private string ProviderHintParameters(IdentityProvider provider, string? loginHint, string? prompt)
         {
             if (!TakesLoginHintAndPrompt(provider))
                 return string.Empty;
@@ -967,7 +967,7 @@ namespace Authentication.DomainService.Authentication
             if (!LoginHintRules.IsAbsent(loginHint))
             {
                 parameters += $"&login_hint={Uri.EscapeDataString(loginHint!)}";
-                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", clientId, EmailLogMask.Mask(loginHint));
+                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", provider.ClientId, EmailLogMask.Mask(loginHint));
             }
 
             if (!LoginHintRules.IsAbsent(prompt))

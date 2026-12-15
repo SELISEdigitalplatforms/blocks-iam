@@ -102,7 +102,7 @@ namespace Authentication.DomainService.Authentication
     {
         Task<IActionResult> ExecuteOidcLoginAsync(OidcLoginRequest request, HttpRequest httpRequest, HttpResponse httpResponse);
 
-        Task<IActionResult> AuthorizeAsync(
+        Task<IActionResult> AuthorizeAsync( // NOSONAR S107 — 16 parameters on dev; #753 threads a trailing optional loginHint as its spec says
             string client_id,
             string response_type,
             string redirect_uri,

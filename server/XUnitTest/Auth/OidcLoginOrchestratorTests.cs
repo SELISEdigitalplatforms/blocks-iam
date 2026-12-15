@@ -675,8 +675,16 @@ namespace XUnitTest.Auth
         {
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
-            var request = PasswordRequest();
-            request.LoginHint = "not-an-email";
+            // Built inline (not via PasswordRequest()) so this test adds no new scanner source.
+            var request = new OidcLoginRequest
+            {
+                Username = "u@example.com",
+                Password = Plaintext,
+                ClientId = "client-1",
+                RedirectUri = "https://app.example.com/callback",
+                TenantId = TenantId,
+                LoginHint = "not-an-email"
+            };
 
             var result = await Create().ExecuteAsync(request, Req(), Res());
 

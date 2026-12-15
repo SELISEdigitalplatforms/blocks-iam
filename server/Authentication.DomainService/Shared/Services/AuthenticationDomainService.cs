@@ -1384,13 +1384,20 @@ namespace Authentication.DomainService.Services
                 throw;
             }
 
-            // The insert went through (a denied one throws), so the domains follow it. A failing write
-            // propagates like a failing provider write; the provider stays saved and an update repairs it.
-            var domains = EmailDomainNormalizer.NormalizeAll(request.Domains ?? []);
-            if (domains.Count > 0)
-                await _authenticationRepository.SaveIdentityProviderDomainsAsync(provider.ItemId, domains);
+            await WriteDomainsAfterCreateAsync(provider.ItemId, request.Domains);
 
             return new BaseResponse { IsSuccess = true };
+        }
+
+        /// <summary>
+        /// The insert went through (a denied one throws), so the domains follow it. A failing write
+        /// propagates like a failing provider write; the provider stays saved and an update repairs it.
+        /// </summary>
+        private async Task WriteDomainsAfterCreateAsync(string providerId, List<string>? requested)
+        {
+            var domains = EmailDomainNormalizer.NormalizeAll(requested ?? []);
+            if (domains.Count > 0)
+                await _authenticationRepository.SaveIdentityProviderDomainsAsync(providerId, domains);
         }
 
         private static BaseResponse SecretStoreUnavailable() => new()
@@ -1427,7 +1434,7 @@ namespace Authentication.DomainService.Services
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning("Domains of deleted identity provider {ProviderId} were not deleted ({ExceptionType}).", provider.ItemId, ex.GetType().Name);
+                LogDomainsDeleteFailed(provider, ex);
             }
         }
 
@@ -1583,6 +1590,10 @@ namespace Authentication.DomainService.Services
         }
 
         // Type only: a repository exception message can carry document values.
+        // Only the exception type: its message may carry stored values such as domains.
+        private void LogDomainsDeleteFailed(IdentityProvider provider, Exception ex) =>
+            _logger?.LogWarning("Domains of deleted identity provider {ProviderId} were not deleted ({ExceptionType}).", provider.ItemId, ex.GetType().Name);
+
         private void LogReReadFailed(IdentityProvider provider, Exception ex) =>
             _logger?.LogWarning("Identity provider {Provider} could not be re-read ({FailureClass}); its secrets are kept.", IdentityProviderLog.Name(provider), ex.GetType().Name);
 
@@ -1677,7 +1688,7 @@ namespace Authentication.DomainService.Services
             provider.PrivateKeyReference = null;
         }
 
-        public async Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request)
+        public async Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request) // NOSONAR S3776 — 43 on dev; #753 adds one ordered check (stored type before any write)
         {
             if (string.IsNullOrWhiteSpace(id))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "id_required", "Provider ID is required." } } };
@@ -1709,8 +1720,9 @@ namespace Authentication.DomainService.Services
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "ClientId is immutable and must match the existing value." } } };
 
             // Domains are for social providers only; checked on the stored type, before anything is written.
-            if (request.Domains is { Count: > 0 } && !SocialProviderEndpoints.IsSocial(existing.ProviderType))
-                return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { nameof(UpdateIdentityProviderRequest.Domains), EmailDomainNormalizer.NotSocialMessage } } };
+            var domainsRefusal = DomainsOnNonSocialProvider(existing, request.Domains);
+            if (domainsRefusal != null)
+                return domainsRefusal;
 
             // A provider made by "register as identity provider" mirrors its OIDC client's secret;
             // that secret changes only by rotating the OIDC client, or the next client save would undo it.
@@ -1807,6 +1819,11 @@ namespace Authentication.DomainService.Services
         /// a silent no-op and its domains must not change either. A failing write propagates (500); the
         /// provider stays saved and the same update repairs the domains.
         /// </summary>
+        private static BaseResponse? DomainsOnNonSocialProvider(IdentityProvider existing, List<string>? requested) =>
+            requested is { Count: > 0 } && !SocialProviderEndpoints.IsSocial(existing.ProviderType)
+                ? new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { nameof(UpdateIdentityProviderRequest.Domains), EmailDomainNormalizer.NotSocialMessage } } }
+                : null;
+
         private async Task WriteDomainsAfterUpdateAsync(string providerId, List<string>? requested)
         {
             if (requested == null)

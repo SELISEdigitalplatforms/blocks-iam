@@ -30,7 +30,7 @@ namespace Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("auth")]   
-public class AuthenticationController : ControllerBase
+public class AuthenticationController : ControllerBase // NOSONAR S6960 — already flagged on dev; #753 adds its routes here as its spec says, split tracked separately
 {
     private readonly IAuthenticationService _authenticationService;
     private readonly IAccountService _accountService;

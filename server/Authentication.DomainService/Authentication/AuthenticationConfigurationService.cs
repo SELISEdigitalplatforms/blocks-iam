@@ -79,6 +79,13 @@ namespace Authentication.DomainService.Authentication
             });
         }
 
+        /// <summary>Own single-field <c>$set</c>, only when the request carries a value; omitted keeps the stored one.</summary>
+        private async Task SaveEmailFirstSignInAsync(ObjectId itemId, bool? emailFirstSignIn)
+        {
+            if (emailFirstSignIn.HasValue)
+                await _authenticationRepository.UpdateEmailFirstSignInAsync(itemId, emailFirstSignIn.Value);
+        }
+
         public async Task<BaseResponse> UpdateAuthenticationConfigAsync(UpdateAuthenticationConfigurationRequest configuration)
         {
             var current = await _authenticationRepository.GetAuthenticationConfigurationAsync();
@@ -337,10 +344,7 @@ namespace Authentication.DomainService.Authentication
                 await _authenticationRepository.UpdateConfirmSsoSignUpAsync(authConfiguration.ItemId, configuration.ConfirmSsoSignUp.Value);
             }
 
-            if (configuration.EmailFirstSignIn.HasValue)
-            {
-                await _authenticationRepository.UpdateEmailFirstSignInAsync(authConfiguration.ItemId, configuration.EmailFirstSignIn.Value);
-            }
+            await SaveEmailFirstSignInAsync(authConfiguration.ItemId, configuration.EmailFirstSignIn);
 
             return new BaseResponse
             {

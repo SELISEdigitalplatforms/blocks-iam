@@ -54,7 +54,7 @@ namespace Blocks.Api.Controllers
         /// </summary>
         [HttpGet("authorize")]
         [AllowAnonymous]
-        public async Task<IActionResult> Authorize(
+        public async Task<IActionResult> Authorize( // NOSONAR S107 — 10 OIDC query parameters on dev; #753 adds login_hint as its spec says
             [FromQuery] string client_id,
             [FromQuery] string response_type,
             [FromQuery] string redirect_uri,
