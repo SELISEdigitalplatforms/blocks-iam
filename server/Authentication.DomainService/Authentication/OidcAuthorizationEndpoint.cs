@@ -203,8 +203,8 @@ namespace Authentication.DomainService.Authentication
                     return BuildBrowserError(ErrorInvalidRequest, "PKCE code_challenge is required");
                 }
 
-                // Only standard OIDC scopes the client is registered for are carried on (RFC 6749 3.3).
-                scope = OidcClientValidator.FilterAuthorizeScope(earlyClient, EnsureOfflineAccess(scope));
+                // Only standard OIDC scopes are carried on (RFC 6749 3.3).
+                scope = OidcClientValidator.FilterAuthorizeScope(EnsureOfflineAccess(scope));
 
                 var effectiveSessionId = request.Cookies[IdpConstants.BuildIdpSessionCookieKey(tenant_id)];
 

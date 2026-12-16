@@ -114,25 +114,17 @@ namespace Authentication.DomainService.Shared.Services
             client != null && !RequiresClientAuthentication(client);
 
         /// <summary>
-        /// The scope an authorization request is granted (RFC 6749 3.3): only standard OIDC scopes,
-        /// and of those only what the client is registered for when it has a list. <c>openid</c> and
-        /// <c>offline_access</c> are always kept — the request was validated to carry <c>openid</c>, and
-        /// IAM adds <c>offline_access</c> to every saved client. Unknown values are dropped, not refused,
-        /// so no existing sign-in breaks.
+        /// The scope an authorization request is granted (RFC 6749 3.3): only the standard OIDC scopes.
+        /// Anything else is dropped, not refused, so no existing sign-in breaks.
+        /// Deliberately not narrowed to the client's <c>AllowedScopes</c>: live registrations (the Blocks
+        /// OS client on dev among them) list only <c>openid offline_access</c> while their apps ask for
+        /// <c>profile email</c>, and userinfo answers name and email by these scopes.
         /// </summary>
-        public static string FilterAuthorizeScope(OidcClientRegistration? client, string? requestedScope)
+        public static string FilterAuthorizeScope(string? requestedScope)
         {
-            var registered = client?.AllowedScopes?
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var restrictToRegistered = registered is { Count: > 0 };
-
             var granted = (requestedScope ?? string.Empty)
                 .Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Where(s => ScopeConstants.StandardOidc.Contains(s, StringComparer.Ordinal))
-                .Where(s => !restrictToRegistered
-                    || ScopeConstants.AlwaysGranted.Contains(s, StringComparer.Ordinal)
-                    || registered!.Contains(s))
                 .Distinct(StringComparer.Ordinal);
 
             return string.Join(' ', granted);
@@ -192,8 +184,5 @@ namespace Authentication.DomainService.Shared.Services
             "address",
             "offline_access"
         };
-
-        /// <summary>Kept for every client whatever its registered list says.</summary>
-        public static readonly IReadOnlyList<string> AlwaysGranted = new[] { "openid", "offline_access" };
     }
 }

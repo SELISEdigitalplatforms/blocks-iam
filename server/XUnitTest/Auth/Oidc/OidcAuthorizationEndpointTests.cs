@@ -796,21 +796,23 @@ namespace XUnitTest.Auth.Oidc
         }
 
         [Fact]
-        public async Task AuthorizeAsync_ScopesOutsideTheClientsRegisteredList_AreDropped_OpenIdKept()
+        public async Task AuthorizeAsync_StandardScopes_AreKept_EvenWhenTheRegisteredListIsNarrower()
         {
+            // Live registrations list only "openid offline_access" while their apps ask for profile and
+            // email; userinfo answers name and email by these scopes, so they must not be cut.
             _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
                 .ReturnsAsync(new OidcClientRegistration
                 {
                     ClientId = "client-1",
                     RedirectUris = new List<string> { RedirectUri },
                     RequirePkce = false,
-                    AllowedScopes = new List<string> { "profile", "offline_access" }
+                    AllowedScopes = new List<string> { "openid", "offline_access" }
                 });
 
-            var result = await Authorize(scope: "openid profile email");
+            var result = await Authorize(scope: "openid profile email admin");
 
             var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().Contain("scope=openid%20profile%20offline_access&");
+            redirect.Url.Should().Contain("scope=openid%20profile%20email%20offline_access&");
         }
 
         [Fact]
