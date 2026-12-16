@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
 using FluentAssertions;
 using Idp.DomainService.Oidc;
@@ -208,13 +209,64 @@ namespace XUnitTest.Auth.Oidc
 
         // ---------- DiscoveryService ----------
 
-        private static DiscoveryService CreateDiscovery()
+        private static Tenant KnownTenant(string? issuer = null) => new()
+        {
+            TenantId = "tenant-1",
+            DbConnectionString = "",
+            JwtTokenParameters = new JwtTokenParameters { Issuer = issuer!, PrivateCertificatePassword = "", IssueDate = DateTime.UtcNow }
+        };
+
+        private static DiscoveryService CreateDiscovery(Tenant? tenant = null, Mock<ICacheClient>? cache = null)
         {
             var tenants = new Mock<ITenants>();
-            tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant)null!);
+            tenants.Setup(t => t.GetTenantByID("tenant-1")).Returns(tenant ?? KnownTenant());
             var config = new Mock<IConfiguration>();
             config.Setup(c => c[It.IsAny<string>()]).Returns((string)null!);
-            return new DiscoveryService(new Mock<IHttpContextAccessor>().Object, config.Object, tenants.Object, CacheWithEmptyDb().Object);
+            return new DiscoveryService(new Mock<IHttpContextAccessor>().Object, config.Object, tenants.Object, (cache ?? CacheWithEmptyDb()).Object);
+        }
+
+        // KLAX pentest 2026-12-16: discovery published "issuer": null.
+        [Fact]
+        public async Task Discovery_TenantWithoutConfiguredIssuer_PublishesTheIssuerTheTokensCarry()
+        {
+            var metadata = await CreateDiscovery(KnownTenant(issuer: null)).GetMetadataAsync();
+            var oauth = await CreateDiscovery(KnownTenant(issuer: null)).GetAuthorizationServerMetadataAsync();
+
+            metadata!.Issuer.Should().Be(DomainResolver.GetIssuer(KnownTenant(issuer: null))).And.NotBeNullOrWhiteSpace();
+            oauth!.Issuer.Should().Be(metadata.Issuer);
+        }
+
+        [Fact]
+        public async Task Discovery_TenantWithConfiguredIssuer_PublishesIt()
+        {
+            var metadata = await CreateDiscovery(KnownTenant(issuer: "https://iam.example.com")).GetMetadataAsync();
+
+            metadata!.Issuer.Should().Be("https://iam.example.com");
+        }
+
+        [Fact]
+        public async Task Discovery_UnknownTenant_ReturnsNull_AndCachesNothing()
+        {
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: "no-such-tenant", roles: null, userId: "actor-1", impersonated: false,
+                isAuthenticated: true, requestUri: "https://test", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: "a@b.com",
+                userName: "tester", phoneNumber: null, displayName: "T", oauthToken: null,
+                originalTenantId: "no-such-tenant", impersonationSessionId: null, applicationDomain: "test"));
+            var cache = CacheWithEmptyDb();
+
+            (await CreateDiscovery(cache: cache).GetMetadataAsync()).Should().BeNull();
+            (await CreateDiscovery(cache: cache).GetAuthorizationServerMetadataAsync()).Should().BeNull();
+            cache.Verify(c => c.CacheDatabase(), Times.Never);
+        }
+
+        [Fact]
+        public void Discovery_AdvertisesOnlyImplementedTokenEndpointAuthMethods()
+        {
+            new DiscoveryMetadata().TokenEndpointAuthMethodsSupported
+                .Should().BeEquivalentTo("client_secret_basic", "client_secret_post", "none");
+            new OAuthAuthorizationServerMetadata().TokenEndpointAuthMethodsSupported
+                .Should().BeEquivalentTo("client_secret_basic", "client_secret_post", "none");
         }
 
         [Fact]

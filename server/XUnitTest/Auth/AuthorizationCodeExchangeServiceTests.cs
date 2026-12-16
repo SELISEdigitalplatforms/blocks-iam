@@ -57,6 +57,8 @@ namespace XUnitTest.Auth
                 .ReturnsAsync(new RefreshTokenModel { TokenId = "rt-1", AbsoluteExpiry = DateTime.UtcNow.AddDays(30) });
             _authCodeRepo.Setup(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>())).ReturnsAsync(AuthorizationCodeConsumeResult.Consumed);
             _authCodeRepo.Setup(r => r.RecordMintAsync(It.IsAny<AuthorizationCodeModel>(), It.IsAny<AuthorizationCodeMint>())).ReturnsAsync(true);
+            // Every test authenticates as this client unless it sets up another.
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid")).ReturnsAsync(ConfidentialClient());
         }
 
         [Fact]
@@ -296,10 +298,13 @@ namespace XUnitTest.Auth
             _authCodeRepo.Verify(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>()), Times.Never);
         }
 
-        private static OidcClientRegistration ConfidentialClient() => new()
+        private const string DefaultSecret = "s3cret";
+
+        // The default client of these tests: the shape IAM saves for a non-public client.
+        private static OidcClientRegistration ConfidentialClient(bool useTokensCookie = true) => new()
         {
-            ItemId = "cid", ClientId = "cid", UseTokensCookie = true,
-            ClientType = "confidential", TokenEndpointAuthMethod = "client_secret_post", ClientSecret = "s3cret"
+            ItemId = "cid", ClientId = "cid", UseTokensCookie = useTokensCookie,
+            ClientType = "confidential", TokenEndpointAuthMethod = "client_secret_post", ClientSecret = DefaultSecret
         };
 
         [Theory]
@@ -450,7 +455,7 @@ namespace XUnitTest.Auth
         private static DefaultHttpContext BuildContext(
             string code = "auth-code", string codeVerifier = "", string clientId = "cid",
             string redirectUri = "https://app/cb", string tenantId = "", string? origin = null,
-            string clientSecret = "", string? basicAuth = null)
+            string clientSecret = DefaultSecret, string? basicAuth = null)
         {
             var ctx = new DefaultHttpContext();
             ctx.Request.Form = new FormCollection(new Dictionary<string, StringValues>
@@ -490,7 +495,7 @@ namespace XUnitTest.Auth
         {
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(ValidAuthCode());
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(registration ?? new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = true });
+                .ReturnsAsync(registration ?? ConfidentialClient());
             _userRepo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(ValidUser());
         }
 
@@ -546,28 +551,92 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
-        public async Task Exchange_ClientNotFound_ReturnsInvalidClient()
+        public async Task Exchange_ClientNotFound_ReturnsInvalidClient_WithoutReadingTheCode()
         {
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(ValidAuthCode());
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid")).ReturnsAsync((OidcClientRegistration)null!);
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
 
-            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
-            Prop(bad.Value, "error").Should().Be("invalid_client");
+            var unauthorized = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            Prop(unauthorized.Value, "error").Should().Be("invalid_client");
+            _authCodeRepo.Verify(r => r.GetByCodeAsync(It.IsAny<string>()), Times.Never);
         }
 
         [Fact]
-        public async Task Exchange_ClientIdMismatch_ReturnsInvalidClient()
+        public async Task Exchange_CodeIssuedToAnotherClient_ReturnsInvalidGrant_AndConsumesNothing()
         {
-            _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(ValidAuthCode());
-            _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "different-client" });
+            SetupValidExchange();
+            var authCode = ValidAuthCode();
+            authCode.ClientId = "other-client";
+            _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(authCode);
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
-            Prop(bad.Value, "error").Should().Be("invalid_client");
+            Prop(bad.Value, "error").Should().Be("invalid_grant");
+            _authCodeRepo.Verify(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>()), Times.Never);
+        }
+
+        // ---------- KLAX pentest 2026-12-16: OIDC code grant client authentication ----------
+
+        [Fact]
+        public async Task Exchange_UnknownClient_WithMadeUpCode_ReturnsInvalidClient_NotInvalidGrant()
+        {
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("random-client")).ReturnsAsync((OidcClientRegistration)null!);
+
+            var result = await Create().ExchangeAsync(BuildContext(code: "made-up", clientId: "random-client", clientSecret: "").Request);
+
+            var unauthorized = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            Prop(unauthorized.Value, "error").Should().Be("invalid_client");
+            _authCodeRepo.Verify(r => r.GetByCodeAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Exchange_ConfidentialClient_NoSecret_WithMadeUpCode_ReturnsInvalidClient_WithoutReadingTheCode()
+        {
+            SetupValidExchange();
+
+            var result = await Create().ExchangeAsync(BuildContext(code: "made-up", clientSecret: "").Request);
+
+            var unauthorized = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            Prop(unauthorized.Value, "error").Should().Be("invalid_client");
+            _authCodeRepo.Verify(r => r.GetByCodeAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Exchange_InactiveClient_ReturnsInvalidClient()
+        {
+            var client = ConfidentialClient();
+            client.IsActive = false;
+            SetupValidExchange(client);
+
+            var result = await Create().ExchangeAsync(BuildContext().Request);
+
+            Prop(result.Should().BeOfType<UnauthorizedObjectResult>().Subject.Value, "error").Should().Be("invalid_client");
+            _authCodeRepo.Verify(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(null, null)]
+        [InlineData("", "")]
+        [InlineData("confidential", "none")]
+        [InlineData(null, "none")]
+        public async Task Exchange_ClientWithoutSecret_NotMarkedPublic_CodeWithoutPkce_ReturnsInvalidGrant(string? clientType, string? authMethod)
+        {
+            // Neither marked public nor authenticating: such a registration used to need neither a
+            // secret nor PKCE to redeem a code.
+            SetupValidExchange(new OidcClientRegistration
+            {
+                ItemId = "cid", ClientId = "cid", UseTokensCookie = true, ClientType = clientType, TokenEndpointAuthMethod = authMethod
+            });
+
+            var result = await Create().ExchangeAsync(BuildContext(clientSecret: "").Request);
+
+            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
+            Prop(bad.Value, "error").Should().Be("invalid_grant");
+            Prop(bad.Value, "error_description").Should().Be("PKCE is required for public clients");
+            _authCodeRepo.Verify(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>()), Times.Never);
         }
 
         [Fact]
@@ -577,7 +646,7 @@ namespace XUnitTest.Auth
             authCode.RedirectUri = "https://attacker/cb";
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(authCode);
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid" });
+                .ReturnsAsync(ConfidentialClient());
 
             var result = await Create().ExchangeAsync(BuildContext(redirectUri: "https://app/cb").Request);
 
@@ -602,7 +671,7 @@ namespace XUnitTest.Auth
         {
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(ValidAuthCode());
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid" });
+                .ReturnsAsync(ConfidentialClient());
             _userRepo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync((User)null!);
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
@@ -616,7 +685,7 @@ namespace XUnitTest.Auth
         {
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(ValidAuthCode());
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid" });
+                .ReturnsAsync(ConfidentialClient());
             var locked = ValidUser();
             locked.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
             _userRepo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(locked);
@@ -634,7 +703,7 @@ namespace XUnitTest.Auth
             var authCode = ValidAuthCode();
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(authCode);
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = false });
+                .ReturnsAsync(ConfidentialClient(useTokensCookie: false));
             _userRepo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(ValidUser());
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
@@ -654,7 +723,7 @@ namespace XUnitTest.Auth
             authCode.IdpSessionId = null;
             _authCodeRepo.Setup(r => r.GetByCodeAsync("auth-code")).ReturnsAsync(authCode);
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = false });
+                .ReturnsAsync(ConfidentialClient(useTokensCookie: false));
             _userRepo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(ValidUser());
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
@@ -701,7 +770,7 @@ namespace XUnitTest.Auth
         [Fact]
         public async Task Exchange_UseTokensCookieFalse_ReturnsTokensInBody()
         {
-            SetupValidExchange(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = false });
+            SetupValidExchange(ConfidentialClient(useTokensCookie: false));
 
             var result = await Create().ExchangeAsync(BuildContext().Request);
 

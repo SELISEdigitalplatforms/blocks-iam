@@ -683,6 +683,7 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AuthorizeAsync_ReturnsAccountLocked_WhenUserLockedOut()
         {
+            ClientExists();
             var locked = ValidUser();
             locked.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
             _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync(locked);
@@ -763,6 +764,55 @@ namespace XUnitTest.Auth.Oidc
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_client");
             _userRepo.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        // KLAX pentest 2026-12-16: an unregistered client_id, with any redirect_uri and scope, was
+        // passed on to the login page and only refused after the user signed in.
+        [Fact]
+        public async Task AuthorizeAsync_UnknownClient_NotSignedIn_IsRefusedBeforeTheLoginPage_AndNeverUsesItsRedirectUri()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync((OidcClientRegistration)null!);
+
+            var result = await Authorize(client_id: "random-client", redirect_uri: "https://attacker.example/cb", scope: "openid admin");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().StartWith("/oidc/login?");
+            redirect.Url.Should().Contain("error=invalid_client");
+            _userRepo.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+            _sessionRepo.Verify(s => s.GetBySessionIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task AuthorizeAsync_UnknownScopes_AreDroppedBeforeTheLoginPage()
+        {
+            ClientExists();
+
+            var result = await Authorize(scope: "openid profile admin api://everything");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().StartWith("/oidc/login?");
+            redirect.Url.Should().Contain("scope=openid%20profile%20offline_access&");
+        }
+
+        [Fact]
+        public async Task AuthorizeAsync_StandardScopes_AreKept_EvenWhenTheRegisteredListIsNarrower()
+        {
+            // Live registrations list only "openid offline_access" while their apps ask for profile and
+            // email; userinfo answers name and email by these scopes, so they must not be cut.
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync(new OidcClientRegistration
+                {
+                    ClientId = "client-1",
+                    RedirectUris = new List<string> { RedirectUri },
+                    RequirePkce = false,
+                    AllowedScopes = new List<string> { "openid", "offline_access" }
+                });
+
+            var result = await Authorize(scope: "openid profile email admin");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().Contain("scope=openid%20profile%20email%20offline_access&");
         }
 
         [Fact]
@@ -982,6 +1032,7 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AuthorizeAsync_Returns500_WhenRepositoryThrows_BeforeClientResolved()
         {
+            ClientExists();
             _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ThrowsAsync(new Exception("boom"));
 
             var result = await Authorize(blocksUserId: "user-1", returnRedirectResponse: false);

@@ -14,10 +14,12 @@ namespace Iam.DomainService.AccessGrant
     /// the system user.
     /// </param>
     /// <param name="IsRootTenantUser">
-    /// True for a signed-in user calling the root tenant (Blocks Cloud) over IAM's API, impersonated
-    /// or not. Root has only the <c>default</c> organization, so without this every console user
-    /// would be the system user there and no rule would apply. Such a caller follows the rules like
-    /// any organization member, and only a top user among them may do the system-only actions (R6).
+    /// True for a caller of the root tenant (Blocks Cloud) over IAM's API: a signed-in user,
+    /// impersonated or not, or a client credential (then <paramref name="ClientId"/> is set and the
+    /// credential's own roles are its power). Root has only the <c>default</c> organization, so
+    /// without this every console user, and every credential one of them mints, would be the system
+    /// user there and no rule would apply. Such a caller follows the rules like any organization
+    /// member, and only a top user among them may do the system-only actions (R6).
     /// </param>
     public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "", bool IsRootTenantUser = false)
     {

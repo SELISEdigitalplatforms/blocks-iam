@@ -4,6 +4,7 @@ using Authentication.DomainService.OAuth.RequestModel;
 using Authentication.DomainService.Oidc.Repositories;
 using Authentication.DomainService.Oidc.Services;
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Shared.Services;
 using Iam.DomainService.Utilities;
 using Iam.DomainService.Resources;
 using Blocks.Genesis;
@@ -158,10 +159,13 @@ namespace Authentication.DomainService.Authentication
                     return BuildBrowserError(ErrorInvalidRequest, string.Join("; ", validationResult.Errors));
                 }
 
-                // An inactive client is refused like an unknown one, before the login hop or any session work.
-                if (earlyClient != null && !earlyClient.IsActive)
+                // An unknown or inactive client is refused before the login hop or any session work.
+                // Sending an unregistered client_id on to the login page carried an unvalidated
+                // redirect_uri and scope along with it; it now stops here, on the same-origin
+                // error page, and redirect_uri is never used.
+                if (earlyClient == null || !earlyClient.IsActive)
                 {
-                    _logger.LogWarning("Inactive client refused: {ClientId}", client_id);
+                    _logger.LogWarning("Unknown or inactive client refused: {ClientId}", client_id);
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
 
@@ -179,11 +183,8 @@ namespace Authentication.DomainService.Authentication
                     return BuildBrowserError(LoginPolicyRules.Error, policyDecision.Message!);
                 }
 
-                // Reject unregistered redirect_uri before the login hop or any later client
-                // callback. Unknown clients are still handled later (invalid_client) so the
-                // unauthenticated "please sign in" path is unchanged when client_id is typo'd.
-                if (earlyClient != null
-                    && !earlyClient.IsDeviceFlowClient
+                // Reject unregistered redirect_uri before the login hop or any later client callback.
+                if (!earlyClient.IsDeviceFlowClient
                     && !earlyClient.RedirectUris.Contains(redirect_uri))
                 {
                     _logger.LogWarning("Invalid redirect_uri rejected for OIDC client registration check");
@@ -192,8 +193,7 @@ namespace Authentication.DomainService.Authentication
 
                 // RequirePkce is stored per client (on by default) and was never read, so a login could
                 // start without PKCE even for a client that requires it. Refuse before the login hop.
-                if (earlyClient != null
-                    && !earlyClient.IsDeviceFlowClient
+                if (!earlyClient.IsDeviceFlowClient
                     && earlyClient.RequirePkce
                     && string.IsNullOrWhiteSpace(code_challenge))
                 {
@@ -201,7 +201,8 @@ namespace Authentication.DomainService.Authentication
                     return BuildBrowserError(ErrorInvalidRequest, "PKCE code_challenge is required");
                 }
 
-                scope = EnsureOfflineAccess(scope);
+                // Only standard OIDC scopes are carried on (RFC 6749 3.3).
+                scope = OidcClientValidator.FilterAuthorizeScope(EnsureOfflineAccess(scope));
 
                 var effectiveSessionId = request.Cookies[IdpConstants.BuildIdpSessionCookieKey(tenant_id)];
 
