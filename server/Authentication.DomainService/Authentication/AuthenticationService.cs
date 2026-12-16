@@ -1640,6 +1640,15 @@ namespace Authentication.DomainService.Authentication
                 return new UnauthorizedObjectResult(new { error = OAuthError.SessionExpired });
             }
 
+            // The session being rotated must be the caller's own: impersonation rotates it into a token
+            // for the user, so a session of anyone else is refused. (The IdP callback has no signed-in
+            // caller; it rotates the session its own code exchange has just issued.)
+            if (!string.IsNullOrWhiteSpace(bc.UserId) && !IsSessionOf(rootRefreshCache.UserId, userId))
+            {
+                await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStartDenied, userId, request.TargetTenantId, IdpConstants.SeverityWarn, "refresh_session_of_another_user", rootTenant.TenantId);
+                return new UnauthorizedObjectResult(new { error = OAuthError.SessionExpired });
+            }
+
             // A grace-window replay resolves to the successor; that is the token impersonation rotates.
             rootRefreshToken = rootRefreshCache.RefreshToken ?? rootRefreshToken;
             // Check for organization switch within existing impersonation
@@ -1751,6 +1760,10 @@ namespace Authentication.DomainService.Authentication
             }
 
         }
+        /// <summary>A session that names a user belongs to that user only.</summary>
+        private static bool IsSessionOf(string? sessionUserId, string userId)
+            => string.IsNullOrWhiteSpace(sessionUserId) || string.Equals(sessionUserId, userId, StringComparison.Ordinal);
+
         private static bool AppendCookies(TokenResponse response, HttpResponse httpResponse, string domain)
         {
             return CookieHelper.AppendCookies(response, httpResponse, domain);
@@ -2016,6 +2029,7 @@ namespace Authentication.DomainService.Authentication
             var existingSession = await _authenticationRepository.GetImpersonationSessionByIdAsync(existingSessionId);
             if (existingSession == null
                 || existingSession.Status != "active"
+                || !IsSessionOf(existingSession.UserId, userId)
                 || !string.Equals(existingSession.TargetTenantId, request.TargetTenantId, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
