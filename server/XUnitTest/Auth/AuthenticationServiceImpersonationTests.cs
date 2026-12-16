@@ -409,6 +409,135 @@ namespace XUnitTest.Auth
             _session.Verify(s => s.CreateAndBackupImpersonationSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
         }
 
+        // ============ ExecuteImpersonateAsync — whose session and whose user ============
+
+        private void SetupImpersonationSucceeds()
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(new OidcClientRegistration { ItemId = "c1", ClientId = "c1" });
+            _session.Setup(s => s.CreateAndBackupImpersonationSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync("sess-new");
+            _session.Setup(s => s.ManageTokenAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()))
+                .ReturnsAsync(new TokenResponse { AccessToken = "at", RefreshToken = "rt", TokenType = "Bearer", ExpiresIn = 3600 });
+        }
+
+        private static RefreshTokenCache RootCacheOf(string userId)
+        {
+            var cache = ValidRootCache();
+            cache.UserId = userId;
+            return cache;
+        }
+
+        /// <summary>A token without a user: a client credential of the root tenant.</summary>
+        private static void SignedInAsClientCredential() =>
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: TenantId, roles: null, userId: null, impersonated: false,
+                isAuthenticated: true, requestUri: "https://test", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null,
+                userName: null, phoneNumber: null, displayName: null, oauthToken: null,
+                originalTenantId: TenantId, impersonationSessionId: null, applicationDomain: "test", clientId: "client-1"));
+
+        [Fact]
+        public void ImpersonateRequest_body_cannot_name_the_user_to_impersonate()
+        {
+            // What MVC's System.Text.Json input formatter does with a request body.
+            var body = $$"""{"targeted_tenant_id":"{{TargetTenantId}}","refresh_token":"root-rt","ImpersontingUserId":"{{ActorId}}","impersontingUserId":"{{ActorId}}"}""";
+
+            var request = JsonSerializer.Deserialize<ImpersonateRequest>(body, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+            request!.TargetTenantId.Should().Be(TargetTenantId);
+            request.ImpersontingUserId.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_CallerWithoutAUser_IsRefused_AndIssuesNothing()
+        {
+            SignedInAsClientCredential();
+            SetupValidationPasses(RootTenant());
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(RootCacheOf("someone"));
+            SetupImpersonationSucceeds();
+            var body = $$"""{"targeted_tenant_id":"{{TargetTenantId}}","refresh_token":"root-rt","ImpersontingUserId":"{{ActorId}}"}""";
+            var req = JsonSerializer.Deserialize<ImpersonateRequest>(body, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            ErrorOf(result).Should().Be("invalid_user");
+            _session.Verify(s => s.ManageTokenAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_RefreshSessionOfAnotherUser_IsRefused_AndIssuesNothing()
+        {
+            SetupValidationPasses(RootTenant());
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(RootCacheOf("another-user"));
+            SetupImpersonationSucceeds();
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt" };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            ErrorOf(result).Should().Be(OAuthError.SessionExpired);
+            _session.Verify(s => s.CreateAndBackupImpersonationSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _session.Verify(s => s.ManageTokenAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_RefreshSessionOfTheCaller_Proceeds()
+        {
+            SetupValidationPasses(RootTenant());
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(RootCacheOf(ActorId));
+            SetupImpersonationSucceeds();
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt" };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<OkObjectResult>();
+            _session.Verify(s => s.ManageTokenAsync(
+                It.Is<TokenRequest>(t => t.ImpersonatorUserId == ActorId), It.IsAny<IdentityConfiguration>(), It.Is<User>(u => u.ItemId == ActorId)), Times.Once);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_FromTheIdpCallback_StillUsesTheUserTheServerSet()
+        {
+            // The IdP callback has no signed-in caller; it names the user in code and rotates the session its own
+            // code exchange has just issued.
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: TenantId, roles: null, userId: null, impersonated: false,
+                isAuthenticated: false, requestUri: "https://test", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null,
+                userName: null, phoneNumber: null, displayName: null, oauthToken: null,
+                originalTenantId: TenantId, impersonationSessionId: null, applicationDomain: "test"));
+            SetupValidationPasses(RootTenant());
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(RootCacheOf(ActorId));
+            SetupImpersonationSucceeds();
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt", ImpersontingUserId = ActorId };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<OkObjectResult>();
+            _session.Verify(s => s.ManageTokenAsync(
+                It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.Is<User>(u => u.ItemId == ActorId)), Times.Once);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_OrgSwitch_OfAnotherUsersSession_IsNotSwitched()
+        {
+            SetupValidationPasses(RootTenant());
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(RootCacheOf(ActorId));
+            _repo.Setup(r => r.GetImpersonationSessionByIdAsync("imp-1"))
+                .ReturnsAsync(new ImpersonationSession { Id = "imp-1", Status = "active", TargetTenantId = TargetTenantId, UserId = "another-user" });
+            _session.Setup(s => s.SwitchOrganizationContextAsync("imp-1", It.IsAny<string>())).ReturnsAsync(true);
+            SetupImpersonationSucceeds();
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt", ImpersonationId = "imp-1", OrganizationId = "org-2" };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<OkObjectResult>();
+            _session.Verify(s => s.SwitchOrganizationContextAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _session.Verify(s => s.CreateAndBackupImpersonationSessionAsync(ActorId, TenantId, TargetTenantId, "c1", "org-2"), Times.Once);
+        }
+
         // ============ ExecuteStopImpersonationAsync ============
 
         [Fact]
