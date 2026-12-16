@@ -16,6 +16,11 @@ namespace Authentication.DomainService.Shared.RequestModel
         [JsonPropertyName("impersonation_id")]
         public string? ImpersonationId { get; set; }
 
+        /// <summary>
+        /// The user starting the impersonation, set only by the server's own sign-in flow (the IdP callback).
+        /// Never read from a request body: an HTTP caller's user always comes from its token.
+        /// </summary>
+        [JsonIgnore]
         public string? ImpersontingUserId { get; set; }
 
         [JsonPropertyName("client_id")]
