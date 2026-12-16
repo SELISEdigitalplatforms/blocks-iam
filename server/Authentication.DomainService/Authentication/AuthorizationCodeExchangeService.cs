@@ -379,11 +379,20 @@ namespace Authentication.DomainService.Authentication
             string redirectUri,
             string? tenantId)
         {
+            // The client is authenticated before the code is even looked at (RFC 6749 3.2.1, 5.2): an
+            // unknown client, or a confidential one without its secret, gets invalid_client whatever
+            // code it sends. Checking the code first answered every client_id with invalid_grant.
+            var (clientError, client) = await AuthenticateClientAsync(clientId, clientSecret);
+            if (clientError != null)
+            {
+                return (clientError, null, null, null);
+            }
+
             var authCode = await _authCodeRepo.GetByCodeAsync(code);
             if (authCode == null)
             {
                 _logger.LogWarning("Authorization code not found");
-                return (OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "Authorization code is invalid or expired" })), null, null, null);
+                return (OidcExchangeResult.FromError(InvalidCode()), null, null, null);
             }
 
             var codeError = CheckCodeTenantAndExpiry(authCode, tenantId);
@@ -392,10 +401,10 @@ namespace Authentication.DomainService.Authentication
                 return (codeError, null, null, null);
             }
 
-            var clientError = await CheckClientForCodeExchangeAsync(authCode, clientId, clientSecret);
-            if (clientError != null)
+            var bindingError = CheckCodeIssuedToClient(authCode, client!);
+            if (bindingError != null)
             {
-                return (clientError, null, null, null);
+                return (bindingError, null, null, null);
             }
 
             var proofError = await CheckRedirectUriAndPkceAsync(authCode, redirectUri, codeVerifier, clientId);
@@ -440,13 +449,15 @@ namespace Authentication.DomainService.Authentication
             return null;
         }
 
-        private async Task<OidcExchangeResult?> CheckClientForCodeExchangeAsync(AuthorizationCodeModel authCode, string clientId, string clientSecret)
+        private async Task<(OidcExchangeResult? Error, OidcClientRegistration? Client)> AuthenticateClientAsync(string clientId, string clientSecret)
         {
+            // Unknown and inactive clients get the same answer as a wrong secret, so the endpoint does
+            // not tell which client ids exist.
             var client = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
-            if (client == null || client.ClientId != authCode.ClientId)
+            if (client == null || !client.IsActive)
             {
-                _logger.LogWarning("Client validation failed for code exchange");
-                return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_client" }));
+                _logger.LogWarning("Unknown or inactive client refused for code exchange: {ClientId}", clientId);
+                return (ClientAuthenticationFailed(), null);
             }
 
             // A confidential client proves it is the client (RFC 6749 3.2.1); without this a leaked code
@@ -456,34 +467,43 @@ namespace Authentication.DomainService.Authentication
                 switch (await _clientSecrets.CheckSecretAsync(client, clientSecret))
                 {
                     case OidcClientSecretCheck.Unavailable:
-                        return OidcExchangeResult.FromError(new ObjectResult(new
+                        return (OidcExchangeResult.FromError(new ObjectResult(new
                         {
                             error = OidcClientSecretResolverExtensions.UnavailableError,
                             error_description = OidcClientSecretResolverExtensions.UnavailableDescription
                         })
-                        { StatusCode = StatusCodes.Status503ServiceUnavailable });
+                        { StatusCode = StatusCodes.Status503ServiceUnavailable }), null);
                     case OidcClientSecretCheck.DoesNotMatch:
                         _logger.LogWarning("Client authentication failed for code exchange, client {ClientId}", clientId);
-                        return OidcExchangeResult.FromError(new UnauthorizedObjectResult(new { error = "invalid_client", error_description = "Client authentication failed" }));
+                        return (ClientAuthenticationFailed(), null);
                 }
             }
 
-            // A public client has no secret, so PKCE is its only proof (RFC 9700 2.1.1).
-            if (OidcClientValidator.IsPublicClient(client, GrantTypes.AuthCode) && string.IsNullOrWhiteSpace(authCode.CodeChallenge))
+            return (null, client);
+        }
+
+        private OidcExchangeResult? CheckCodeIssuedToClient(AuthorizationCodeModel authCode, OidcClientRegistration client)
+        {
+            // A code issued to another client is invalid_grant (RFC 6749 5.2).
+            if (!string.Equals(client.ClientId, authCode.ClientId, StringComparison.Ordinal))
             {
-                _logger.LogWarning("Public client code without PKCE refused, client {ClientId}", clientId);
-                return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "PKCE is required for public clients" }));
+                _logger.LogWarning("Authorization code presented by a client it was not issued to: {ClientId}", client.ClientId);
+                return OidcExchangeResult.FromError(InvalidCode());
             }
 
-            if (string.IsNullOrWhiteSpace(clientId)
-                || await _authenticationRepository.GetOidcClientRegistrationAsync(clientId) == null)
+            // A client without a secret has no proof but PKCE (RFC 9700 2.1.1) -- including a
+            // registration that is not marked public but has no token endpoint auth method.
+            if (OidcClientValidator.RequiresPkceForCodeExchange(client) && string.IsNullOrWhiteSpace(authCode.CodeChallenge))
             {
-                _logger.LogWarning("OIDC client config missing for code exchange: {ClientId}", clientId);
-                return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_client", error_description = "Client configuration not found" }));
+                _logger.LogWarning("Code without PKCE refused for a client without a secret, client {ClientId}", client.ClientId);
+                return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "PKCE is required for public clients" }));
             }
 
             return null;
         }
+
+        private static OidcExchangeResult ClientAuthenticationFailed() =>
+            OidcExchangeResult.FromError(new UnauthorizedObjectResult(new { error = "invalid_client", error_description = "Client authentication failed" }));
 
         private async Task<OidcExchangeResult?> CheckRedirectUriAndPkceAsync(AuthorizationCodeModel authCode, string redirectUri, string codeVerifier, string clientId)
         {

@@ -18,6 +18,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using Iam.DomainService.Entities;
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Idp.DomainService.Oidc.Services;
@@ -37,8 +38,10 @@ public interface IPkceService
 
 public interface IDiscoveryService
 {
-    Task<Contracts.DiscoveryMetadata> GetMetadataAsync();
-    Task<Contracts.OAuthAuthorizationServerMetadata> GetAuthorizationServerMetadataAsync();
+    /// <summary>Null when the tenant in the request is unknown.</summary>
+    Task<Contracts.DiscoveryMetadata?> GetMetadataAsync();
+    /// <summary>Null when the tenant in the request is unknown.</summary>
+    Task<Contracts.OAuthAuthorizationServerMetadata?> GetAuthorizationServerMetadataAsync();
 }
 
 public interface IJwksService
@@ -431,8 +434,9 @@ public sealed class PkceService : IPkceService
 
 public sealed class DiscoveryService : IDiscoveryService
 {
-    private const string DiscoveryCachePrefix = "oidcdiscovery::";
-    private const string OAuthCachePrefix = "oidcoauth::";
+    // v2: entries cached before the issuer fix carried a null issuer.
+    private const string DiscoveryCachePrefix = "oidcdiscovery:v2::";
+    private const string OAuthCachePrefix = "oidcoauth:v2::";
     private static readonly TimeSpan DiscoveryCacheTtl = TimeSpan.FromMinutes(5);
 
     private readonly IHttpContextAccessor _httpContextAccessor;
@@ -448,10 +452,17 @@ public sealed class DiscoveryService : IDiscoveryService
         _cacheClient = cacheClient;
     }
 
-    public async Task<Contracts.DiscoveryMetadata> GetMetadataAsync()
+    public async Task<Contracts.DiscoveryMetadata?> GetMetadataAsync()
     {
         var tenantId = ResolveTenantId();
-        var cacheKey = $"{DiscoveryCachePrefix}{tenantId ?? "_default"}";
+        var tenant = ResolveTenant(tenantId);
+        if (tenant == null)
+        {
+            // No metadata, and nothing cached, for a tenant that does not exist.
+            return null;
+        }
+
+        var cacheKey = $"{DiscoveryCachePrefix}{tenantId}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -459,7 +470,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.DiscoveryMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId);
+        var endpoints = ResolveEndpoints(tenantId!, tenant);
         var metadata = new Contracts.DiscoveryMetadata
         {
             Issuer = endpoints.Issuer,
@@ -476,10 +487,16 @@ public sealed class DiscoveryService : IDiscoveryService
         return metadata;
     }
 
-    public async Task<Contracts.OAuthAuthorizationServerMetadata> GetAuthorizationServerMetadataAsync()
+    public async Task<Contracts.OAuthAuthorizationServerMetadata?> GetAuthorizationServerMetadataAsync()
     {
         var tenantId = ResolveTenantId();
-        var cacheKey = $"{OAuthCachePrefix}{tenantId ?? "_default"}";
+        var tenant = ResolveTenant(tenantId);
+        if (tenant == null)
+        {
+            return null;
+        }
+
+        var cacheKey = $"{OAuthCachePrefix}{tenantId}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -487,7 +504,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.OAuthAuthorizationServerMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId);
+        var endpoints = ResolveEndpoints(tenantId!, tenant);
         var metadata = new Contracts.OAuthAuthorizationServerMetadata
         {
             Issuer = endpoints.Issuer,
@@ -503,19 +520,18 @@ public sealed class DiscoveryService : IDiscoveryService
         return metadata;
     }
 
-    private ResolvedOidcEndpoints ResolveEndpoints(string? tenantId)
+    private ResolvedOidcEndpoints ResolveEndpoints(string tenantId, Tenant tenant)
     {
-        var tenant = ResolveTenant(tenantId);
         var apiPrefix = ApplicationConfigurations.NormalizeApiRoutePrefixValue(_configuration["ApiRouting:Prefix"]);
 
-        var issuer = tenant?.JwtTokenParameters?.Issuer?.TrimEnd('/');
+        // The issuer the tokens carry (OIDC Discovery 4.3: it must match their iss exactly). It used
+        // to be read from the tenant alone, so a tenant without a configured issuer published null.
+        var issuer = DomainResolver.GetIssuer(tenant);
         var apiBase = GetIssuerFromRequest() ?? GetConfiguredIssuerFallback();
 
-        var jwksUri = string.IsNullOrWhiteSpace(tenantId)
-            ? BuildUrl(apiBase, ".well-known", "jwks.json")
-            : BuildUrl(apiBase, tenantId, ".well-known", "jwks.json");
+        var jwksUri = BuildUrl(apiBase, tenantId, ".well-known", "jwks.json");
 
-        var tenantQuery = string.IsNullOrWhiteSpace(tenantId) ? string.Empty : $"?tenant_id={tenantId}";
+        var tenantQuery = $"?tenant_id={Uri.EscapeDataString(tenantId)}";
         var authorizationEndpoint = BuildUrl(apiBase, [apiPrefix, "oidc", "authorize"]) + tenantQuery;
         var tokenEndpoint = BuildUrl(apiBase, [apiPrefix, "oidc", "token"]) + tenantQuery;
         var userInfoEndpoint = BuildUrl(apiBase, [apiPrefix, "auth", "userinfo"]) + tenantQuery;

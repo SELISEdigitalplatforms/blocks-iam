@@ -104,6 +104,40 @@ namespace Authentication.DomainService.Shared.Services
             return false;
         }
 
+        /// <summary>
+        /// Whether an authorization code for this client may only be redeemed with PKCE. Every client
+        /// that does not authenticate at the token endpoint has no proof but PKCE (RFC 9700 2.1.1) —
+        /// not only those marked <c>public</c>: a registration with a blank type and no auth method
+        /// used to need neither a secret nor a verifier.
+        /// </summary>
+        public static bool RequiresPkceForCodeExchange(OidcClientRegistration? client) =>
+            client != null && !RequiresClientAuthentication(client);
+
+        /// <summary>
+        /// The scope an authorization request is granted (RFC 6749 3.3): only standard OIDC scopes,
+        /// and of those only what the client is registered for when it has a list. <c>openid</c> and
+        /// <c>offline_access</c> are always kept — the request was validated to carry <c>openid</c>, and
+        /// IAM adds <c>offline_access</c> to every saved client. Unknown values are dropped, not refused,
+        /// so no existing sign-in breaks.
+        /// </summary>
+        public static string FilterAuthorizeScope(OidcClientRegistration? client, string? requestedScope)
+        {
+            var registered = client?.AllowedScopes?
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var restrictToRegistered = registered is { Count: > 0 };
+
+            var granted = (requestedScope ?? string.Empty)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Where(s => ScopeConstants.StandardOidc.Contains(s, StringComparer.Ordinal))
+                .Where(s => !restrictToRegistered
+                    || ScopeConstants.AlwaysGranted.Contains(s, StringComparer.Ordinal)
+                    || registered!.Contains(s))
+                .Distinct(StringComparer.Ordinal);
+
+            return string.Join(' ', granted);
+        }
+
         public static IReadOnlyList<string> ValidateScopes(
             OidcClientRegistration? client,
             string? requestedScope,
@@ -147,5 +181,19 @@ namespace Authentication.DomainService.Shared.Services
             "email",
             "offline_access"
         };
+
+        /// <summary>The OIDC Core 5.4 scopes plus <c>offline_access</c>: what an authorize request may carry.</summary>
+        public static readonly IReadOnlyList<string> StandardOidc = new[]
+        {
+            "openid",
+            "profile",
+            "email",
+            "phone",
+            "address",
+            "offline_access"
+        };
+
+        /// <summary>Kept for every client whatever its registered list says.</summary>
+        public static readonly IReadOnlyList<string> AlwaysGranted = new[] { "openid", "offline_access" };
     }
 }
