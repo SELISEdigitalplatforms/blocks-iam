@@ -65,14 +65,11 @@ namespace Iam.DomainService.AccessGrant
             {
                 // The root tenant (Blocks Cloud) has only "default", so by the rule above every
                 // console user would be the system user there and could, for example, give
-                // themselves the platform admin role. A signed-in user calling root over the API
-                // follows the rules instead; workers and platform calls keep the system user.
-                if (IsRootTenantUserRequest(context))
-                {
-                    return new GrantCaller(context!.UserId, organizationId, false, IsRootTenantUser: true);
-                }
-
-                return new GrantCaller(context?.UserId ?? string.Empty, organizationId, true);
+                // themselves the platform admin role. A signed-in user or a client credential
+                // calling root over the API follows the rules instead; workers and platform calls
+                // keep the system user.
+                return RootTenantCaller(context, organizationId)
+                    ?? new GrantCaller(context?.UserId ?? string.Empty, organizationId, true);
             }
 
             if (!string.IsNullOrWhiteSpace(context.UserId))
@@ -118,8 +115,8 @@ namespace Iam.DomainService.AccessGrant
         {
             var caller = CurrentCaller();
 
-            // Only a root-tenant user can pass R6 without being the system user, and only as a top
-            // user, so only that caller needs its power read.
+            // Only a root-tenant caller can pass R6 without being the system user, and only as a top
+            // user or credential, so only that caller needs its power read.
             var scope = caller.IsRootTenantUser
                 ? await GetScopeAsync(caller).ConfigureAwait(false)
                 : GrantScope.WithoutPower(caller);
@@ -165,9 +162,9 @@ namespace Iam.DomainService.AccessGrant
                 return true;
             }
 
-            var callerUser = await _repository.GetUserAsync(caller.UserId).ConfigureAwait(false);
+            var buildScope = await ReadPowerSourceAsync(caller).ConfigureAwait(false);
             var (roles, permissions) = await GetCatalogAsync(caller.OrganizationId).ConfigureAwait(false);
-            var before = GrantScope.Build(caller, callerUser, roles, permissions);
+            var before = buildScope(roles, permissions);
 
             var changedPermissions = permissions
                 .Where(p => !string.Equals(p.ItemId, changed.ItemId, StringComparison.Ordinal))
@@ -177,7 +174,7 @@ namespace Iam.DomainService.AccessGrant
                 changedPermissions.Add(changed);
             }
 
-            var after = GrantScope.Build(caller, callerUser, roles, changedPermissions);
+            var after = buildScope(roles, changedPermissions);
             return Authorize(before, AccessGrantRules.CheckKeepsTopPower(before, after, changed.Resource));
         }
 
@@ -343,16 +340,26 @@ namespace Iam.DomainService.AccessGrant
 
         private async Task<GrantScope> BuildScopeAsync(GrantCaller caller)
         {
+            var buildScope = await ReadPowerSourceAsync(caller).ConfigureAwait(false);
+            var (roles, permissions) = await GetCatalogAsync(caller.OrganizationId).ConfigureAwait(false);
+            return buildScope(roles, permissions);
+        }
+
+        /// <summary>
+        /// Reads what the caller's power comes from -- its client credential, or its user document --
+        /// once, and returns how to build its scope over a catalog, so a check can compare the scope
+        /// before and after a catalog change without reading the holder twice.
+        /// </summary>
+        private async Task<Func<IEnumerable<Role>, IEnumerable<Permission>, GrantScope>> ReadPowerSourceAsync(GrantCaller caller)
+        {
             if (caller.IsClient)
             {
                 var client = await _repository.GetClientCredentialAsync(caller.ClientId).ConfigureAwait(false);
-                var (clientRoles, clientPermissions) = await GetCatalogAsync(caller.OrganizationId).ConfigureAwait(false);
-                return GrantScope.BuildForClient(caller, client, clientRoles, clientPermissions);
+                return (roles, permissions) => GrantScope.BuildForClient(caller, client, roles, permissions);
             }
 
             var callerUser = await _repository.GetUserAsync(caller.UserId).ConfigureAwait(false);
-            var (roles, permissions) = await GetCatalogAsync(caller.OrganizationId).ConfigureAwait(false);
-            return GrantScope.Build(caller, callerUser, roles, permissions);
+            return (roles, permissions) => GrantScope.Build(caller, callerUser, roles, permissions);
         }
 
         private async Task<(List<Role> Roles, List<Permission> Permissions)> GetCatalogAsync(string organizationId)
@@ -394,17 +401,36 @@ namespace Iam.DomainService.AccessGrant
         }
 
         /// <summary>
-        /// A signed-in user calling the root tenant in a live API request. A user's login token also
-        /// carries the OIDC client's <c>client_id</c>, so a user id decides it, as it does in
-        /// <see cref="CurrentCaller"/>: a client-credentials token has no user. A worker rebuilds the
-        /// sender's context from the message, so without the request check a background job started
-        /// by a console user would change behaviour too.
+        /// The caller for a live API request to the root tenant, or null when the request is not one
+        /// (a worker, a platform call, another tenant). A worker rebuilds the sender's context from
+        /// the message, so without the request check a background job started by a console user
+        /// would change behaviour too.
         /// </summary>
-        private bool IsRootTenantUserRequest(BlocksContext? context) =>
-            context is { IsAuthenticated: true }
-            && !string.IsNullOrWhiteSpace(context.UserId)
-            && _httpContextAccessor?.HttpContext is not null
-            && IsRootTenant(context.TenantId);
+        /// <remarks>
+        /// A user's login token also carries the OIDC client's <c>client_id</c>, so a user id decides
+        /// it is a user. A token with a client id and no user is a client credential: it holds only
+        /// the credential's own roles and permissions. As the system user it skipped every rule, so
+        /// any console user could mint a credential (one carrying a role it holds is always allowed)
+        /// and use it to give itself the platform admin role (pentest 2026-12-16).
+        /// </remarks>
+        private GrantCaller? RootTenantCaller(BlocksContext? context, string organizationId)
+        {
+            if (context is not { IsAuthenticated: true }
+                || _httpContextAccessor?.HttpContext is null
+                || !IsRootTenant(context.TenantId))
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(context.UserId))
+            {
+                return new GrantCaller(context.UserId, organizationId, false, IsRootTenantUser: true);
+            }
+
+            return string.IsNullOrWhiteSpace(context.ClientId)
+                ? null
+                : new GrantCaller(string.Empty, organizationId, false, context.ClientId, IsRootTenantUser: true);
+        }
 
         private bool IsRootTenant(string? tenantId) =>
             !string.IsNullOrWhiteSpace(tenantId) && (_tenants.GetTenantByID(tenantId)?.IsRootTenant ?? false);
