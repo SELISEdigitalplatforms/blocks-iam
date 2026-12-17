@@ -54,21 +54,21 @@ namespace Iam.DomainService.AccessGrant
                 ? IdpConstants.DefaultOrganizationId
                 : context.OrganizationId;
 
-            // Blank collapses to "default" here on purpose, unlike the write-scope resolvers: for
-            // this feature "default" is the system user, and every caller the platform itself
-            // makes -- workers, signup, SSO provisioning -- carries no organization. An impersonated
-            // or root-tenant call is NOT the system user by that alone: it acts in its token's
-            // organization like anybody else (owner rule, 2026-10-25).
+            // Blank collapses to "default" here on purpose, unlike the write-scope resolvers: every
+            // caller the platform itself makes -- workers, signup, SSO provisioning -- carries no
+            // organization, and those are the system user. An impersonated or root-tenant call is
+            // NOT the system user by that alone: it acts in its token's organization like anybody
+            // else (owner rule, 2026-10-25).
             if (context is null
                 || !context.IsAuthenticated
                 || string.Equals(organizationId, IdpConstants.DefaultOrganizationId, StringComparison.Ordinal))
             {
-                // The root tenant (Blocks Cloud) has only "default", so by the rule above every
-                // console user would be the system user there and could, for example, give
-                // themselves the platform admin role. A signed-in user or a client credential
-                // calling root over the API follows the rules instead; workers and platform calls
-                // keep the system user.
-                return RootTenantCaller(context, organizationId)
+                // Every single-organization tenant -- the root tenant (Blocks Cloud) and every
+                // project -- has only "default", so if "default" meant the system user, any member
+                // holding a user-management permission could give itself any role. A signed-in user
+                // or a client credential calling over the API follows the rules instead; workers,
+                // platform calls and the console acting on a project keep the system user.
+                return TenantWideCaller(context, organizationId)
                     ?? new GrantCaller(context?.UserId ?? string.Empty, organizationId, true);
             }
 
@@ -115,9 +115,9 @@ namespace Iam.DomainService.AccessGrant
         {
             var caller = CurrentCaller();
 
-            // Only a root-tenant caller can pass R6 without being the system user, and only as a top
+            // Only a tenant-wide caller can pass R6 without being the system user, and only as a top
             // user or credential, so only that caller needs its power read.
-            var scope = caller.IsRootTenantUser
+            var scope = caller.IsTenantWideCaller
                 ? await GetScopeAsync(caller).ConfigureAwait(false)
                 : GrantScope.WithoutPower(caller);
             return Authorize(scope, AccessGrantRules.CheckSystemOnly(scope, target));
@@ -131,13 +131,13 @@ namespace Iam.DomainService.AccessGrant
                 return true;
             }
 
-            if (!caller.IsRootTenantUser)
+            if (!caller.IsTenantWideCaller)
             {
                 return false;
             }
 
-            // A root top user switches accounts on and off for the system user, but only for users
-            // it may manage: never itself.
+            // A tenant-wide top user switches accounts on and off for the system user, but only for
+            // users it may manage: never itself.
             var scope = await GetScopeAsync(caller).ConfigureAwait(false);
             if (!Authorize(scope, AccessGrantRules.CheckSystemOnly(scope, "users/account-status")))
             {
@@ -157,7 +157,7 @@ namespace Iam.DomainService.AccessGrant
         {
             ArgumentNullException.ThrowIfNull(changed);
             var caller = CurrentCaller();
-            if (!caller.IsRootTenantUser)
+            if (!caller.IsTenantWideCaller)
             {
                 return true;
             }
@@ -302,8 +302,8 @@ namespace Iam.DomainService.AccessGrant
         private async Task<GetAssignableRolesResponse> BuildAssignableRolesAsync(GrantScope scope)
         {
             // The system user keeps the picker it always had (its token roles' CanCreateOwn trees
-            // plus standalone roles): single-organization tenants are always the system user, and
-            // R1 must not loosen what they could hand out before.
+            // plus standalone roles): workers and the console acting on a project, where R1 must
+            // not loosen what they could hand out before. Everyone else sees what R1 lets it assign.
             if (scope.IsSystem)
             {
                 return await _systemGrantAuthorization.GetAssignableRolesAsync().ConfigureAwait(false);
@@ -401,35 +401,43 @@ namespace Iam.DomainService.AccessGrant
         }
 
         /// <summary>
-        /// The caller for a live API request to the root tenant, or null when the request is not one
-        /// (a worker, a platform call, another tenant). A worker rebuilds the sender's context from
-        /// the message, so without the request check a background job started by a console user
-        /// would change behaviour too.
+        /// The caller for a live API request in a tenant's <c>default</c> organization, or null when
+        /// the request is not one (a worker, a platform call, the console acting on a project). A
+        /// worker rebuilds the sender's context from the message, so without the request check a
+        /// background job started by a user would change behaviour too.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// A user's login token also carries the OIDC client's <c>client_id</c>, so a user id decides
         /// it is a user. A token with a client id and no user is a client credential: it holds only
         /// the credential's own roles and permissions. As the system user it skipped every rule, so
-        /// any console user could mint a credential (one carrying a role it holds is always allowed)
-        /// and use it to give itself the platform admin role (pentest 2026-12-16).
+        /// any member could mint a credential (one carrying a role it holds is always allowed) and
+        /// use it to give itself a higher role (pentest 2026-12-16 in root, 2026-12-17 in a project).
+        /// </para>
+        /// <para>
+        /// An impersonated call into a project is the Blocks OS console acting for the project's
+        /// owner: its user is a console user, not a member of the project, so the rules would find
+        /// no power and refuse every change. It stays the system user, as before. In the root tenant
+        /// the console user is a member, so an impersonated call there follows the rules.
+        /// </para>
         /// </remarks>
-        private GrantCaller? RootTenantCaller(BlocksContext? context, string organizationId)
+        private GrantCaller? TenantWideCaller(BlocksContext? context, string organizationId)
         {
             if (context is not { IsAuthenticated: true }
                 || _httpContextAccessor?.HttpContext is null
-                || !IsRootTenant(context.TenantId))
+                || (context.Impersonated && !IsRootTenant(context.TenantId)))
             {
                 return null;
             }
 
             if (!string.IsNullOrWhiteSpace(context.UserId))
             {
-                return new GrantCaller(context.UserId, organizationId, false, IsRootTenantUser: true);
+                return new GrantCaller(context.UserId, organizationId, false);
             }
 
             return string.IsNullOrWhiteSpace(context.ClientId)
                 ? null
-                : new GrantCaller(string.Empty, organizationId, false, context.ClientId, IsRootTenantUser: true);
+                : new GrantCaller(string.Empty, organizationId, false, context.ClientId);
         }
 
         private bool IsRootTenant(string? tenantId) =>
