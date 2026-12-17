@@ -93,7 +93,7 @@ namespace Authentication.DomainService.Oidc.Services
                 };
 
                 await _sessionRepo.CreateAsync(session);
-                _logger.LogInformation("IdP session created: {SessionId}, user: {UserId}", session.SessionId, userId);
+                _logger.LogInformation("IdP session created: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(session.SessionId), userId);
                 await LogSessionEvent(SessionAuditEvents.SessionCreated, userId, session.SessionId);
 
                 return session.SessionId;
@@ -116,7 +116,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error getting session: {sessionId}");
+                _logger.LogError(ex, "Error getting session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -132,7 +132,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var session = await _sessionRepo.GetBySessionIdAsync(sessionId);
                 if (session == null || session.RevokedAt.HasValue)
                 {
-                    _logger.LogWarning("Cannot add account to invalid/revoked session: {SessionId}", sessionId);
+                    _logger.LogWarning("Cannot add account to invalid/revoked session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                     return false;
                 }
 
@@ -154,7 +154,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var success = await _sessionRepo.AddAccountAsync(sessionId, newAccount);
                 if (success)
                 {
-                    _logger.LogInformation("Account added to session: {SessionId}, user: {UserId}", sessionId, userId);
+                    _logger.LogInformation("Account added to session: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(sessionId), userId);
                     await LogSessionEvent(SessionAuditEvents.AccountAdded, userId, sessionId);
                 }
 
@@ -162,7 +162,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error adding account to session: {sessionId}");
+                _logger.LogError(ex, "Error adding account to session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -192,7 +192,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var success = await _sessionRepo.UpdateActivityAsync(sessionId);
                 if (success)
                 {
-                    _logger.LogInformation("Account selected in session: {SessionId}, user: {UserId}", sessionId, userId);
+                    _logger.LogInformation("Account selected in session: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(sessionId), userId);
                     await LogSessionEvent(SessionAuditEvents.AccountSelected, userId, sessionId);
                 }
 
@@ -240,7 +240,7 @@ namespace Authentication.DomainService.Oidc.Services
 
                 if (success)
                 {
-                    _logger.LogInformation("Account removed from session: {SessionId}, user: {UserId}, tenant: {TenantId}", sessionId, userId, accountToRemove.TenantId);
+                    _logger.LogInformation("Account removed from session: {SessionFingerprint}, user: {UserId}, tenant: {TenantId}", SecretLogMask.Fingerprint(sessionId), userId, accountToRemove.TenantId);
                     await LogSessionEvent(SessionAuditEvents.AccountRemoved, userId, sessionId);
                 }
 
@@ -248,7 +248,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error removing account from session: {sessionId}");
+                _logger.LogError(ex, "Error removing account from session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -265,7 +265,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error getting session accounts: {sessionId}");
+                _logger.LogError(ex, "Error getting session accounts: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -285,7 +285,7 @@ namespace Authentication.DomainService.Oidc.Services
 
                 if (session.IsExpired())
                 {
-                    _logger.LogInformation("Session expired, cannot update activity: {SessionId}", sessionId);
+                    _logger.LogInformation("Session expired, cannot update activity: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                     return false;
                 }
 
@@ -293,7 +293,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error updating session activity: {sessionId}");
+                _logger.LogError(ex, "Error updating session activity: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -349,7 +349,7 @@ namespace Authentication.DomainService.Oidc.Services
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Could not re-point cached refresh token {TokenId} from session {From} to {To}", tokenId, fromSessionId, toSessionId);
+                    _logger.LogWarning(ex, "Could not re-point cached refresh token {TokenFingerprint} from session {FromSessionFingerprint} to {ToSessionFingerprint}", SecretLogMask.Fingerprint(tokenId), SecretLogMask.Fingerprint(fromSessionId), SecretLogMask.Fingerprint(toSessionId));
                 }
             }
         }
@@ -407,7 +407,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error rotating session: {sessionId}");
+                _logger.LogError(ex, "Error rotating session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -443,7 +443,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var success = await _sessionRepo.DeleteAsync(sessionId);
                 if (success)
                 {
-                    _logger.LogInformation("Session revoked: {SessionId}, reason: {Reason}", sessionId, reason);
+                    _logger.LogInformation("Session revoked: {SessionFingerprint}, reason: {Reason}", SecretLogMask.Fingerprint(sessionId), reason);
 
                     // Log for each account in session
                     foreach (var account in session.Accounts)
@@ -456,7 +456,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error revoking session: {sessionId}");
+                _logger.LogError(ex, "Error revoking session: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }
@@ -522,7 +522,7 @@ namespace Authentication.DomainService.Oidc.Services
             };
 
             var newId = await _sessionRepo.CreateAsync(session);
-            _logger.LogInformation("IdP session created via ResolveOrCreate: {SessionId}, user: {UserId}", newId, userId);
+            _logger.LogInformation("IdP session created via ResolveOrCreate: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(newId), userId);
             await LogSessionEvent(SessionAuditEvents.SessionCreated, userId, newId);
 
             if (httpContext?.Response != null)
@@ -556,7 +556,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error checking session activity: {sessionId}");
+                _logger.LogError(ex, "Error checking session activity: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 throw;
             }
         }

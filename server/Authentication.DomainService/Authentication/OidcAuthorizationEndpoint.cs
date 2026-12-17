@@ -625,8 +625,8 @@ namespace Authentication.DomainService.Authentication
                 && SessionHoldsAnotherUser(session, userId, tenantId))
             {
                 _logger.LogInformation(
-                    "Revoking IdP session {SessionId}: re-authenticated as a different user for tenant {TenantId}",
-                    session.SessionId,
+                    "Revoking IdP session {SessionFingerprint}: re-authenticated as a different user for tenant {TenantId}",
+                    SecretLogMask.Fingerprint(session.SessionId),
                     tenantId);
 
                 await _sessionService.RevokeSessionAsync(session.SessionId, "reauthenticated_as_different_user");

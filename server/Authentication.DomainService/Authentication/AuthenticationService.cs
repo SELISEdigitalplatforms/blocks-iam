@@ -217,7 +217,7 @@ namespace Authentication.DomainService.Authentication
                 var revoked = await _authSession.RevokeSessionAsync(sessionId, "logout");
                 if (!revoked)
                 {
-                    _logger.LogWarning("IdP session revoke returned false during logout: {SessionId}", sessionId);
+                    _logger.LogWarning("IdP session revoke returned false during logout: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 }
 
                 return;
@@ -225,7 +225,7 @@ namespace Authentication.DomainService.Authentication
 
             if (ownAccounts.Count == 0)
             {
-                _logger.LogWarning("IdP session {SessionId} holds no account for user {UserId}; nothing removed during logout", sessionId, userId);
+                _logger.LogWarning("IdP session {SessionFingerprint} holds no account for user {UserId}; nothing removed during logout", SecretLogMask.Fingerprint(sessionId), userId);
                 return;
             }
 
@@ -240,7 +240,7 @@ namespace Authentication.DomainService.Authentication
             var removed = await _authSession.RemoveAccountAsync(sessionId, userId, tenantId);
             if (!removed)
             {
-                _logger.LogWarning("IdP session account removal returned false during logout: session {SessionId}, user {UserId}, tenant {TenantId}", sessionId, userId, tenantId);
+                _logger.LogWarning("IdP session account removal returned false during logout: session {SessionFingerprint}, user {UserId}, tenant {TenantId}", SecretLogMask.Fingerprint(sessionId), userId, tenantId);
             }
         }
 
