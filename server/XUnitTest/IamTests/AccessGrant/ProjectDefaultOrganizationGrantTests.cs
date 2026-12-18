@@ -211,6 +211,54 @@ namespace XUnitTest.IamTests.AccessGrant
             (await _kit.Service().GetGrantScopeAsync()).IsTopUser.Should().BeTrue();
         }
 
+        // ---------- R2: a direct permission comes from the organization's catalog ----------
+
+        [Fact]
+        public async Task TheOwnerCannotGiveAPermissionOutsideTheCatalog()
+        {
+            // A platform permission the project does not define is not the project's to give.
+            UseTree();
+            SignIn("owner-1");
+            var target = _kit.FindUser("user-1")!;
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, ["blocks-cloud::platform::manage-tenants"])))
+                .Should().BeFalse();
+            _kit.Logged("permission_not_in_catalog").Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheOwnerMayGiveAPermissionFromTheCatalog()
+        {
+            UseTree();
+            SignIn("owner-1");
+            var target = _kit.FindUser("user-1")!;
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, [SecretRead]))).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheOwnerMayStillTakeAwayAPermissionTheCatalogNoLongerHas()
+        {
+            UseTree();
+            var target = _kit.WithUser("stray-1", [User], ["blocks-cloud::platform::manage-tenants"], organizationId: Default);
+            SignIn("owner-1");
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, [], emptyListClears: true))).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheCatalogAlsoBoundsTheGrantRulesOnCreate()
+        {
+            UseTree();
+            SignIn("owner-1");
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckGrant(scope, [User], ["not-a-permission"]))).Should().BeFalse();
+        }
+
         // ---------- with a tree ----------
 
         [Fact]
