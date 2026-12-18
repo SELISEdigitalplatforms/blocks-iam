@@ -3,6 +3,7 @@ using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
 using Iam.DomainService.Users;
+using Iam.DomainService.Utilities;
 using MongoDB.Driver;
 
 namespace Iam.DomainService.AccessGrant
@@ -29,6 +30,13 @@ namespace Iam.DomainService.AccessGrant
 
         /// <summary>Ids of every user holding the role in the organization.</summary>
         Task<List<string>> GetUserIdsWithRoleAsync(string slug, string organizationId);
+
+        /// <summary>
+        /// The base roles of one organization: the roles every member gets without anybody choosing
+        /// them. In <c>default</c> the tenant's sign-up roles (<c>DefaultRolesForNewUserOnSignUp</c>),
+        /// elsewhere the organization's <c>DefaultRoleForMembers</c>. Empty when none are set.
+        /// </summary>
+        Task<HashSet<string>> GetBaseRoleSlugsAsync(string organizationId);
     }
 
     public sealed class AccessGrantRepository : IAccessGrantRepository
@@ -96,6 +104,26 @@ namespace Iam.DomainService.AccessGrant
                 .ConfigureAwait(false);
 
             return scope.Granted ? await scope.Apply(collection).ToListAsync().ConfigureAwait(false) : [];
+        }
+
+        public async Task<HashSet<string>> GetBaseRoleSlugsAsync(string organizationId)
+        {
+            List<string>? slugs;
+            if (string.IsNullOrWhiteSpace(organizationId)
+                || string.Equals(organizationId, IdpConstants.DefaultOrganizationId, StringComparison.Ordinal))
+            {
+                var configuration = await _resourceRepository.GetTenantConfigurationAsync().ConfigureAwait(false);
+                slugs = configuration?.DefaultRolesForNewUserOnSignUp;
+            }
+            else
+            {
+                var organization = await _resourceRepository.GetOrganizationById(organizationId).ConfigureAwait(false);
+                slugs = organization?.DefaultRoleForMembers;
+            }
+
+            return new HashSet<string>(
+                (slugs ?? []).Where(s => !string.IsNullOrWhiteSpace(s)),
+                StringComparer.OrdinalIgnoreCase);
         }
 
         public async Task<HashSet<string>> GetPolicyRoleSlugsAsync()
