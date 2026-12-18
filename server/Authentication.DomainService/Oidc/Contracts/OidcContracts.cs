@@ -194,7 +194,7 @@ public sealed class DiscoveryMetadata
     public IEnumerable<string> IdTokenSigningAlgValuesSupported { get; set; } = [SecurityAlgorithms.RsaSha256];
 
     [JsonPropertyName("token_endpoint_auth_methods_supported")]
-    public IEnumerable<string> TokenEndpointAuthMethodsSupported { get; set; } = ["client_secret_basic", "private_key_jwt", "none"];
+    public IEnumerable<string> TokenEndpointAuthMethodsSupported { get; set; } = ["client_secret_basic", "client_secret_post", "none"];
 
     [JsonPropertyName("code_challenge_methods_supported")]
     public IEnumerable<string> CodeChallengeMethodsSupported { get; set; } = [IdpConstants.PkceMethodS256];
@@ -233,7 +233,7 @@ public sealed class OAuthAuthorizationServerMetadata
     public IEnumerable<string> GrantTypesSupported { get; set; } = [GrantTypes.AuthCode, GrantTypes.RefreshToken, GrantTypes.ClientCredential, GrantTypes.DeviceCode];
 
     [JsonPropertyName("token_endpoint_auth_methods_supported")]
-    public IEnumerable<string> TokenEndpointAuthMethodsSupported { get; set; } = ["client_secret_basic", "private_key_jwt", "none"];
+    public IEnumerable<string> TokenEndpointAuthMethodsSupported { get; set; } = ["client_secret_basic", "client_secret_post", "none"];
 
     [JsonPropertyName("code_challenge_methods_supported")]
     public IEnumerable<string> CodeChallengeMethodsSupported { get; set; } = [IdpConstants.PkceMethodS256];

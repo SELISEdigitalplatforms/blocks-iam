@@ -5,6 +5,7 @@ using Authentication.DomainService.OAuth.RequestModel;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.Oidc.Services;
 using Iam.DomainService.Utilities;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
 using Authentication.DomainService.Dtos;
 
@@ -444,9 +445,9 @@ namespace Authentication.DomainService.Shared
                     SupersededByLoginReason);
 
                 _logger.LogInformation(
-                    "Refresh token lineages superseded by login. reason={Reason} sessionId={SessionId} userId={UserId} clientId={ClientId} newRefreshTokenSessionId={NewRefreshTokenSessionId} revokedCount={RevokedCount}",
+                    "Refresh token lineages superseded by login. reason={Reason} sessionFingerprint={SessionFingerprint} userId={UserId} clientId={ClientId} newRefreshTokenSessionId={NewRefreshTokenSessionId} revokedCount={RevokedCount}",
                     SupersededByLoginReason,
-                    newToken.SessionId,
+                    SecretLogMask.Fingerprint(newToken.SessionId),
                     newToken.UserId,
                     newToken.ClientId,
                     refreshTokenSessionId,
@@ -456,9 +457,9 @@ namespace Authentication.DomainService.Shared
             {
                 _logger.LogWarning(
                     ex,
-                    "Failed to supersede previous refresh-token lineages for user {UserId}, session {SessionId}. The login itself succeeded.",
+                    "Failed to supersede previous refresh-token lineages for user {UserId}, session {SessionFingerprint}. The login itself succeeded.",
                     newToken.UserId,
-                    newToken.SessionId);
+                    SecretLogMask.Fingerprint(newToken.SessionId));
             }
         }
 

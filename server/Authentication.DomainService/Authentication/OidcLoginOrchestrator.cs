@@ -1,3 +1,4 @@
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.Entities;
 using Iam.DomainService.Utilities;
@@ -104,6 +105,16 @@ namespace Authentication.DomainService.Authentication
 
         private async Task<IActionResult> InitiateSocialLoginAsync(OidcLoginRequest request)
         {
+            // Checked before the context is cached or any provider is read.
+            if (!LoginHintRules.IsValidHint(request.LoginHint))
+            {
+                return new BadRequestObjectResult(new
+                {
+                    error = LoginHintRules.InvalidRequest,
+                    error_description = LoginHintRules.InvalidOidcLoginHintMessage
+                });
+            }
+
             var oidcState = Guid.NewGuid().ToString("n");
             var contextKey = $"oidc_context:{oidcState}";
             var contextValue = JsonSerializer.Serialize(new OidcContext
@@ -119,7 +130,8 @@ namespace Authentication.DomainService.Authentication
                 CodeChallengeMethod = request.CodeChallengeMethod,
                 TenantId = request.TenantId,
                 CreatedAt = DateTime.UtcNow,
-                Intent = SsoSignInIntent.Normalize(request.Intent)
+                Intent = SsoSignInIntent.Normalize(request.Intent),
+                LoginHint = LoginHintRules.IsAbsent(request.LoginHint) ? null : request.LoginHint
             });
             await _cacheClient.AddStringValueAsync(contextKey, contextValue, IdpConstants.OidcAuthorizationCodeCacheTtlSeconds);
 

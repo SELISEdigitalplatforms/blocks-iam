@@ -56,6 +56,14 @@ namespace Authentication.DomainService.Shared.Dtos
         /// </summary>
         [JsonPropertyName("providerPrompt")]
         public string? ProviderPrompt { get; set; }
+
+        /// <summary>
+        /// The email the person typed on the IAM login page, sent to Google and Microsoft as <c>login_hint</c>.
+        /// Only routes and pre-fills: the signed-in identity always comes from the provider. Absent (older
+        /// contexts) means none; cleared when the person asks to use a different account.
+        /// </summary>
+        [JsonPropertyName("loginHint")]
+        public string? LoginHint { get; set; }
     }
 
     /// <summary>The values <see cref="OidcContext.Intent"/> and <see cref="OidcContext.ProviderPrompt"/> take.</summary>

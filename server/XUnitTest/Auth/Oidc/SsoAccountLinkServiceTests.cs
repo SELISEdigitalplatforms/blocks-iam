@@ -738,5 +738,28 @@ namespace XUnitTest.Auth.Oidc
             outcome.Error.Should().Be(SsoAccountLinkError.NotThisBrowser);
             PendingStillThere().Should().BeTrue();
         }
+
+        // ---------- #753 C16: "Use a different account" drops the typed email ----------
+
+        [Fact]
+        public async Task C16_SwitchAccount_ClearsTheLoginHint_AndKeepsSelectAccount()
+        {
+            StorePending(p => p.Context.LoginHint = "jdoe@selisegroup.com");
+            string? newState = null;
+            _authService.Setup(a => a.GetOidcSocialAuthorizationUrlAsync("ms-client", It.IsAny<string>(), "https://iam.test/oidc/microsoft/callback/tenant-1"))
+                .Callback<string, string, string>((_, state, _) => newState = state)
+                .ReturnsAsync(new OkObjectResult(new { authorizationUrl = "https://login.microsoftonline.com/x" }));
+            var http = Http();
+
+            var outcome = await Create().SwitchAccountAsync(LinkId, http.Request, http.Response);
+
+            outcome.IsSuccess.Should().BeTrue();
+            var stored = _store[$"oidc_context:{newState}"];
+            var restarted = JsonSerializer.Deserialize<OidcContext>(stored)!;
+            restarted.LoginHint.Should().BeNull();
+            restarted.ProviderPrompt.Should().Be(SsoSignInIntent.SelectAccountPrompt);
+            restarted.ClientId.Should().Be("client-1");
+            stored.Should().NotContain("jdoe@selisegroup.com");
+        }
     }
 }

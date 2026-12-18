@@ -1,3 +1,4 @@
+using System.Reflection;
 using Api.Controllers;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.Authentication.RequestModel;
@@ -13,6 +14,8 @@ using Iam.DomainService.AccessGrant;
 using Authentication.DomainService.SignupLinks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Authorization;
 using Moq;
 using Blocks.Genesis.Entities.Iam;
 
@@ -709,7 +712,7 @@ namespace XUnitTest.ApiTests
         public async Task GetAllIdentityProviders_ReturnsOk()
         {
             _authService.Setup(s => s.GetAllIdentityProvidersAsync())
-                .ReturnsAsync(new List<Blocks.Genesis.Entities.Iam.IdentityProvider>());
+                .ReturnsAsync(new List<IdentityProviderResponse>());
 
             var result = await CreateController().GetAllIdentityProviders();
 
@@ -722,7 +725,7 @@ namespace XUnitTest.ApiTests
         public async Task GetIdentityProviderById_NotFound_ReturnsNotFound()
         {
             _authService.Setup(s => s.GetIdentityProviderByIdAsync("missing"))
-                .ReturnsAsync((Blocks.Genesis.Entities.Iam.IdentityProvider)null);
+                .ReturnsAsync((IdentityProviderResponse)null);
 
             var result = await CreateController().GetIdentityProviderById("missing");
 
@@ -733,14 +736,14 @@ namespace XUnitTest.ApiTests
         public async Task GetIdentityProviderById_Found_ReturnsOk()
         {
             _authService.Setup(s => s.GetIdentityProviderByIdAsync("id-1"))
-                .ReturnsAsync(new Blocks.Genesis.Entities.Iam.IdentityProvider
+                .ReturnsAsync(IdentityProviderResponse.From(new Blocks.Genesis.Entities.Iam.IdentityProvider
                 {
                     Provider = "google",
                     ProviderType = "social",
                     ClientId = "cid",
                     ClientSecret = "secret",
                     TokenEndpointAuthMethod = "client_secret_post"
-                });
+                }, null));
 
             var result = await CreateController().GetIdentityProviderById("id-1");
 
@@ -951,5 +954,158 @@ namespace XUnitTest.ApiTests
             result.Should().BeSameAs(list);
             _authRepo.Verify(r => r.GetClientCredentialsAsync(It.IsAny<string?>()), Times.Never);
         }
+
+        // ---------- #753 email-domain routing: route and binding shape (C15, C21, D10) ----------
+
+        private static MethodInfo Action(string name) =>
+            typeof(AuthenticationController).GetMethod(name, BindingFlags.Public | BindingFlags.Instance)!;
+
+        [Fact]
+        public void RetrieveLoginOptionsByEmail_IsAnAnonymousPost_BoundOnlyFromTheBody_C21()
+        {
+            var method = Action(nameof(AuthenticationController.RetrieveLoginOptionsByEmail));
+
+            method.GetCustomAttribute<HttpPostAttribute>()!.Template.Should().Be("login-options/by-email");
+            method.GetCustomAttribute<AllowAnonymousAttribute>().Should().NotBeNull();
+            method.GetCustomAttributes<HttpGetAttribute>().Should().BeEmpty();
+
+            var parameters = method.GetParameters();
+            parameters.Should().ContainSingle();
+            parameters[0].ParameterType.Should().Be(typeof(LoginOptionsByEmailRequest));
+            var fromBody = parameters[0].GetCustomAttribute<FromBodyAttribute>();
+            fromBody.Should().NotBeNull("the body is the only input; the query string is never read (C21)");
+            fromBody!.EmptyBodyBehavior.Should().Be(EmptyBodyBehavior.Allow, "an empty body reaches the service, which answers invalid_request");
+            parameters.Should().NotContain(p => p.GetCustomAttribute<FromQueryAttribute>() != null);
+        }
+
+        [Fact]
+        public void InitiateSocialAuthenticationWithHint_IsAnAnonymousPost_BoundOnlyFromTheBody_C21()
+        {
+            var method = Action(nameof(AuthenticationController.InitiateSocialAuthenticationWithHint));
+
+            method.GetCustomAttribute<HttpPostAttribute>()!.Template.Should().Be("social/initiate");
+            method.GetCustomAttribute<AllowAnonymousAttribute>().Should().NotBeNull();
+
+            var parameters = method.GetParameters();
+            parameters.Should().ContainSingle();
+            parameters[0].ParameterType.Should().Be(typeof(InitiateSocialAuthenticationRequest));
+            parameters[0].GetCustomAttribute<FromBodyAttribute>().Should().NotBeNull();
+            parameters.Should().NotContain(p => p.GetCustomAttribute<FromQueryAttribute>() != null);
+        }
+
+        [Fact]
+        public void GetInitiateSocialAuthentication_StillBindsExactlyClientIdRedirectUriOidcClientId_NoLoginHint_C15()
+        {
+            var method = Action(nameof(AuthenticationController.InitiateSocialAuthentication));
+
+            method.GetCustomAttribute<HttpGetAttribute>()!.Template.Should().Be("social/initiate");
+            var bound = method.GetParameters()
+                .Select(p => p.GetCustomAttribute<FromQueryAttribute>()?.Name ?? p.Name)
+                .ToList();
+            bound.Should().Equal("clientId", "redirectUri", "oidcClientId");
+            bound.Should().NotContain(n => n!.Contains("hint", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public void NoAction_DeclaresOrReturns429_D10_C11()
+        {
+            var declared = typeof(AuthenticationController)
+                .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .SelectMany(m => m.GetCustomAttributes<ProducesResponseTypeAttribute>().Select(a => (m.Name, a.StatusCode)))
+                .Where(x => x.StatusCode == StatusCodes.Status429TooManyRequests)
+                .ToList();
+            declared.Should().BeEmpty("no throttling, 429 or Retry-After is added (D10)");
+
+            var source = File.ReadAllText(Path.Combine(ServerDirectory(), "Api", "Controllers", "AuthenticationController.cs"));
+            source.Should().NotContain("429").And.NotContain("TooManyRequests").And.NotContain("Retry-After");
+        }
+
+        private static string ServerDirectory()
+        {
+            var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BlocksIAM.sln")))
+            {
+                directory = directory.Parent;
+            }
+
+            return directory?.FullName ?? throw new InvalidOperationException("server directory not found");
+        }
+
+        // ---------- #753 delegation ----------
+
+        [Fact]
+        public async Task RetrieveLoginOptionsByEmail_PassesTheBodyToTheService()
+        {
+            var request = new LoginOptionsByEmailRequest { Email = "alice@example.com", ClientId = "iam-page" };
+            var sentinel = new OkObjectResult(new { method = "provider" });
+            _authService.Setup(s => s.GetLoginOptionsByEmailAsync(request)).ReturnsAsync(sentinel);
+
+            var result = await CreateController().RetrieveLoginOptionsByEmail(request);
+
+            result.Should().BeSameAs(sentinel);
+            _authService.Verify(s => s.GetLoginOptionsByEmailAsync(request), Times.Once);
+        }
+
+        [Fact]
+        public async Task RetrieveLoginOptionsByEmail_NullBody_StillReachesTheService()
+        {
+            var sentinel = new BadRequestObjectResult(new { error = "invalid_request" });
+            _authService.Setup(s => s.GetLoginOptionsByEmailAsync(null)).ReturnsAsync(sentinel);
+
+            var result = await CreateController().RetrieveLoginOptionsByEmail(null);
+
+            result.Should().BeSameAs(sentinel);
+        }
+
+        [Fact]
+        public async Task InitiateSocialAuthenticationWithHint_PassesTheBodyToTheService()
+        {
+            var request = new InitiateSocialAuthenticationRequest
+            {
+                ClientId = "google-client", RedirectUri = "https://example.com/cb",
+                LoginHint = "alice@example.com", Prompt = "select_account"
+            };
+            var sentinel = new OkObjectResult(new { authorizationUrl = "https://idp.example.com/auth" });
+            _authService.Setup(s => s.InitiateSocialAuthenticationAsync(request)).ReturnsAsync(sentinel);
+
+            var result = await CreateController().InitiateSocialAuthenticationWithHint(request);
+
+            result.Should().BeSameAs(sentinel);
+            _authService.Verify(s => s.InitiateSocialAuthenticationAsync(request), Times.Once);
+            _authService.Verify(s => s.GetSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task GetAllIdentityProviders_ReturnsTheProvidersWithTheirDomains_H2()
+        {
+            var providers = new List<IdentityProviderResponse> { IdentityProviderResponse.From(Idp(), ["example.com"]) };
+            _authService.Setup(s => s.GetAllIdentityProvidersAsync()).ReturnsAsync(providers);
+
+            var result = await CreateController().GetAllIdentityProviders();
+
+            var data = result.Should().BeOfType<OkObjectResult>().Subject.Value!.GetType().GetProperty("data")!
+                .GetValue(((OkObjectResult)result).Value);
+            data.Should().BeSameAs(providers);
+            ((List<IdentityProviderResponse>)data!)[0].Domains.Should().Equal("example.com");
+        }
+
+        [Fact]
+        public async Task GetIdentityProviderById_ReturnsTheProviderWithItsDomains_H2()
+        {
+            var provider = IdentityProviderResponse.From(Idp(), null);
+            _authService.Setup(s => s.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(provider);
+
+            var result = await CreateController().GetIdentityProviderById("idp-1");
+
+            var value = result.Should().BeOfType<OkObjectResult>().Subject.Value!;
+            value.GetType().GetProperty("data")!.GetValue(value).Should().BeSameAs(provider);
+            provider.Domains.Should().BeEmpty("no domains record reads as []");
+        }
+
+        private static Blocks.Genesis.Entities.Iam.IdentityProvider Idp() => new()
+        {
+            ItemId = "idp-1", Provider = "google", ProviderType = "social", ClientId = "cid",
+            ClientSecret = "secret", TokenEndpointAuthMethod = "client_secret_post"
+        };
     }
 }

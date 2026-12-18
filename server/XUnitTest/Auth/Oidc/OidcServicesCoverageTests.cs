@@ -117,25 +117,29 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task DiscoveryService_GetMetadataAsync_CacheHit_Deserializes()
         {
+            SetTenantContext();
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(MakeTenant());
             var cached = new DiscoveryMetadata { Issuer = "https://cached", TokenEndpoint = "https://cached/token" };
             _cacheDb.Setup(d => d.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
                 .ReturnsAsync(JsonSerializer.Serialize(cached));
 
             var metadata = await Discovery().GetMetadataAsync();
 
-            metadata.Issuer.Should().Be("https://cached");
+            metadata!.Issuer.Should().Be("https://cached");
         }
 
         [Fact]
         public async Task DiscoveryService_GetAuthorizationServerMetadataAsync_CacheHit_Deserializes()
         {
+            SetTenantContext();
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(MakeTenant());
             var cached = new OAuthAuthorizationServerMetadata { Issuer = "https://cached-oauth", TokenEndpoint = "https://cached-oauth/token" };
             _cacheDb.Setup(d => d.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
                 .ReturnsAsync(JsonSerializer.Serialize(cached));
 
             var metadata = await Discovery().GetAuthorizationServerMetadataAsync();
 
-            metadata.Issuer.Should().Be("https://cached-oauth");
+            metadata!.Issuer.Should().Be("https://cached-oauth");
         }
 
         private JwksService Jwks() => new(

@@ -32,6 +32,129 @@ namespace XUnitTest.Auth
             result.IsValid.Should().BeTrue();
         }
 
+        // ---------- blocks-iam#753 spec §6.8: optional pages.emailFirst (H15, C20) ----------
+
+        private static Authentication.DomainService.Entities.OidcUiEmailFirstPage EmailFirstAtLimits() => new()
+        {
+            Heading = new string('h', 200),
+            EmailLabel = new string('e', 200),
+            ContinueButton = new string('c', 200),
+            ProviderChoiceHeading = new string('p', 200),
+            SignInAnotherWayLink = new string('s', 200),
+            UseDifferentEmailLink = new string('u', 200),
+            RedirectingMessage = new string('r', 500),
+            NoMatchMessage = new string('n', 500)
+        };
+
+        private static IEnumerable<(string Path, int Max, Action<Authentication.DomainService.Entities.OidcUiEmailFirstPage, string?> Set)> EmailFirstFields() =>
+        [
+            ("Pages.EmailFirst.Heading", 200, (p, v) => p.Heading = v),
+            ("Pages.EmailFirst.EmailLabel", 200, (p, v) => p.EmailLabel = v),
+            ("Pages.EmailFirst.ContinueButton", 200, (p, v) => p.ContinueButton = v),
+            ("Pages.EmailFirst.ProviderChoiceHeading", 200, (p, v) => p.ProviderChoiceHeading = v),
+            ("Pages.EmailFirst.SignInAnotherWayLink", 200, (p, v) => p.SignInAnotherWayLink = v),
+            ("Pages.EmailFirst.UseDifferentEmailLink", 200, (p, v) => p.UseDifferentEmailLink = v),
+            ("Pages.EmailFirst.RedirectingMessage", 500, (p, v) => p.RedirectingMessage = v),
+            ("Pages.EmailFirst.NoMatchMessage", 500, (p, v) => p.NoMatchMessage = v)
+        ];
+
+        [Fact]
+        public async Task H15_TemplateWithoutEmailFirst_IsValid()
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = null;
+
+            (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task H15_EmailFirst_AllEightFieldsAtTheirLimits_IsValid()
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = EmailFirstAtLimits();
+
+            (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task C20_EmailFirst_HeadingOf201Characters_IsRefusedUnderItsKey()
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage { Heading = new string('h', 201) };
+
+            var result = await _validator.ValidateAsync(request);
+
+            result.Errors.Should().ContainSingle(e =>
+                e.PropertyName == "Pages.EmailFirst.Heading" &&
+                e.ErrorMessage == "must be between 1 and 200 characters");
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData(" ")]
+        public async Task C20_EmailFirst_BlankHeading_IsRefused(string value)
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage { Heading = value };
+
+            var result = await _validator.ValidateAsync(request);
+
+            result.Errors.Should().ContainSingle(e =>
+                e.PropertyName == "Pages.EmailFirst.Heading" &&
+                e.ErrorMessage == "must be between 1 and 200 characters");
+        }
+
+        [Fact]
+        public async Task C20_EmailFirst_MessagesOf501Characters_AreRefusedWithThe500Limit()
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage
+            {
+                RedirectingMessage = new string('r', 501),
+                NoMatchMessage = new string('n', 501)
+            };
+
+            var result = await _validator.ValidateAsync(request);
+
+            result.Errors.Should().HaveCount(2);
+            result.Errors.Should().ContainSingle(e => e.PropertyName == "Pages.EmailFirst.RedirectingMessage" && e.ErrorMessage == "must be between 1 and 500 characters");
+            result.Errors.Should().ContainSingle(e => e.PropertyName == "Pages.EmailFirst.NoMatchMessage" && e.ErrorMessage == "must be between 1 and 500 characters");
+        }
+
+        [Fact]
+        public async Task C20_EmailFirst_EveryField_RefusesBlankAndOverLimit_AcceptsNullAndBoundaries()
+        {
+            foreach (var (path, max, set) in EmailFirstFields())
+            {
+                foreach (var invalid in new[] { "", " ", new string('x', max + 1) })
+                {
+                    var request = OidcUiTemplateTestData.ValidRequest();
+                    request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage();
+                    set(request.Pages.EmailFirst, invalid);
+
+                    var result = await _validator.ValidateAsync(request);
+                    result.Errors.Should().ContainSingle(e => e.PropertyName == path && e.ErrorMessage == $"must be between 1 and {max} characters");
+                }
+
+                foreach (var valid in new string?[] { null, "x", new('x', max) })
+                {
+                    var request = OidcUiTemplateTestData.ValidRequest();
+                    request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage();
+                    set(request.Pages.EmailFirst, valid);
+                    (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+                }
+            }
+        }
+
+        [Fact]
+        public async Task C20_EmailFirst_WithNullHeading_IsValid()
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.EmailFirst = new Authentication.DomainService.Entities.OidcUiEmailFirstPage { Heading = null };
+
+            (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+        }
+
         [Fact]
         public async Task OptionalNonThemeFields_CanAllBeNull()
         {

@@ -22,6 +22,8 @@ type SSOSigninCardProps = {
   disabled?: boolean;
   // Where the button sits: the sign-up page sends "signup", so a new account is created without asking.
   intent?: SsoSignInIntent;
+  // The email the user gave the IAM login page's email step, passed on as `login_hint`.
+  loginHint?: string;
 };
 
 export const SSOSigninCard = ({
@@ -32,13 +34,16 @@ export const SSOSigninCard = ({
   oidcContext,
   disabled = false,
   intent = "login",
+  loginHint,
 }: SSOSigninCardProps) => {
   const { t } = useT(IAM_SHARED_MODULE);
   const { resolvedTheme } = useTheme();
 
   const onClickHandler = useCallback(async () => {
     if (!providerConfig.provider)
-      return showErrorToast({ errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.SOMETHING_WENT_WRONG") });
+      return showErrorToast({
+        errors: tStatic(IAM_SHARED_MODULE, "SSO_SIGNIN_CARD.SOMETHING_WENT_WRONG"),
+      });
 
     // OIDC social login flow
     if (mode === "oidc" && oidcContext) {
@@ -47,6 +52,7 @@ export const SSOSigninCard = ({
         providerClientId: providerConfig.clientId,
         oidcContext,
         intent,
+        ...(loginHint && { loginHint }),
       });
       return;
     }
@@ -54,7 +60,7 @@ export const SSOSigninCard = ({
     // No OIDC request on this page, so there is nothing for the provider callback to return
     // to. IAM's own /login starts one and shows these same buttons inside it.
     window.location.href = "/login";
-  }, [mode, providerConfig, oidcContext, intent]);
+  }, [mode, providerConfig, oidcContext, intent, loginHint]);
 
   const imageSrc = useMemo(() => {
     return resolvedTheme === "light"
@@ -64,11 +70,7 @@ export const SSOSigninCard = ({
 
   return (
     <Button variant="outline" className="w-full gap-2" onClick={onClickHandler} disabled={disabled}>
-      <img
-        src={imageSrc}
-        className="size-5 object-contain"
-        alt={providerConfig.provider}
-      />
+      <img src={imageSrc} className="size-5 object-contain" alt={providerConfig.provider} />
       {(labelMode === "full" || (labelMode === undefined && withLabel)) && (
         <>{t("SSO_SIGNIN_CARD.SIGN_IN_WITH", { provider: providerConfig.label })}</>
       )}
@@ -76,4 +78,3 @@ export const SSOSigninCard = ({
     </Button>
   );
 };
-

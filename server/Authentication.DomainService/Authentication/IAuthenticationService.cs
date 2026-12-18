@@ -1,3 +1,4 @@
+using Authentication.DomainService.Authentication.RequestModel;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.OAuth.ResponseModel;
 using Authentication.DomainService.Shared.RequestModel;
@@ -26,6 +27,16 @@ namespace Authentication.DomainService.Authentication
         Task AppendSessionCookies(HttpContext httpContext, string? accessToken, string? refreshToken, DateTime? accessExpiresUtc = null, DateTime? refreshExpiresUtc = null);
         Task<IActionResult> GetLoginOptionsAsync(string? oidcClientId = null, string? appClientId = null);
         Task<IActionResult> GetSocialAuthorizationUrlAsync(string clientId, string redirectUri, string? appClientId = null);
+        /// <summary>
+        /// The allowed social provider entries that serve an email's domain, in the <c>ssoInfo</c> shape of
+        /// <see cref="GetLoginOptionsAsync"/>. Never reads accounts.
+        /// </summary>
+        Task<IActionResult> GetLoginOptionsByEmailAsync(LoginOptionsByEmailRequest? request);
+        /// <summary>
+        /// <see cref="GetSocialAuthorizationUrlAsync"/> for a JSON body, with an optional login hint and
+        /// <c>prompt=select_account</c> for Google and Microsoft.
+        /// </summary>
+        Task<IActionResult> InitiateSocialAuthenticationAsync(InitiateSocialAuthenticationRequest request);
         Task<IActionResult> GetOidcSocialAuthorizationUrlAsync(string providerClientId, string oidcState, string providerRedirectUri);
         Task<OidcClientRegistration> GetClientCredentialAsync(string clientId);
         Task<object> HandleTokenResponseConditionallyAsync(TokenResponse response, HttpResponse httpResponse, bool useTokensCookie, string? clientId = null);
@@ -37,8 +48,8 @@ namespace Authentication.DomainService.Authentication
         Task<bool> EnsureIdpSessionForOidcCallbackAsync(HttpContext httpContext, string userId, string tenantId);
         Task<BaseResponse> CreateIdentityProviderAsync(SaveIdentityProviderRequest request);
         Task<IdentityProvider?> GetIdentityProviderAsync(string provider);
-        Task<IdentityProvider?> GetIdentityProviderByIdAsync(string id);
-        Task<List<IdentityProvider>> GetAllIdentityProvidersAsync();
+        Task<IdentityProviderResponse?> GetIdentityProviderByIdAsync(string id);
+        Task<List<IdentityProviderResponse>> GetAllIdentityProvidersAsync();
         Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request);
         Task<BaseResponse> DeleteIdentityProviderAsync(string id);
         Task<BaseResponse> UpdateIdentityProviderStatusAsync(string id, bool isActive);

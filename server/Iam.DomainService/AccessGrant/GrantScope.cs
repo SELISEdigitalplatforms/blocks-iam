@@ -1,4 +1,5 @@
 using Blocks.Genesis.Entities.Iam;
+using Iam.DomainService.Utilities;
 
 namespace Iam.DomainService.AccessGrant
 {
@@ -6,20 +7,15 @@ namespace Iam.DomainService.AccessGrant
     /// <param name="UserId">The caller's user id; empty for a call with no user (workers, system).</param>
     /// <param name="OrganizationId">The caller's effective organization; blank reads as <c>default</c>.</param>
     /// <param name="IsSystem">
-    /// True for the system user: a signed-in caller whose effective organization is <c>default</c>,
-    /// or a platform call with no user and no client (workers, signup, SSO). No rule applies to it.
+    /// True for the system user: a platform call with no user and no client (workers, signup, SSO),
+    /// a worker replaying a request, or a project's console call (impersonated into the project's
+    /// <c>default</c> organization). No rule applies to it.
     /// </param>
     /// <param name="ClientId">
     /// The client credential behind a client-credentials token with no user; empty for a user or
     /// the system user.
     /// </param>
-    /// <param name="IsRootTenantUser">
-    /// True for a signed-in user calling the root tenant (Blocks Cloud) over IAM's API, impersonated
-    /// or not. Root has only the <c>default</c> organization, so without this every console user
-    /// would be the system user there and no rule would apply. Such a caller follows the rules like
-    /// any organization member, and only a top user among them may do the system-only actions (R6).
-    /// </param>
-    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "", bool IsRootTenantUser = false)
+    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "")
     {
         /// <summary>
         /// Prefix that marks an id as a client credential rather than a user, wherever a client caller
@@ -29,6 +25,18 @@ namespace Iam.DomainService.AccessGrant
 
         /// <summary>True when the caller is a client credential, not a user.</summary>
         public bool IsClient => !string.IsNullOrWhiteSpace(ClientId);
+
+        /// <summary>
+        /// True for a caller that acts tenant-wide and still follows the rules: a signed-in user or a
+        /// client credential of the <c>default</c> organization, in the root tenant or in a project,
+        /// as a live API request or replayed by a worker from one. Without it every such caller would
+        /// be the system user and no rule would apply: any member holding a user-management permission
+        /// could give itself any role (pentest 2026-12-16 for root, 2026-12-17 for projects). It follows
+        /// the rules like any organization member, and only a top user among them stands in for the
+        /// system user on the tenant-wide actions (R6, R10).
+        /// </summary>
+        public bool IsTenantWideCaller =>
+            !IsSystem && string.Equals(OrganizationId, IdpConstants.DefaultOrganizationId, StringComparison.Ordinal);
 
         /// <summary>
         /// The id logs and the self rule (R3) see: the user id, or <c>client:&lt;id&gt;</c> for a
@@ -58,6 +66,7 @@ namespace Iam.DomainService.AccessGrant
         private readonly Dictionary<string, Role> _roles;
         private readonly Dictionary<string, HashSet<string>> _rolePermissions;
         private readonly Dictionary<string, string> _permissionResourcesById;
+        private readonly HashSet<string> _catalogResources;
         private readonly Dictionary<string, HashSet<string>> _callerAccessAttributes;
 
         private GrantScope(
@@ -65,12 +74,14 @@ namespace Iam.DomainService.AccessGrant
             Dictionary<string, Role> roles,
             Dictionary<string, HashSet<string>> rolePermissions,
             Dictionary<string, string> permissionResourcesById,
+            HashSet<string> catalogResources,
             Dictionary<string, HashSet<string>> callerAccessAttributes)
         {
             Caller = caller;
             _roles = roles;
             _rolePermissions = rolePermissions;
             _permissionResourcesById = permissionResourcesById;
+            _catalogResources = catalogResources;
             _callerAccessAttributes = callerAccessAttributes;
             HeldRoles = Empty;
             PowerRoles = Empty;
@@ -122,7 +133,7 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         public static GrantScope WithoutPower(GrantCaller caller) =>
             new(caller, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase),
-                new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), new(StringComparer.Ordinal));
 
         /// <summary>
         /// Computes a user caller's power in <see cref="GrantCaller.OrganizationId"/>.
@@ -171,9 +182,13 @@ namespace Iam.DomainService.AccessGrant
         {
             ArgumentNullException.ThrowIfNull(caller);
 
+            // A blank organization on the credential reads as default, as it does for the caller.
+            var clientOrganizationId = string.IsNullOrWhiteSpace(client?.OrganizationId)
+                ? IdpConstants.DefaultOrganizationId
+                : client.OrganizationId;
             var usable = client is { IsActive: true }
                 && string.Equals(client.ItemId, caller.ClientId, StringComparison.Ordinal)
-                && string.Equals(client.OrganizationId, caller.OrganizationId, StringComparison.Ordinal)
+                && string.Equals(clientOrganizationId, caller.OrganizationId, StringComparison.Ordinal)
                     ? client
                     : null;
 
@@ -203,7 +218,7 @@ namespace Iam.DomainService.AccessGrant
                 roleMap[role.Slug] = role;
             }
 
-            var (rolePermissions, resourcesById) = IndexPermissions(permissions);
+            var (rolePermissions, resourcesById, catalogResources) = IndexPermissions(permissions);
 
             var held = new HashSet<string>(grantedRoles.Where(roleMap.ContainsKey), StringComparer.OrdinalIgnoreCase);
 
@@ -231,7 +246,7 @@ namespace Iam.DomainService.AccessGrant
             var isTop = direct.Any(AccessGrantRules.IsManagePermission)
                 || powerRoles.Any(slug => IsStandalone(roleMap[slug]));
 
-            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, callerAccess)
+            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, catalogResources, callerAccess)
             {
                 HeldRoles = held,
                 PowerRoles = powerRoles,
@@ -242,14 +257,17 @@ namespace Iam.DomainService.AccessGrant
             };
         }
 
-        /// <summary>Role slug → resources it grants, and permission item id → resource, over live permissions.</summary>
-        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById) IndexPermissions(
+        /// <summary>Role slug → resources it grants, permission item id → resource, and every resource, over live permissions.</summary>
+        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById, HashSet<string> Catalog) IndexPermissions(
             IEnumerable<Permission> permissions)
         {
             var rolePermissions = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var resourcesById = new Dictionary<string, string>(StringComparer.Ordinal);
+            var catalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var permission in permissions.Where(p => p is not null && !p.IsArchived && !string.IsNullOrWhiteSpace(p.Resource)))
             {
+                catalog.Add(permission.Resource);
+
                 if (!string.IsNullOrWhiteSpace(permission.ItemId))
                 {
                     resourcesById[permission.ItemId] = permission.Resource;
@@ -267,7 +285,7 @@ namespace Iam.DomainService.AccessGrant
                 }
             }
 
-            return (rolePermissions, resourcesById);
+            return (rolePermissions, resourcesById, catalog);
         }
 
         /// <summary>The non-archived role in O with this slug, or null (unknown or archived).</summary>
@@ -281,6 +299,10 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>The resource of a non-archived permission in O by its item id, or null.</summary>
         public string? ResourceOfPermissionId(string? itemId) =>
             !string.IsNullOrWhiteSpace(itemId) && _permissionResourcesById.TryGetValue(itemId, out var resource) ? resource : null;
+
+        /// <summary>True when <paramref name="resource"/> is a live permission of O: the catalog a grant may draw from.</summary>
+        public bool IsInCatalog(string? resource) =>
+            !string.IsNullOrWhiteSpace(resource) && _catalogResources.Contains(resource);
 
         /// <summary>The caller's own access-attribute values for <paramref name="name"/> in O.</summary>
         public IReadOnlySet<string> CallerAccessValues(string name) =>

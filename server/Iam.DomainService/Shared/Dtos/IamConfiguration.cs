@@ -60,5 +60,13 @@ namespace Iam.DomainService.Dtos
         /// reads it through this view and writes it with its own $set.
         /// </summary>
         public bool? ConfirmSsoSignUp { get; set; }
+
+        /// <summary>
+        /// "Ask for the email first on the IAM login page": the login page asks for the email before the
+        /// password and sends people of a mapped domain straight to their company sign-in. It takes effect
+        /// only while <see cref="IsOidcEnabled"/> is on. Null means never saved, which is treated as off.
+        /// Not mapped by the genesis IdentityConfiguration; read through this view and written with its own $set.
+        /// </summary>
+        public bool? EmailFirstSignIn { get; set; }
     }
 }
