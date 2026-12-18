@@ -1,4 +1,5 @@
 using Blocks.Genesis.Entities.Iam;
+using Iam.DomainService.Utilities;
 
 namespace Iam.DomainService.AccessGrant
 {
@@ -6,20 +7,15 @@ namespace Iam.DomainService.AccessGrant
     /// <param name="UserId">The caller's user id; empty for a call with no user (workers, system).</param>
     /// <param name="OrganizationId">The caller's effective organization; blank reads as <c>default</c>.</param>
     /// <param name="IsSystem">
-    /// True for the system user: a signed-in caller whose effective organization is <c>default</c>,
-    /// or a platform call with no user and no client (workers, signup, SSO). No rule applies to it.
+    /// True for the system user: a platform call with no user and no client (workers, signup, SSO),
+    /// a worker replaying a request, or a project's console call (impersonated into the project's
+    /// <c>default</c> organization). No rule applies to it.
     /// </param>
     /// <param name="ClientId">
     /// The client credential behind a client-credentials token with no user; empty for a user or
     /// the system user.
     /// </param>
-    /// <param name="IsRootTenantUser">
-    /// True for a signed-in user calling the root tenant (Blocks Cloud) over IAM's API, impersonated
-    /// or not. Root has only the <c>default</c> organization, so without this every console user
-    /// would be the system user there and no rule would apply. Such a caller follows the rules like
-    /// any organization member, and only a top user among them may do the system-only actions (R6).
-    /// </param>
-    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "", bool IsRootTenantUser = false)
+    public sealed record GrantCaller(string UserId, string OrganizationId, bool IsSystem, string ClientId = "")
     {
         /// <summary>
         /// Prefix that marks an id as a client credential rather than a user, wherever a client caller
@@ -29,6 +25,18 @@ namespace Iam.DomainService.AccessGrant
 
         /// <summary>True when the caller is a client credential, not a user.</summary>
         public bool IsClient => !string.IsNullOrWhiteSpace(ClientId);
+
+        /// <summary>
+        /// True for a caller that acts tenant-wide and still follows the rules: a signed-in user or a
+        /// client credential of the <c>default</c> organization, in the root tenant or in a project,
+        /// as a live API request or replayed by a worker from one. Without it every such caller would
+        /// be the system user and no rule would apply: any member holding a user-management permission
+        /// could give itself any role (pentest 2026-12-16 for root, 2026-12-17 for projects). It follows
+        /// the rules like any organization member, and only a top user among them stands in for the
+        /// system user on the tenant-wide actions (R6, R10).
+        /// </summary>
+        public bool IsTenantWideCaller =>
+            !IsSystem && string.Equals(OrganizationId, IdpConstants.DefaultOrganizationId, StringComparison.Ordinal);
 
         /// <summary>
         /// The id logs and the self rule (R3) see: the user id, or <c>client:&lt;id&gt;</c> for a
@@ -171,9 +179,13 @@ namespace Iam.DomainService.AccessGrant
         {
             ArgumentNullException.ThrowIfNull(caller);
 
+            // A blank organization on the credential reads as default, as it does for the caller.
+            var clientOrganizationId = string.IsNullOrWhiteSpace(client?.OrganizationId)
+                ? IdpConstants.DefaultOrganizationId
+                : client.OrganizationId;
             var usable = client is { IsActive: true }
                 && string.Equals(client.ItemId, caller.ClientId, StringComparison.Ordinal)
-                && string.Equals(client.OrganizationId, caller.OrganizationId, StringComparison.Ordinal)
+                && string.Equals(clientOrganizationId, caller.OrganizationId, StringComparison.Ordinal)
                     ? client
                     : null;
 

@@ -34,7 +34,7 @@ namespace Authentication.DomainService.Oidc.Repositories
         {
             var collection = GetDatabase().GetCollection<IdpSessionModel>("IdpSessions");
             await _dataAccess.InsertOneAsync(collection, IamSchemas.IdpSessionModel, session, "IdpSessionRepository.CreateAsync");
-            _logger.LogInformation("IdP session created: {SessionId}", session.SessionId);
+            _logger.LogInformation("IdP session created: {SessionFingerprint}", SecretLogMask.Fingerprint(session.SessionId));
             return session.SessionId;
         }
 

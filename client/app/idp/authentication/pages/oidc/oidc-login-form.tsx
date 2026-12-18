@@ -6,7 +6,7 @@ import {
   FormMessage,
 } from "@/components/ui-kits/form/form";
 import { getRuntimeEnv } from "@/lib/runtime-env";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "react-router";
 import { z } from "zod";
@@ -20,10 +20,13 @@ import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-co
 import { isErrorWithErrors } from "@/lib/error";
 import {
   buildOIDCNavigationUrl,
+  getApplicationOrigin,
 } from "@blocks-idp/authentication/utils/oidc-utils";
 import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
+import { useSignInPageExpiry } from "@blocks-idp/authentication/hooks/use-sign-in-page-expiry";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
 import { SsoSignin } from "@blocks-idp/authentication/pages/login/sso-signin";
+import type { LoginOption } from "@blocks-idp/authentication/models/auth.model";
 import { sha256 } from "js-sha256";
 import { OidcAccountInfo, OidcAccountSelector } from "./oidc-account-selector";
 import { useOidcAuthAnimation } from "./oidc-auth-shell";
@@ -37,6 +40,13 @@ import {
 } from "@blocks-idp/authentication/utils/start-oidc-social-sign-in";
 import { ArrowRight, Eye, EyeOff, Loader } from "lucide-react";
 import { OidcAppHandoff } from "./oidc-app-handoff";
+import {
+  EmailFirstLink,
+  OidcEmailFirstViews,
+  isEmailFirstOn,
+  useEmailFirstFlow,
+} from "./oidc-email-step";
+import { toLoginHint } from "@blocks-idp/authentication/utils/email-first.util";
 import { isAppRedirectUrl, navigateToSameOrigin, navigateToUrl } from "@/lib/utils";
 import { useT, type TFunction } from "@seliseblocks/genesis-os/i18n";
 
@@ -44,10 +54,11 @@ const OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED = "OIDC_LOGIN_FORM.SELECT_ACCOUNT_FA
 
 const base64UrlEncode = (bytes: Uint8Array) => {
   const binary = String.fromCharCode(...bytes);
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+  const base64 = btoa(binary).replaceAll("+", "-").replaceAll("/", "_");
+  // Base64url drops the trailing "=" padding (at most two characters).
+  let end = base64.length;
+  while (end > 0 && base64[end - 1] === "=") end -= 1;
+  return base64.slice(0, end);
 };
 
 const generatePkcePair = async () => {
@@ -126,6 +137,13 @@ interface OidcLoginFormProps {
    * device flow, or a second time for the same sign-in request. Off unless the caller opts in.
    */
   autoStartSingleProvider?: boolean;
+  /**
+   * `login_hint` from the page URL. Used only when the project asks for the email first: a valid
+   * one is looked up as if typed (once per sign-in request), else ignored.
+   */
+  loginHint?: string;
+  /** The shell heading for the email step's current view; undefined for the login page's own. */
+  onHeadingChange?: (heading: string | undefined) => void;
 }
 
 /** One automatic start per sign-in request: the request this tab last started one for. */
@@ -159,6 +177,8 @@ export const OidcLoginForm = ({
   tenantId,
   initialError,
   autoStartSingleProvider = false,
+  loginHint,
+  onHeadingChange,
 }: OidcLoginFormProps) => {
   const { t } = useT("iam.oidc");
   const loginFormSchema = useMemo(() => buildOidcLoginFormSchema(t), [t]);
@@ -190,11 +210,14 @@ export const OidcLoginForm = ({
   // replaces the form so the user has a way back if the OS does not open the app.
   const [appHandoffUrl, setAppHandoffUrl] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  // The application's sign-in lives ten minutes on the server. A page left open longer would sign
+  // the user in here and then fail at the application, so past the limit the page stops and sends
+  // the user back to the application to start again. Pages without a redirect_uri (device flow)
+  // have no such sign-in to lose.
+  const pageExpired = useSignInPageExpiry(state, !!state && !!redirectUri);
 
   const isAuthenticating =
-    isLoading ||
-    animCtx?.phase === "submitting" ||
-    animCtx?.phase === "succeeded";
+    isLoading || animCtx?.phase === "submitting" || animCtx?.phase === "succeeded";
 
   function shake() {
     if (!formRef.current) return;
@@ -215,11 +238,14 @@ export const OidcLoginForm = ({
     formState: { isValid },
   } = form;
 
-  const googleSiteKey =
-    oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
+  const googleSiteKey = oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
   const captchaType =
     oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
-  const { captcha, code: captchaCode, reset: resetCaptcha } = useCaptcha({
+  const {
+    captcha,
+    code: captchaCode,
+    reset: resetCaptcha,
+  } = useCaptcha({
     siteKey: googleSiteKey,
     type: captchaType,
     generator: oidcUiConfig?.captcha?.generator,
@@ -318,11 +344,8 @@ export const OidcLoginForm = ({
   };
 
   /** Shows why a login the server refused (non-2xx JSON) failed, by its error code. */
-  const showLoginFailure = async (
-    data: OidcLoginResponseBody | null | undefined,
-  ) => {
-    const errorMsg =
-      data?.error_description || data?.message || t("OIDC_LOGIN_FORM.LOGIN_FAILED");
+  const showLoginFailure = async (data: OidcLoginResponseBody | null | undefined) => {
+    const errorMsg = data?.error_description || data?.message || t("OIDC_LOGIN_FORM.LOGIN_FAILED");
     const errorCode = data?.error;
 
     shake();
@@ -371,8 +394,7 @@ export const OidcLoginForm = ({
       } = await ensurePkceState();
 
       // Use provided tenantId; if absent, fallback to configured tenant key when available.
-      const finalTenantId =
-        tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || undefined;
+      const finalTenantId = tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || undefined;
 
       const payload = {
         username: values.username,
@@ -392,7 +414,6 @@ export const OidcLoginForm = ({
         ...(isTokenNeed && captchaCode ? { captcha_code: captchaCode } : {}),
       };
 
- 
       const response = await fetch(AUTH_ENDPOINTS.OIDC_LOGIN, {
         method: "POST",
         headers: {
@@ -434,10 +455,7 @@ export const OidcLoginForm = ({
       }
 
       if (response.ok || response.status === 200) {
-        if (
-          data?.status === "account_selection_required" &&
-          data?.accounts?.length > 0
-        ) {
+        if (data?.status === "account_selection_required" && data?.accounts?.length > 0) {
           animCtx?.resetAnimation();
           setAccounts(data.accounts);
           setIsSelectingAccount(true);
@@ -470,10 +488,7 @@ export const OidcLoginForm = ({
         codeChallengeMethod: effectiveCodeChallengeMethod,
       } = await ensurePkceState();
       const effectiveTenantId =
-        account.tenant_id ||
-        tenantId ||
-        getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") ||
-        "";
+        account.tenant_id || tenantId || getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || "";
 
       // Continue account selection with the same PKCE challenge to keep flow consistent.
       const response = await authService.selectOidcAccount({
@@ -500,7 +515,7 @@ export const OidcLoginForm = ({
         const errorDesc = error.errors?.error_description;
         const message = Array.isArray(errorDesc)
           ? errorDesc[0]
-          : (errorDesc || errorCode || t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED)) as string;
+          : ((errorDesc || errorCode || t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED)) as string);
         setServerError(message);
       } else {
         setServerError(t(OIDC_LOGIN_FORM_SELECT_ACCOUNT_FAILED));
@@ -534,21 +549,35 @@ export const OidcLoginForm = ({
       tenantId,
       returnUrl,
     }),
-    [clientId, redirectUri, scope, state, nonce, activeCodeChallenge, activeCodeChallengeMethod, tenantId, returnUrl],
+    [
+      clientId,
+      redirectUri,
+      scope,
+      state,
+      nonce,
+      activeCodeChallenge,
+      activeCodeChallengeMethod,
+      tenantId,
+      returnUrl,
+    ],
   );
 
+  // The email step (blocks-iam#754): only when IAM says it can change the outcome (rule 10).
+  // Decided once the options are in; with it, the page never starts the only provider by itself.
+  const emailFirst = isEmailFirstOn(loginOption, isOptionsLoading);
+
   // One provider and nothing else to choose (see autoStartSingleProvider): the only provider.
-  const onlyProvider =
-    autoStartSingleProvider &&
-    !isOptionsLoading &&
-    !!loginOption &&
-    !showPasswordLogin &&
-    !isSignUpEnabled &&
-    !initialError &&
-    !returnUrl &&
-    ssoProviders.length === 1
-      ? ssoProviders[0]
-      : undefined;
+  const onlyProvider = pickOnlyProvider(ssoProviders, [
+    autoStartSingleProvider,
+    !emailFirst,
+    !pageExpired,
+    !isOptionsLoading,
+    !!loginOption,
+    !showPasswordLogin,
+    !isSignUpEnabled,
+    !initialError,
+    !returnUrl,
+  ]);
   // Keyed by the sign-in request: once it has been tried (and the user is back here, e.g.
   // having left the provider without finishing), the page waits for their click instead. The
   // last attempt is read once, as this page loads, so recording this one does not hide it.
@@ -557,10 +586,10 @@ export const OidcLoginForm = ({
   const [autoStartFailed, setAutoStartFailed] = useState(false);
   const autoStartedRef = useRef(false);
   // The provider being started, while the page leaves for it.
-  const autoStartProvider =
-    onlyProvider && attemptBeforeThisPage !== autoStartAttempt && !autoStartFailed
-      ? onlyProvider
-      : undefined;
+  const autoStartProvider = pickOnlyProvider(onlyProvider ? [onlyProvider] : [], [
+    attemptBeforeThisPage !== autoStartAttempt,
+    !autoStartFailed,
+  ]);
   const autoStartProviderId = autoStartProvider?.provider;
   const autoStartProviderClientId = autoStartProvider?.clientId;
 
@@ -580,6 +609,24 @@ export const OidcLoginForm = ({
     });
   }, [autoStartProviderId, autoStartProviderClientId, autoStartAttempt, ssoContext]);
 
+  const step2ProvidersRef = useRef<HTMLDivElement>(null);
+  const emailFlow = useEmailFirstFlow({
+    enabled: emailFirst,
+    optionsLoading: isOptionsLoading,
+    clientId,
+    tenantId,
+    loginHint,
+    hintBlocked: !!initialError || pageExpired,
+    hintAlreadyStarted: attemptBeforeThisPage === autoStartAttempt,
+    recordHintStart: () => recordAutoStartAttempt(autoStartAttempt),
+    ssoContext,
+    showPasswordLogin,
+    onStep2: (email) => prefillStepTwo(form, showPasswordLogin, email),
+    copy: oidcUiConfig?.template?.pages.emailFirst,
+    onHeadingChange,
+    focusStep2: () => focusStepTwo(form, showPasswordLogin, step2ProvidersRef.current),
+  });
+
   if (appHandoffUrl) return <OidcAppHandoff url={appHandoffUrl} />;
 
   if (!oidcUiConfig?.template) return null;
@@ -588,7 +635,7 @@ export const OidcLoginForm = ({
   // Which methods to draw is the server's answer, so none is drawn before it arrives: drawing
   // the password form first and removing it once a social-only answer lands reads as a blink.
   // OIDCSignin normally has both answers cached before this form mounts.
-  if (isOptionsLoading) {
+  if (emailFlow.showSkeleton) {
     return <OidcLoginFormSkeleton />;
   }
 
@@ -612,6 +659,22 @@ export const OidcLoginForm = ({
     setRoundTripError(null);
   };
 
+  /**
+   * Leaves an expired page for the application's own address, where the application starts a new
+   * sign-in. Its redirect_uri is a callback that needs a code, so the origin is used instead; an
+   * app-scheme redirect_uri has no web origin and is handed back as leaveToApplication does.
+   */
+  const backToApplication = () => {
+    const applicationOrigin = getApplicationOrigin(redirectUri);
+    if (applicationOrigin) {
+      globalThis.location.href = applicationOrigin;
+      return;
+    }
+    leaveToApplication();
+  };
+
+  // Not over a sign-in already under way: one that started before the limit still has time left.
+
   if (showActivationError) {
     return (
       <div className="flex flex-col gap-4">
@@ -619,7 +682,10 @@ export const OidcLoginForm = ({
           className="rounded-lg p-4"
           style={{ background: "var(--danger-soft)", border: "1px solid var(--danger-border)" }}
         >
-          <p className="mb-1 text-sm font-semibold oidc-font-orbitron" style={{ color: "var(--danger)" }}>
+          <p
+            className="mb-1 text-sm font-semibold oidc-font-orbitron"
+            style={{ color: "var(--danger)" }}
+          >
             {loginCopy.activationErrorTitle}
           </p>
           <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }}>
@@ -636,7 +702,10 @@ export const OidcLoginForm = ({
           </button>
           <button
             type="button"
-            onClick={() => { setShowActivationError(false); form.reset(); }}
+            onClick={() => {
+              setShowActivationError(false);
+              form.reset();
+            }}
             className="oidc-sci-fi-btn-outline w-full"
             style={{ opacity: 0.7 }}
           >
@@ -647,15 +716,58 @@ export const OidcLoginForm = ({
     );
   }
 
+  const dialogs = (
+    <OidcLoginDialogs
+      expired={pageExpired && !isAuthenticating}
+      roundTripError={roundTripError}
+      backToLoginLabel={loginCopy.backToLoginButton}
+      onExpiredAction={backToApplication}
+      onErrorAction={leaveToApplication}
+    />
+  );
+
+  const signupLine = (
+    <OidcSignupLine
+      enabled={isSignUpEnabled}
+      tenantId={tenantId}
+      prompt={loginCopy.signupPrompt}
+      linkText={loginCopy.signupLink}
+    />
+  );
+
+  // The email step's own views (step 1, the redirect and the choice); step 2 is the form below.
+  const emailFirstCopy = oidcUiConfig.template.pages.emailFirst;
+  if (emailFlow.ownView) {
+    return (
+      <>
+        {dialogs}
+        <OidcEmailFirstViews
+          flow={emailFlow}
+          copy={emailFirstCopy}
+          ssoContext={ssoContext}
+          signupLine={signupLine}
+        />
+      </>
+    );
+  }
+
+  const isEmailFirstStep2 = emailFlow.isStep2;
+  // "Use a different email" on step 2: back to step 1 with the email as it now stands.
+  const backToEmailStep = () => {
+    setServerError(null);
+    emailFlow.chooseDifferentEmail(leaveStepTwo(form, showPasswordLogin));
+  };
+
   return (
     <>
-      {roundTripError && (
-        <OidcErrorDialog
-          title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
-          message={roundTripError}
-          actionLabel={loginCopy.backToLoginButton}
-          onAction={leaveToApplication}
-        />
+      {dialogs}
+
+      {isEmailFirstStep2 && (
+        <div className="mb-4">
+          <EmailFirstLink onClick={backToEmailStep}>
+            {emailFirstCopy.useDifferentEmailLink}
+          </EmailFirstLink>
+        </div>
       )}
 
       {noSignInMethod && (
@@ -694,7 +806,10 @@ export const OidcLoginForm = ({
                         {...field}
                       />
                     </FormControl>
-                    <FormMessage className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }} />
+                    <FormMessage
+                      className="text-xs oidc-font-rajdhani"
+                      style={{ color: "var(--danger)" }}
+                    />
                   </div>
                 </FormItem>
               )}
@@ -735,16 +850,29 @@ export const OidcLoginForm = ({
                         <button
                           type="button"
                           tabIndex={-1}
-                          onClick={() => setShowPassword(v => !v)}
+                          onClick={() => setShowPassword((v) => !v)}
                           className="absolute right-3 top-1/2 -translate-y-1/2"
-                          style={{ color: "var(--muted)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                          aria-label={showPassword ? t("OIDC_LOGIN_FORM.HIDE_PASSWORD") : t("OIDC_LOGIN_FORM.SHOW_PASSWORD")}
+                          style={{
+                            color: "var(--muted)",
+                            background: "none",
+                            border: "none",
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                          aria-label={
+                            showPassword
+                              ? t("OIDC_LOGIN_FORM.HIDE_PASSWORD")
+                              : t("OIDC_LOGIN_FORM.SHOW_PASSWORD")
+                          }
                         >
                           {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                         </button>
                       </div>
                     </FormControl>
-                    <FormMessage className="text-xs oidc-font-rajdhani" style={{ color: "var(--danger)" }} />
+                    <FormMessage
+                      className="text-xs oidc-font-rajdhani"
+                      style={{ color: "var(--danger)" }}
+                    />
                   </div>
                 </FormItem>
               )}
@@ -755,7 +883,11 @@ export const OidcLoginForm = ({
 
             {/* Inline server error */}
             {serverError && (
-              <p role="alert" className="text-sm" style={{ color: "var(--danger)", fontFamily: "system-ui, sans-serif" }}>
+              <p
+                role="alert"
+                className="text-sm"
+                style={{ color: "var(--danger)", fontFamily: "system-ui, sans-serif" }}
+              >
                 {serverError}
               </p>
             )}
@@ -783,11 +915,11 @@ export const OidcLoginForm = ({
       )}
 
       {showPasswordLogin && showSocialLogin && (
-        <div
-          className="my-2 mt-4 flex items-center gap-3"
-        >
+        <div className="my-2 mt-4 flex items-center gap-3">
           <div className="flex-1 border-t" style={{ borderColor: "var(--border)" }} />
-          <span className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>{loginCopy.ssoSeparatorText}</span>
+          <span className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
+            {loginCopy.ssoSeparatorText}
+          </span>
           <div className="flex-1 border-t" style={{ borderColor: "var(--border)" }} />
         </div>
       )}
@@ -808,7 +940,12 @@ export const OidcLoginForm = ({
             border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--surface))",
           }}
         >
-          <Loader size={18} className="oidc-spin-slow shrink-0" style={{ color: "var(--accent)" }} aria-hidden />
+          <Loader
+            size={18}
+            className="oidc-spin-slow shrink-0"
+            style={{ color: "var(--accent)" }}
+            aria-hidden
+          />
           <span className="text-sm font-semibold" style={{ color: "var(--fg)" }}>
             {/* A tenant's own SSO has no brand name here ("Bring your own SSO" is a setup
                 label), so it gets a generic line. */}
@@ -819,7 +956,26 @@ export const OidcLoginForm = ({
         </div>
       )}
 
-      {showSocialLogin && (
+      {emailFlow.showNoMatch && (
+        // <output> is a live status region (role "status").
+        <output className="mb-4 block text-sm" style={{ color: "var(--muted)" }}>
+          {emailFirstCopy.noMatchMessage}
+        </output>
+      )}
+
+      {showSocialLogin && isEmailFirstStep2 && (
+        <div ref={step2ProvidersRef} className="contents">
+          <EmailFirstSsoSignin
+            control={form.control}
+            showPasswordLogin={showPasswordLogin}
+            stepOneEmail={emailFlow.state.email}
+            loginOption={loginOption}
+            oidcContext={ssoContext}
+          />
+        </div>
+      )}
+
+      {showSocialLogin && !isEmailFirstStep2 && (
         <SsoSignin
           loginOption={loginOption}
           mode="oidc"
@@ -828,28 +984,130 @@ export const OidcLoginForm = ({
         />
       )}
 
-      {isSignUpEnabled && (
-        <div className="mt-4">
-          <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
-            {loginCopy.signupPrompt}{" "}
-            <Link
-              to={
-                tenantId
-                  ? `/oidc/signup/${encodeURIComponent(tenantId)}${
-                      buildOIDCNavigationUrl("/oidc/signup").includes("?")
-                        ? `?${buildOIDCNavigationUrl("/oidc/signup").split("?")[1]}`
-                        : ""
-                    }`
-                  : "/oidc/signup"
-              }
-              className="oidc-sci-fi-link"
-              style={{ fontSize: "0.75rem" }}
-            >
-              {loginCopy.signupLink}
-            </Link>
-          </p>
-        </div>
-      )}
+      {signupLine}
     </>
+  );
+};
+
+type OidcLoginFormApi = ReturnType<typeof useForm<OidcLoginFormValues>>;
+
+/** Step 2 of the email step: the password form starts with the step's email. */
+const prefillStepTwo = (form: OidcLoginFormApi, showPasswordLogin: boolean, email: string) => {
+  if (showPasswordLogin) form.setValue("username", email);
+};
+
+/** Step 2 appeared: on to the password when the email is filled in, else the first provider. */
+const focusStepTwo = (
+  form: OidcLoginFormApi,
+  showPasswordLogin: boolean,
+  providers: HTMLElement | null,
+) => {
+  if (!showPasswordLogin) {
+    providers?.querySelector("button")?.focus();
+    return;
+  }
+  form.setFocus(form.getValues("username") ? "password" : "username");
+};
+
+/** Leaving step 2 for step 1: clears the password and errors; returns the email as typed there. */
+const leaveStepTwo = (form: OidcLoginFormApi, showPasswordLogin: boolean): string => {
+  const typed = showPasswordLogin ? form.getValues("username").trim() : "";
+  form.setValue("password", "");
+  form.clearErrors();
+  return typed;
+};
+
+/** The single provider when there is exactly one and every condition holds, else undefined. */
+const pickOnlyProvider = <T,>(providers: readonly T[], conditions: readonly boolean[]) =>
+  providers.length === 1 && conditions.every(Boolean) ? providers[0] : undefined;
+
+/** The page's dialogs: the expired sign-in, else the error the sign-in request arrived with. */
+const OidcLoginDialogs = ({
+  expired,
+  roundTripError,
+  backToLoginLabel,
+  onExpiredAction,
+  onErrorAction,
+}: {
+  expired: boolean;
+  roundTripError: string | null;
+  backToLoginLabel: string;
+  onExpiredAction: () => void;
+  onErrorAction: () => void;
+}) => {
+  const { t } = useT("iam.oidc");
+  if (expired) {
+    return (
+      <OidcErrorDialog
+        title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
+        message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
+        actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
+        onAction={onExpiredAction}
+      />
+    );
+  }
+  if (!roundTripError) return null;
+  return (
+    <OidcErrorDialog
+      title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
+      message={roundTripError}
+      actionLabel={backToLoginLabel}
+      onAction={onErrorAction}
+    />
+  );
+};
+
+/** The login page's "create an account" line. The link keeps the sign-in request, never an email. */
+const OidcSignupLine = ({
+  enabled,
+  tenantId,
+  prompt,
+  linkText,
+}: {
+  enabled: boolean;
+  tenantId?: string;
+  prompt: string;
+  linkText: string;
+}) => {
+  if (!enabled) return null;
+  const signupUrl = buildOIDCNavigationUrl("/oidc/signup");
+  const signupQuery = signupUrl.includes("?") ? `?${signupUrl.split("?")[1]}` : "";
+  const to = tenantId
+    ? `/oidc/signup/${encodeURIComponent(tenantId)}${signupQuery}`
+    : "/oidc/signup";
+  return (
+    <div className="mt-4">
+      <p className="text-xs oidc-font-rajdhani" style={{ color: "var(--muted)" }}>
+        {prompt}{" "}
+        <Link to={to} className="oidc-sci-fi-link" style={{ fontSize: "0.75rem" }}>
+          {linkText}
+        </Link>
+      </p>
+    </div>
+  );
+};
+
+/**
+ * Step 2's provider buttons: today's one button per kind, each sending the email as `login_hint`
+ * (T4): the email field's value when the password form shows and it is valid, else step 1's.
+ * Its own component, so typing in the email field re-renders only these buttons.
+ */
+const EmailFirstSsoSignin = ({
+  control,
+  showPasswordLogin,
+  stepOneEmail,
+  loginOption,
+  oidcContext,
+}: {
+  control: Control<OidcLoginFormValues>;
+  showPasswordLogin: boolean;
+  stepOneEmail: string;
+  loginOption: LoginOption;
+  oidcContext: OidcSocialSignInContext;
+}) => {
+  const typed = useWatch({ control, name: "username" });
+  const hint = (showPasswordLogin && toLoginHint(typed)) || toLoginHint(stepOneEmail);
+  return (
+    <SsoSignin loginOption={loginOption} mode="oidc" oidcContext={oidcContext} loginHint={hint} />
   );
 };

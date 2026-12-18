@@ -50,6 +50,7 @@ namespace Api.Controllers
 
         [HttpGet("sessions")]
         [ProtectedEndPoint("blocks-iam::iam::security-audit")]
+        [RootConsoleApi]
         public async Task<ActionResult<IReadOnlyList<UserSessionDto>>> GetUserSessions([FromQuery] string? uid, CancellationToken ct)
         {
             var actor = ResolveActor(uid);
@@ -63,6 +64,7 @@ namespace Api.Controllers
 
         [HttpGet("sessions/{sessionId}")]
         [ProtectedEndPoint("blocks-iam::iam::security-audit")]
+        [RootConsoleApi]
         public async Task<ActionResult<SessionDetailsDto>> GetSessionDetails(
             [FromRoute] string sessionId,
             [FromQuery] string? uid,
@@ -84,6 +86,7 @@ namespace Api.Controllers
 
         [HttpPost("sessions/{sessionId}/revoke")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-security-audit")]
+        [RootConsoleApi]
         public async Task<IActionResult> RevokeSession(
             [FromRoute] string sessionId,
             [FromBody] RevokeSessionRequest? req,
@@ -148,6 +151,7 @@ namespace Api.Controllers
 
         [HttpPost("activity")]
         [ProtectedEndPoint("blocks-iam::iam::security-audit")]
+        [RootConsoleApi]
         public async Task<IActionResult> GetActivity(
             [FromBody] GetActivityPayload payload,
             CancellationToken ct)

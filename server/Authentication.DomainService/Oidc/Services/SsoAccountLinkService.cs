@@ -474,6 +474,8 @@ namespace Authentication.DomainService.Oidc.Services
             var oidcState = Guid.NewGuid().ToString("n");
             var restarted = JsonSerializer.Deserialize<OidcContext>(JsonSerializer.Serialize(original))!;
             restarted.ProviderPrompt = SsoSignInIntent.SelectAccountPrompt;
+            // The person wants another account: the typed email is no longer a hint.
+            restarted.LoginHint = null;
             restarted.CreatedAt = DateTime.UtcNow;
 
             await _cacheClient.AddStringValueAsync(

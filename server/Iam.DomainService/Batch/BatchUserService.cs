@@ -506,11 +506,12 @@ namespace Iam.DomainService.Batch
         }
 
         /// <summary>
-        /// The submitter, re-read now: roles and permissions can change while the job waits. An organization
-        /// caller gets its grant scope in its organization. A user or client of the default organization is the
-        /// system user for the grant rules, but must still hold manage-user-roles and update-user-profiles
-        /// itself (Q1: B), so its own roles and direct permissions in the default organization are read. Only a
-        /// platform call with no user and no client needs neither.
+        /// The submitter, re-read now: roles and permissions can change while the job waits. A non-system
+        /// submitter -- an organization caller, or a user or client of the default organization calling over the
+        /// API -- gets its grant scope in its organization. A system submitter with a user or client (the console
+        /// acting on a project) skips the grant rules, but must still hold manage-user-roles and
+        /// update-user-profiles itself (Q1: B), so its own roles and direct permissions in the default
+        /// organization are read. Only a platform call with no user and no client needs neither.
         /// </summary>
         private async Task<BatchCaller> BuildCallerAsync(BatchJob job)
         {

@@ -683,6 +683,7 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AuthorizeAsync_ReturnsAccountLocked_WhenUserLockedOut()
         {
+            ClientExists();
             var locked = ValidUser();
             locked.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
             _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync(locked);
@@ -763,6 +764,55 @@ namespace XUnitTest.Auth.Oidc
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_client");
             _userRepo.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        // KLAX pentest 2026-12-16: an unregistered client_id, with any redirect_uri and scope, was
+        // passed on to the login page and only refused after the user signed in.
+        [Fact]
+        public async Task AuthorizeAsync_UnknownClient_NotSignedIn_IsRefusedBeforeTheLoginPage_AndNeverUsesItsRedirectUri()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync((OidcClientRegistration)null!);
+
+            var result = await Authorize(client_id: "random-client", redirect_uri: "https://attacker.example/cb", scope: "openid admin");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().StartWith("/oidc/login?");
+            redirect.Url.Should().Contain("error=invalid_client");
+            _userRepo.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+            _sessionRepo.Verify(s => s.GetBySessionIdAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task AuthorizeAsync_UnknownScopes_AreDroppedBeforeTheLoginPage()
+        {
+            ClientExists();
+
+            var result = await Authorize(scope: "openid profile admin api://everything");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().StartWith("/oidc/login?");
+            redirect.Url.Should().Contain("scope=openid%20profile%20offline_access&");
+        }
+
+        [Fact]
+        public async Task AuthorizeAsync_StandardScopes_AreKept_EvenWhenTheRegisteredListIsNarrower()
+        {
+            // Live registrations list only "openid offline_access" while their apps ask for profile and
+            // email; userinfo answers name and email by these scopes, so they must not be cut.
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync(new OidcClientRegistration
+                {
+                    ClientId = "client-1",
+                    RedirectUris = new List<string> { RedirectUri },
+                    RequirePkce = false,
+                    AllowedScopes = new List<string> { "openid", "offline_access" }
+                });
+
+            var result = await Authorize(scope: "openid profile email admin");
+
+            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            redirect.Url.Should().Contain("scope=openid%20profile%20email%20offline_access&");
         }
 
         [Fact]
@@ -982,6 +1032,7 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AuthorizeAsync_Returns500_WhenRepositoryThrows_BeforeClientResolved()
         {
+            ClientExists();
             _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ThrowsAsync(new Exception("boom"));
 
             var result = await Authorize(blocksUserId: "user-1", returnRedirectResponse: false);
@@ -1083,6 +1134,97 @@ namespace XUnitTest.Auth.Oidc
 
             var ok = result.Should().BeOfType<OkObjectResult>().Subject;
             Prop(ok.Value, "success").Should().Be(true);
+        }
+
+        // ================= #753 §6.6: login_hint on /authorize (H12, C17, C21) =================
+
+        private (OidcAuthorizationEndpoint Endpoint, CapturingLogger<OidcAuthorizationEndpoint> Logger) EndpointWithCapturedLog()
+        {
+            var logger = new CapturingLogger<OidcAuthorizationEndpoint>();
+            var endpoint = new OidcAuthorizationEndpoint(
+                new OidcAuthorizationSessionStores(_authCodeRepo.Object, _sessionRepo.Object, _sessionService.Object, _pkce.Object, _linkSessions.Object),
+                new OidcAuthorizationIdentityStores(_userRepo.Object, _authRepo.Object, _authService.Object, _tenants.Object, _cache.Object, _resourceRepo.Object, _loginPolicy),
+                logger);
+            return (endpoint, logger);
+        }
+
+        private static Task<IActionResult> AuthorizeWithHint(OidcAuthorizationEndpoint endpoint, string? loginHint,
+            string redirect_uri = RedirectUri, string scope = "openid profile", string? tenant_id = "proj-1")
+        {
+            var ctx = new DefaultHttpContext();
+            return endpoint.AuthorizeAsync(
+                "client-1", "code", redirect_uri, scope, "st", "nonce-1", "", "", null, tenant_id,
+                ctx.Request, ctx.Response, loginHint: loginHint);
+        }
+
+        [Fact]
+        public async Task H12_Unauthenticated_WithAHint_RedirectsToTheLoginPage_WithTheHintAfterTenantId()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/login?client_id=client-1");
+            url.Should().EndWith("&tenant_id=proj-1&login_hint=jdoe%40selisegroup.com");
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public async Task H12_C19_Unauthenticated_WithoutAHint_RedirectsAsToday(string? hint)
+        {
+            ClientExists();
+
+            var withHint = await AuthorizeWithHint(_endpoint, hint);
+            var today = await Authorize(tenant_id: "proj-1");
+
+            ((RedirectResult)withHint).Url.Should().Be(((RedirectResult)today).Url).And.NotContain("login_hint");
+        }
+
+        [Fact]
+        public async Task H12_TheHintIsPassedAsGiven_NotValidated_ButEncoded()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "not an email&prompt=none");
+
+            result.Should().BeOfType<RedirectResult>().Subject.Url
+                .Should().EndWith("&login_hint=not%20an%20email%26prompt%3Dnone");
+        }
+
+        [Fact]
+        public async Task C17_AValidationErrorRedirect_NeverCarriesTheHint()
+        {
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com", scope: "profile");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().Contain("error=invalid_request").And.NotContain("login_hint").And.NotContain("selisegroup");
+        }
+
+        [Fact]
+        public async Task C17_AnUnregisteredRedirectUri_ErrorRedirect_NeverCarriesTheHint()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com", redirect_uri: "https://evil.example.com/cb");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().Contain("error=invalid_request").And.NotContain("login_hint");
+        }
+
+        [Fact]
+        public async Task C21_TheUnauthenticatedRedirectsLogLine_MasksTheHint()
+        {
+            ClientExists();
+            var (endpoint, logger) = EndpointWithCapturedLog();
+
+            await AuthorizeWithHint(endpoint, "jdoe.private@selisegroup.com");
+
+            logger.Entries.Should().Contain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Debug
+                && e.Message == "Authorization request for client-1 carries a login hint ***@selisegroup.com");
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text => text.Should().NotContain("jdoe.private"));
         }
     }
 }

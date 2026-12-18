@@ -13,6 +13,7 @@ using Iam.DomainService.AccessGrant;
 using Authentication.DomainService.SignupLinks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Api.Controllers;
@@ -29,7 +30,7 @@ namespace Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("auth")]   
-public class AuthenticationController : ControllerBase
+public class AuthenticationController : ControllerBase // NOSONAR S6960 — already flagged on dev; #753 adds its routes here as its spec says, split tracked separately
 {
     private readonly IAuthenticationService _authenticationService;
     private readonly IAccountService _accountService;
@@ -100,6 +101,21 @@ public class AuthenticationController : ControllerBase
     }
 
     /// <summary>
+    /// The social provider entries that serve an email's domain, for the IAM login page's email step and
+    /// apps' own login forms. No authentication required. The body is the only input (no query string):
+    /// exactly one of email or domain, and at most one of client_id (the IAM login page's OIDC client) or
+    /// oidcClientId (an app's own form). Always 200 with { method: "provider", providers: [ssoInfo items] }
+    /// or { method: "password", providers: [] }; never reads accounts, never returns a domain list.
+    /// </summary>
+    [HttpPost("login-options/by-email")]
+    [AllowAnonymous]
+    public Task<IActionResult> RetrieveLoginOptionsByEmail(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LoginOptionsByEmailRequest? request)
+    {
+        return _authenticationService.GetLoginOptionsByEmailAsync(request);
+    }
+
+    /// <summary>
     /// Execute password-based authentication (Embedded Login)
     /// Validates username and password against stored user account
     /// Issues access and refresh tokens on success
@@ -147,6 +163,7 @@ public class AuthenticationController : ControllerBase
     /// </summary>
     [HttpPost("change-password")]
     [ProtectedEndPoint("blocks-iam::auth::change-password")]
+    [RootConsoleApi]
     public async Task<IActionResult> UpdatePassword([FromBody] ChangePasswordRequest request)
     {
         var result = await _accountService.ChangePasswordAsync(request);
@@ -265,6 +282,18 @@ public class AuthenticationController : ControllerBase
     }
 
     /// <summary>
+    /// Initiate social provider authentication from a JSON body: the GET's checks, errors and response
+    /// ({ authorizationUrl, requirePkce }), plus an optional loginHint (a valid email) and prompt
+    /// ("select_account"), appended for Google and Microsoft. clientId and redirectUri are required.
+    /// </summary>
+    [HttpPost("social/initiate")]
+    [AllowAnonymous]
+    public Task<IActionResult> InitiateSocialAuthenticationWithHint([FromBody] InitiateSocialAuthenticationRequest request)
+    {
+        return _authenticationService.InitiateSocialAuthenticationAsync(request);
+    }
+
+    /// <summary>
     /// Social provider callback handler (API Pattern)
     /// Receives authorization code from social provider via POST body
     /// Exchanges code for tokens, validates JWT, creates/updates user
@@ -306,6 +335,7 @@ public class AuthenticationController : ControllerBase
     /// </summary>
     [HttpPost("logout")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> ExecuteLogout([FromBody] LogoutRequest request)
     {
         var result = await _authenticationService.ExecuteLogoutAsync(request ?? new LogoutRequest(), HttpContext);
@@ -349,6 +379,7 @@ public class AuthenticationController : ControllerBase
     /// </summary>
     [HttpPost("impersonate")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> InitiateImpersonation([FromBody] ImpersonateRequest request)
     {
         // Reset BlocksContext to original tenant context in case this impersonation request is coming from an existing impersonation session (organization switch or tenant switch within impersonation), we want to validate permissions and issue tokens based on the original/root tenant context and not the current impersonated context
@@ -379,6 +410,7 @@ public class AuthenticationController : ControllerBase
 
     [HttpPost("impersonation/status")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> GetImpersonationStatus()
     {
         var blocksContext = BlocksContext.GetContext();
@@ -453,6 +485,7 @@ public class AuthenticationController : ControllerBase
     /// </summary>
     [HttpGet("me")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> RetrieveUserInformation()
     {
         var (isValid, userInfo) = await _authenticationService.BuildOidcUserInfoAsync(User);

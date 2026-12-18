@@ -1,5 +1,9 @@
 using Authentication.DomainService.Oidc.Repositories;
+using Azure.Core;
+using Azure.Identity;
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -14,6 +18,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using Iam.DomainService.Entities;
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Idp.DomainService.Oidc.Services;
@@ -33,8 +38,10 @@ public interface IPkceService
 
 public interface IDiscoveryService
 {
-    Task<Contracts.DiscoveryMetadata> GetMetadataAsync();
-    Task<Contracts.OAuthAuthorizationServerMetadata> GetAuthorizationServerMetadataAsync();
+    /// <summary>Null when the tenant in the request is unknown.</summary>
+    Task<Contracts.DiscoveryMetadata?> GetMetadataAsync();
+    /// <summary>Null when the tenant in the request is unknown.</summary>
+    Task<Contracts.OAuthAuthorizationServerMetadata?> GetAuthorizationServerMetadataAsync();
 }
 
 public interface IJwksService
@@ -427,8 +434,9 @@ public sealed class PkceService : IPkceService
 
 public sealed class DiscoveryService : IDiscoveryService
 {
-    private const string DiscoveryCachePrefix = "oidcdiscovery::";
-    private const string OAuthCachePrefix = "oidcoauth::";
+    // v2: entries cached before the issuer fix carried a null issuer.
+    private const string DiscoveryCachePrefix = "oidcdiscovery:v2::";
+    private const string OAuthCachePrefix = "oidcoauth:v2::";
     private static readonly TimeSpan DiscoveryCacheTtl = TimeSpan.FromMinutes(5);
 
     private readonly IHttpContextAccessor _httpContextAccessor;
@@ -444,10 +452,17 @@ public sealed class DiscoveryService : IDiscoveryService
         _cacheClient = cacheClient;
     }
 
-    public async Task<Contracts.DiscoveryMetadata> GetMetadataAsync()
+    public async Task<Contracts.DiscoveryMetadata?> GetMetadataAsync()
     {
         var tenantId = ResolveTenantId();
-        var cacheKey = $"{DiscoveryCachePrefix}{tenantId ?? "_default"}";
+        var tenant = ResolveTenant(tenantId);
+        if (tenant == null)
+        {
+            // No metadata, and nothing cached, for a tenant that does not exist.
+            return null;
+        }
+
+        var cacheKey = $"{DiscoveryCachePrefix}{tenantId}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -455,7 +470,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.DiscoveryMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId);
+        var endpoints = ResolveEndpoints(tenantId!, tenant);
         var metadata = new Contracts.DiscoveryMetadata
         {
             Issuer = endpoints.Issuer,
@@ -472,10 +487,16 @@ public sealed class DiscoveryService : IDiscoveryService
         return metadata;
     }
 
-    public async Task<Contracts.OAuthAuthorizationServerMetadata> GetAuthorizationServerMetadataAsync()
+    public async Task<Contracts.OAuthAuthorizationServerMetadata?> GetAuthorizationServerMetadataAsync()
     {
         var tenantId = ResolveTenantId();
-        var cacheKey = $"{OAuthCachePrefix}{tenantId ?? "_default"}";
+        var tenant = ResolveTenant(tenantId);
+        if (tenant == null)
+        {
+            return null;
+        }
+
+        var cacheKey = $"{OAuthCachePrefix}{tenantId}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -483,7 +504,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.OAuthAuthorizationServerMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId);
+        var endpoints = ResolveEndpoints(tenantId!, tenant);
         var metadata = new Contracts.OAuthAuthorizationServerMetadata
         {
             Issuer = endpoints.Issuer,
@@ -499,19 +520,18 @@ public sealed class DiscoveryService : IDiscoveryService
         return metadata;
     }
 
-    private ResolvedOidcEndpoints ResolveEndpoints(string? tenantId)
+    private ResolvedOidcEndpoints ResolveEndpoints(string tenantId, Tenant tenant)
     {
-        var tenant = ResolveTenant(tenantId);
         var apiPrefix = ApplicationConfigurations.NormalizeApiRoutePrefixValue(_configuration["ApiRouting:Prefix"]);
 
-        var issuer = tenant?.JwtTokenParameters?.Issuer?.TrimEnd('/');
+        // The issuer the tokens carry (OIDC Discovery 4.3: it must match their iss exactly). It used
+        // to be read from the tenant alone, so a tenant without a configured issuer published null.
+        var issuer = DomainResolver.GetIssuer(tenant);
         var apiBase = GetIssuerFromRequest() ?? GetConfiguredIssuerFallback();
 
-        var jwksUri = string.IsNullOrWhiteSpace(tenantId)
-            ? BuildUrl(apiBase, ".well-known", "jwks.json")
-            : BuildUrl(apiBase, tenantId, ".well-known", "jwks.json");
+        var jwksUri = BuildUrl(apiBase, tenantId, ".well-known", "jwks.json");
 
-        var tenantQuery = string.IsNullOrWhiteSpace(tenantId) ? string.Empty : $"?tenant_id={tenantId}";
+        var tenantQuery = $"?tenant_id={Uri.EscapeDataString(tenantId)}";
         var authorizationEndpoint = BuildUrl(apiBase, [apiPrefix, "oidc", "authorize"]) + tenantQuery;
         var tokenEndpoint = BuildUrl(apiBase, [apiPrefix, "oidc", "token"]) + tenantQuery;
         var userInfoEndpoint = BuildUrl(apiBase, [apiPrefix, "auth", "userinfo"]) + tenantQuery;
@@ -777,7 +797,7 @@ public sealed class JwksService : IJwksService
             if (uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
                 || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
-                return await PublicCertificateHttpClient.GetByteArrayAsync(uri);
+                return await DownloadOverHttpAsync(uri);
             }
         }
 
@@ -788,6 +808,42 @@ public sealed class JwksService : IJwksService
 
         return Array.Empty<byte>();
     }
+
+    // Anonymous GET first (unchanged behaviour: public containers, nginx/CDN URLs, other providers).
+    // Only when an Azure Blob URL refuses anonymous access (storage with public blob access disabled) retry once with
+    // an Entra token for the pod's identity (Workload Identity / managed identity via DefaultAzureCredential, the same
+    // credential the Key Vault provider uses). The identity needs a blob data role (e.g. Storage Blob Data Reader).
+    private static async Task<byte[]> DownloadOverHttpAsync(Uri uri)
+    {
+        using var anonymous = await PublicCertificateHttpClient.GetAsync(uri);
+        if (anonymous.IsSuccessStatusCode || !IsAzureBlobUri(uri) || !IsAccessRefused(anonymous.StatusCode))
+        {
+            anonymous.EnsureSuccessStatusCode();
+            return await anonymous.Content.ReadAsByteArrayAsync();
+        }
+
+        var token = await BlobCredential.Value.GetTokenAsync(new TokenRequestContext([AzureStorageScope]), CancellationToken.None);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Add("x-ms-version", AzureStorageApiVersion);
+        using var authenticated = await PublicCertificateHttpClient.SendAsync(request);
+        authenticated.EnsureSuccessStatusCode();
+        return await authenticated.Content.ReadAsByteArrayAsync();
+    }
+
+    private const string AzureStorageScope = "https://storage.azure.com/.default";
+    private const string AzureStorageApiVersion = "2023-11-03";
+    private static readonly Lazy<TokenCredential> BlobCredential = new(() => new DefaultAzureCredential());
+
+    // Public rather than internal: the test project has no InternalsVisibleTo.
+    // *.blob.core.windows.net and the sovereign clouds (*.blob.core.chinacloudapi.cn, *.blob.core.usgovcloudapi.net)
+    public static bool IsAzureBlobUri(Uri uri) =>
+        uri.Host.Contains(".blob.core.", StringComparison.OrdinalIgnoreCase);
+
+    // Azure Storage answers anonymous reads of a private container with 404 (ResourceNotFound) or, when the account
+    // disallows public access, 409 (PublicAccessNotPermitted); 401/403 for denied credentials.
+    public static bool IsAccessRefused(HttpStatusCode status) =>
+        status is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 
     private static TimeSpan ResolveCacheLifetime(Tenant tenant)
     {

@@ -597,11 +597,10 @@ namespace Iam.DomainService.Users
         /// <summary>
         /// Deactivate and activate switch the whole account off or on, in every organization it
         /// belongs to, so only a tenant-wide caller may run them: the default organization or a
-        /// platform call, which the access grant reads as the system user. There the endpoint
-        /// permission is the only gate, as for every other default-organization action. An
-        /// organization caller removes the user from its organization (users/revoke-access) instead.
-        /// In the root tenant a top user stands in for the system user, for users it may manage.
-        /// Null when allowed; otherwise the errors to answer with.
+        /// platform call. A signed-in user or client of the default organization follows the access
+        /// grant rules there, and only a top user stands in for the system user, for users it may
+        /// manage and never itself. An organization caller removes the user from its organization
+        /// (users/revoke-access) instead. Null when allowed; otherwise the errors to answer with.
         /// </summary>
         private async Task<Dictionary<string, string>?> AccountStatusDenialAsync(string userId)
         {
@@ -610,7 +609,7 @@ namespace Iam.DomainService.Users
                 return null;
             }
 
-            return _accessGrant!.CurrentCaller().IsRootTenantUser
+            return _accessGrant!.CurrentCaller().IsTenantWideCaller
                 ? AccessGrantErrors.Create()
                 : AccessGrantErrors.CreateDefaultOrganizationRequired();
         }

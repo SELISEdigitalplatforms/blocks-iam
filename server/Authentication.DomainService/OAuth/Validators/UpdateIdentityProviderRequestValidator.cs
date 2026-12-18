@@ -1,3 +1,4 @@
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Shared.RequestModel;
 using FluentValidation;
 
@@ -62,6 +63,17 @@ namespace Authentication.DomainService.OAuth
             RuleFor(x => x.InitialPermissions)
                 .Must(AllNonEmpty)
                 .When(x => x.InitialPermissions != null && x.InitialPermissions.Count > 0);
+
+            // Email domains (social providers only): every entry valid, at most 50 distinct ones.
+            RuleForEach(x => x.Domains)
+                .Must(entry => EmailDomainNormalizer.TryNormalize(entry, out _))
+                .WithMessage((_, entry) => EmailDomainNormalizer.InvalidDomainMessage(entry))
+                .When(x => x.Domains != null);
+
+            RuleFor(x => x.Domains)
+                .Must(domains => EmailDomainNormalizer.NormalizeAll(domains!).Count <= EmailDomainNormalizer.MaxDomainsPerProvider)
+                .WithMessage(EmailDomainNormalizer.TooManyDomainsMessage)
+                .When(x => x.Domains != null);
         }
 
         private static bool BeInProviderTypes(string? value)
