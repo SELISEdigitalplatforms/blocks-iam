@@ -66,6 +66,7 @@ namespace Iam.DomainService.AccessGrant
         private readonly Dictionary<string, Role> _roles;
         private readonly Dictionary<string, HashSet<string>> _rolePermissions;
         private readonly Dictionary<string, string> _permissionResourcesById;
+        private readonly HashSet<string> _catalogResources;
         private readonly Dictionary<string, HashSet<string>> _callerAccessAttributes;
 
         private GrantScope(
@@ -73,12 +74,14 @@ namespace Iam.DomainService.AccessGrant
             Dictionary<string, Role> roles,
             Dictionary<string, HashSet<string>> rolePermissions,
             Dictionary<string, string> permissionResourcesById,
+            HashSet<string> catalogResources,
             Dictionary<string, HashSet<string>> callerAccessAttributes)
         {
             Caller = caller;
             _roles = roles;
             _rolePermissions = rolePermissions;
             _permissionResourcesById = permissionResourcesById;
+            _catalogResources = catalogResources;
             _callerAccessAttributes = callerAccessAttributes;
             HeldRoles = Empty;
             PowerRoles = Empty;
@@ -130,7 +133,7 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         public static GrantScope WithoutPower(GrantCaller caller) =>
             new(caller, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase),
-                new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), new(StringComparer.Ordinal));
 
         /// <summary>
         /// Computes a user caller's power in <see cref="GrantCaller.OrganizationId"/>.
@@ -215,7 +218,7 @@ namespace Iam.DomainService.AccessGrant
                 roleMap[role.Slug] = role;
             }
 
-            var (rolePermissions, resourcesById) = IndexPermissions(permissions);
+            var (rolePermissions, resourcesById, catalogResources) = IndexPermissions(permissions);
 
             var held = new HashSet<string>(grantedRoles.Where(roleMap.ContainsKey), StringComparer.OrdinalIgnoreCase);
 
@@ -243,7 +246,7 @@ namespace Iam.DomainService.AccessGrant
             var isTop = direct.Any(AccessGrantRules.IsManagePermission)
                 || powerRoles.Any(slug => IsStandalone(roleMap[slug]));
 
-            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, callerAccess)
+            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, catalogResources, callerAccess)
             {
                 HeldRoles = held,
                 PowerRoles = powerRoles,
@@ -254,14 +257,17 @@ namespace Iam.DomainService.AccessGrant
             };
         }
 
-        /// <summary>Role slug → resources it grants, and permission item id → resource, over live permissions.</summary>
-        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById) IndexPermissions(
+        /// <summary>Role slug → resources it grants, permission item id → resource, and every resource, over live permissions.</summary>
+        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById, HashSet<string> Catalog) IndexPermissions(
             IEnumerable<Permission> permissions)
         {
             var rolePermissions = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var resourcesById = new Dictionary<string, string>(StringComparer.Ordinal);
+            var catalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var permission in permissions.Where(p => p is not null && !p.IsArchived && !string.IsNullOrWhiteSpace(p.Resource)))
             {
+                catalog.Add(permission.Resource);
+
                 if (!string.IsNullOrWhiteSpace(permission.ItemId))
                 {
                     resourcesById[permission.ItemId] = permission.Resource;
@@ -279,7 +285,7 @@ namespace Iam.DomainService.AccessGrant
                 }
             }
 
-            return (rolePermissions, resourcesById);
+            return (rolePermissions, resourcesById, catalog);
         }
 
         /// <summary>The non-archived role in O with this slug, or null (unknown or archived).</summary>
@@ -293,6 +299,10 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>The resource of a non-archived permission in O by its item id, or null.</summary>
         public string? ResourceOfPermissionId(string? itemId) =>
             !string.IsNullOrWhiteSpace(itemId) && _permissionResourcesById.TryGetValue(itemId, out var resource) ? resource : null;
+
+        /// <summary>True when <paramref name="resource"/> is a live permission of O: the catalog a grant may draw from.</summary>
+        public bool IsInCatalog(string? resource) =>
+            !string.IsNullOrWhiteSpace(resource) && _catalogResources.Contains(resource);
 
         /// <summary>The caller's own access-attribute values for <paramref name="name"/> in O.</summary>
         public IReadOnlySet<string> CallerAccessValues(string name) =>
