@@ -202,13 +202,134 @@ namespace XUnitTest.IamTests.AccessGrant
         public async Task StandaloneRolesWithManagePowerStillMakeEveryHolderAnOwner()
         {
             // Without a tree the rules cannot rank the roles: a standalone role that manages users is
-            // the owner's role, so its holders may promote each other. The tree, or taking the manage
-            // permissions off the plain role, is what stops this.
+            // the owner's role, so its holders may promote each other -- unless the role is one every
+            // member gets (a base role, see below). The tree, or taking the manage permissions off the
+            // plain role, is what stops this for any other role.
             UseStandaloneRolesWithAnOverPrivilegedUserRole();
             SignIn("user-1");
 
             (await MayChangeAccessAsync("user-2", User, SuperAdmin)).Should().BeTrue();
             (await _kit.Service().GetGrantScopeAsync()).IsTopUser.Should().BeTrue();
+        }
+
+        // ---------- base roles: the role every member gets never makes an owner ----------
+
+        /// <summary>The tenant's sign-up roles: every member of <c>default</c> holds them.</summary>
+        private void UseSignUpRoles(params string[] slugs) =>
+            _kit.Repository.Setup(r => r.GetBaseRoleSlugsAsync(Default))
+                .ReturnsAsync(new HashSet<string>(slugs, StringComparer.OrdinalIgnoreCase));
+
+        [Fact]
+        public async Task ABaseRoleWithManagePowerDoesNotMakeItsHolderAnOwner()
+        {
+            // The tested project: "user" is every member's sign-up role and carries manage-user-roles.
+            UseStandaloneRolesWithAnOverPrivilegedUserRole();
+            UseSignUpRoles(User);
+            SignIn("user-1");
+
+            (await _kit.Service().GetGrantScopeAsync()).IsTopUser.Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task APlainMemberCannotPromoteAnotherMemberThroughTheBaseRole()
+        {
+            // #346/#347/#371: with "user" as a base role, user-1 is no owner, and user-2 holds a role
+            // that carries manage power, so user-2 is not below user-1.
+            UseStandaloneRolesWithAnOverPrivilegedUserRole();
+            UseSignUpRoles(User);
+            SignIn("user-1");
+
+            (await MayChangeAccessAsync("user-2", User, SuperAdmin)).Should().BeFalse();
+            (await MayChangeAccessAsync("user-2")).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task APlainMemberCannotGiveAnotherMemberADirectPermissionThroughTheBaseRole()
+        {
+            UseStandaloneRolesWithAnOverPrivilegedUserRole();
+            UseSignUpRoles(User);
+            SignIn("user-1");
+            var other = _kit.FindUser("user-2")!;
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, other, null, [SecretRead]))).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task TheOwnersOwnStandaloneRoleStillMakesThemTopBesideABaseRole()
+        {
+            UseStandaloneRolesWithAnOverPrivilegedUserRole();
+            UseSignUpRoles(User);
+            _kit.WithUser("owner-1", [User, SuperAdmin], organizationId: Default);
+            SignIn("owner-1");
+
+            (await _kit.Service().GetGrantScopeAsync()).IsTopUser.Should().BeTrue();
+            (await MayChangeAccessAsync("user-2", User, Admin)).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task ABaseRoleNeverMakesAClientCredentialTopEither()
+        {
+            UseStandaloneRolesWithAnOverPrivilegedUserRole();
+            UseSignUpRoles(User);
+            _kit.Repository.Setup(r => r.GetClientCredentialAsync("client-1")).ReturnsAsync(new ClientCredential
+            {
+                ItemId = "client-1",
+                IsActive = true,
+                OrganizationId = Default,
+                Roles = [User]
+            });
+            AccessGrantTestKit.SignInClient("client-1", Default);
+
+            (await _kit.Service().GetGrantScopeAsync()).IsTopUser.Should().BeFalse();
+        }
+
+        // ---------- R2: a direct permission comes from the organization's catalog ----------
+
+        [Fact]
+        public async Task TheOwnerCannotGiveAPermissionOutsideTheCatalog()
+        {
+            // #332: a platform permission the project does not define is not the project's to give.
+            UseTree();
+            SignIn("owner-1");
+            var target = _kit.FindUser("user-1")!;
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, ["blocks-cloud::platform::manage-tenants"])))
+                .Should().BeFalse();
+            _kit.Logged("permission_not_in_catalog").Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheOwnerMayGiveAPermissionFromTheCatalog()
+        {
+            UseTree();
+            SignIn("owner-1");
+            var target = _kit.FindUser("user-1")!;
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, [SecretRead]))).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheOwnerMayStillTakeAwayAPermissionTheCatalogNoLongerHas()
+        {
+            UseTree();
+            var target = _kit.WithUser("stray-1", [User], ["blocks-cloud::platform::manage-tenants"], organizationId: Default);
+            SignIn("owner-1");
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckAccessChange(scope, target, null, [], emptyListClears: true))).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task TheCatalogAlsoBoundsTheGrantRulesOnCreate()
+        {
+            UseTree();
+            SignIn("owner-1");
+
+            (await _kit.Service().AuthorizeCurrentCallerAsync(scope =>
+                AccessGrantRules.CheckGrant(scope, [User], ["not-a-permission"]))).Should().BeFalse();
         }
 
         // ---------- with a tree ----------

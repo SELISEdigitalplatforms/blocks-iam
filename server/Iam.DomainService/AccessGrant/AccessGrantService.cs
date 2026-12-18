@@ -352,14 +352,18 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         private async Task<Func<IEnumerable<Role>, IEnumerable<Permission>, GrantScope>> ReadPowerSourceAsync(GrantCaller caller)
         {
+            // The roles every member gets never make anybody top (GrantScope.IsTop), so they are read
+            // with the power source and apply to the scope before and after a catalog change alike.
+            var baseRoles = await _repository.GetBaseRoleSlugsAsync(caller.OrganizationId).ConfigureAwait(false) ?? [];
+
             if (caller.IsClient)
             {
                 var client = await _repository.GetClientCredentialAsync(caller.ClientId).ConfigureAwait(false);
-                return (roles, permissions) => GrantScope.BuildForClient(caller, client, roles, permissions);
+                return (roles, permissions) => GrantScope.BuildForClient(caller, client, roles, permissions, baseRoles);
             }
 
             var callerUser = await _repository.GetUserAsync(caller.UserId).ConfigureAwait(false);
-            return (roles, permissions) => GrantScope.Build(caller, callerUser, roles, permissions);
+            return (roles, permissions) => GrantScope.Build(caller, callerUser, roles, permissions, baseRoles);
         }
 
         private async Task<(List<Role> Roles, List<Permission> Permissions)> GetCatalogAsync(string organizationId)

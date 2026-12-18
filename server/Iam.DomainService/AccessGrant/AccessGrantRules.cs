@@ -75,8 +75,16 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>
         /// R2. Permission P may be given directly (to a user or a client credential) only by a top
         /// user. A descendant gives power through roles below it, never as a direct permission.
+        /// A permission given must be a live permission of O: a top user draws from the
+        /// organization's catalog, never an arbitrary string such as another tenant's platform
+        /// permission (pentest 2026-12-17, #332). Taking one away needs no catalog entry, so an
+        /// archived or stray permission can still be removed.
         /// </summary>
-        public static GrantDenial? CheckGrantPermission(GrantScope scope, string resource, string rule = GrantPermission)
+        /// <param name="scope">The caller's power.</param>
+        /// <param name="resource">The permission's resource.</param>
+        /// <param name="rule">The rule name for the log.</param>
+        /// <param name="removing">True when the permission is taken away, not given.</param>
+        public static GrantDenial? CheckGrantPermission(GrantScope scope, string resource, string rule = GrantPermission, bool removing = false)
         {
             ArgumentNullException.ThrowIfNull(scope);
             if (scope.IsSystem)
@@ -89,7 +97,14 @@ namespace Iam.DomainService.AccessGrant
                 return new GrantDenial(rule, string.Empty, "permission_empty");
             }
 
-            return scope.IsTop ? null : new GrantDenial(rule, resource, "descendant_cannot_grant_direct_permission");
+            if (!scope.IsTop)
+            {
+                return new GrantDenial(rule, resource, "descendant_cannot_grant_direct_permission");
+            }
+
+            return removing || scope.IsInCatalog(resource)
+                ? null
+                : new GrantDenial(rule, resource, "permission_not_in_catalog");
         }
 
         /// <summary>
@@ -241,8 +256,9 @@ namespace Iam.DomainService.AccessGrant
             var (addedRoles, removedRoles) = Delta(GrantsIn(user.Roles, scope.OrganizationId), requestedRoles, emptyListClears);
             var (addedPermissions, removedPermissions) = Delta(GrantsIn(user.Permissions, scope.OrganizationId), requestedPermissions, emptyListClears);
             return CheckRoleDelta(scope, addedRoles, removedRoles)
-                ?? addedPermissions.Concat(removedPermissions)
+                ?? addedPermissions
                     .Select(p => CheckGrantPermission(scope, p, AccessDelta))
+                    .Concat(removedPermissions.Select(p => CheckGrantPermission(scope, p, AccessDelta, removing: true)))
                     .FirstOrDefault(d => d is not null);
         }
 

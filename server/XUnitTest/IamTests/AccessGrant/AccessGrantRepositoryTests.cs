@@ -4,6 +4,7 @@ using FluentAssertions;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
+using Iam.DomainService.Shared.Entities;
 using Iam.DomainService.Users;
 using MongoDB.Driver;
 using Moq;
@@ -63,6 +64,36 @@ namespace XUnitTest.IamTests.AccessGrant
             var slugs = await Sut().GetPolicyRoleSlugsAsync();
 
             slugs.Should().BeEquivalentTo("hr-admin", "auditor", "finance", "silver");
+        }
+
+        [Fact]
+        public async Task BaseRolesOfTheDefaultOrganizationAreTheTenantsSignUpRoles()
+        {
+            _resources.Setup(r => r.GetTenantConfigurationAsync())
+                .ReturnsAsync(new IamTenantConfiguration { DefaultRolesForNewUserOnSignUp = ["user", " ", "User"] });
+
+            (await Sut().GetBaseRoleSlugsAsync("default")).Should().BeEquivalentTo("user");
+            (await Sut().GetBaseRoleSlugsAsync("")).Should().BeEquivalentTo("user");
+            _resources.Verify(r => r.GetOrganizationById(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task BaseRolesOfAnotherOrganizationAreItsDefaultMemberRoles()
+        {
+            _resources.Setup(r => r.GetOrganizationById("org-1"))
+                .ReturnsAsync(new Organization { ItemId = "org-1", Name = "Org 1", DefaultRoleForMembers = ["member"] });
+
+            (await Sut().GetBaseRoleSlugsAsync("org-1")).Should().BeEquivalentTo("member");
+        }
+
+        [Fact]
+        public async Task NoConfigurationOrOrganizationMeansNoBaseRoles()
+        {
+            _resources.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync((IamTenantConfiguration)null!);
+            _resources.Setup(r => r.GetOrganizationById("gone")).ReturnsAsync((Organization)null!);
+
+            (await Sut().GetBaseRoleSlugsAsync("default")).Should().BeEmpty();
+            (await Sut().GetBaseRoleSlugsAsync("gone")).Should().BeEmpty();
         }
 
         [Fact]

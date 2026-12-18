@@ -66,6 +66,7 @@ namespace Iam.DomainService.AccessGrant
         private readonly Dictionary<string, Role> _roles;
         private readonly Dictionary<string, HashSet<string>> _rolePermissions;
         private readonly Dictionary<string, string> _permissionResourcesById;
+        private readonly HashSet<string> _catalogResources;
         private readonly Dictionary<string, HashSet<string>> _callerAccessAttributes;
 
         private GrantScope(
@@ -73,12 +74,14 @@ namespace Iam.DomainService.AccessGrant
             Dictionary<string, Role> roles,
             Dictionary<string, HashSet<string>> rolePermissions,
             Dictionary<string, string> permissionResourcesById,
+            HashSet<string> catalogResources,
             Dictionary<string, HashSet<string>> callerAccessAttributes)
         {
             Caller = caller;
             _roles = roles;
             _rolePermissions = rolePermissions;
             _permissionResourcesById = permissionResourcesById;
+            _catalogResources = catalogResources;
             _callerAccessAttributes = callerAccessAttributes;
             HeldRoles = Empty;
             PowerRoles = Empty;
@@ -115,6 +118,9 @@ namespace Iam.DomainService.AccessGrant
         /// True for a top user: its power to manage roles or users comes from a standalone held role
         /// (no Managed by) or from a direct permission. A top user acts as the organization's owner.
         /// A non-system caller that is not a top user is a descendant and acts only below its roles.
+        /// A base role (one every member gets, see <see cref="Build"/>) never makes its holder top,
+        /// even when it is standalone and carries a manage permission: otherwise every member would be
+        /// an owner and could change every other member's access (pentest 2026-12-17, #346/#371).
         /// </summary>
         public bool IsTop { get; private init; }
 
@@ -130,7 +136,7 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         public static GrantScope WithoutPower(GrantCaller caller) =>
             new(caller, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase),
-                new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), new(StringComparer.Ordinal));
 
         /// <summary>
         /// Computes a user caller's power in <see cref="GrantCaller.OrganizationId"/>.
@@ -139,11 +145,16 @@ namespace Iam.DomainService.AccessGrant
         /// <param name="callerUser">The caller's user document, or null when it no longer exists (holds nothing).</param>
         /// <param name="roles">Non-archived roles of the organization.</param>
         /// <param name="permissions">Non-archived permissions of the organization.</param>
+        /// <param name="baseRoles">
+        /// The organization's base roles, the ones every member gets (the tenant's sign-up roles in
+        /// <c>default</c>, the organization's default member roles elsewhere). They never make a holder top.
+        /// </param>
         public static GrantScope Build(
             GrantCaller caller,
             User? callerUser,
             IEnumerable<Role> roles,
-            IEnumerable<Permission> permissions)
+            IEnumerable<Permission> permissions,
+            IEnumerable<string>? baseRoles = null)
         {
             ArgumentNullException.ThrowIfNull(caller);
 
@@ -159,7 +170,8 @@ namespace Iam.DomainService.AccessGrant
                 AccessGrantRules.GrantsIn(callerUser?.Permissions, organizationId),
                 callerAccess,
                 roles,
-                permissions);
+                permissions,
+                baseRoles);
         }
 
         /// <summary>
@@ -171,11 +183,13 @@ namespace Iam.DomainService.AccessGrant
         /// <param name="client">The caller's client credential, or null when it no longer exists.</param>
         /// <param name="roles">Non-archived roles of the organization.</param>
         /// <param name="permissions">Non-archived permissions of the organization.</param>
+        /// <param name="baseRoles">The organization's base roles; they never make a holder top.</param>
         public static GrantScope BuildForClient(
             GrantCaller caller,
             ClientCredential? client,
             IEnumerable<Role> roles,
-            IEnumerable<Permission> permissions)
+            IEnumerable<Permission> permissions,
+            IEnumerable<string>? baseRoles = null)
         {
             ArgumentNullException.ThrowIfNull(caller);
 
@@ -195,7 +209,8 @@ namespace Iam.DomainService.AccessGrant
                 AccessGrantRules.Clean(usable?.Permissions),
                 new Dictionary<string, HashSet<string>>(StringComparer.Ordinal),
                 roles,
-                permissions);
+                permissions,
+                baseRoles);
         }
 
         private static GrantScope BuildCore(
@@ -204,7 +219,8 @@ namespace Iam.DomainService.AccessGrant
             IEnumerable<string> directPermissions,
             Dictionary<string, HashSet<string>> callerAccess,
             IEnumerable<Role> roles,
-            IEnumerable<Permission> permissions)
+            IEnumerable<Permission> permissions,
+            IEnumerable<string>? baseRoles)
         {
             ArgumentNullException.ThrowIfNull(roles);
             ArgumentNullException.ThrowIfNull(permissions);
@@ -215,7 +231,10 @@ namespace Iam.DomainService.AccessGrant
                 roleMap[role.Slug] = role;
             }
 
-            var (rolePermissions, resourcesById) = IndexPermissions(permissions);
+            var (rolePermissions, resourcesById, catalogResources) = IndexPermissions(permissions);
+            var baseRoleSet = new HashSet<string>(
+                (baseRoles ?? []).Where(s => !string.IsNullOrWhiteSpace(s)),
+                StringComparer.OrdinalIgnoreCase);
 
             var held = new HashSet<string>(grantedRoles.Where(roleMap.ContainsKey), StringComparer.OrdinalIgnoreCase);
 
@@ -240,10 +259,11 @@ namespace Iam.DomainService.AccessGrant
                 StringComparer.OrdinalIgnoreCase);
             ownPermissions.UnionWith(direct);
 
+            // A base role is held by every member, so it cannot mark anybody as the owner.
             var isTop = direct.Any(AccessGrantRules.IsManagePermission)
-                || powerRoles.Any(slug => IsStandalone(roleMap[slug]));
+                || powerRoles.Any(slug => !baseRoleSet.Contains(slug) && IsStandalone(roleMap[slug]));
 
-            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, callerAccess)
+            return new GrantScope(caller, roleMap, rolePermissions, resourcesById, catalogResources, callerAccess)
             {
                 HeldRoles = held,
                 PowerRoles = powerRoles,
@@ -254,14 +274,17 @@ namespace Iam.DomainService.AccessGrant
             };
         }
 
-        /// <summary>Role slug → resources it grants, and permission item id → resource, over live permissions.</summary>
-        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById) IndexPermissions(
+        /// <summary>Role slug → resources it grants, permission item id → resource, and every resource, over live permissions.</summary>
+        private static (Dictionary<string, HashSet<string>> RolePermissions, Dictionary<string, string> ResourcesById, HashSet<string> Catalog) IndexPermissions(
             IEnumerable<Permission> permissions)
         {
             var rolePermissions = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var resourcesById = new Dictionary<string, string>(StringComparer.Ordinal);
+            var catalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var permission in permissions.Where(p => p is not null && !p.IsArchived && !string.IsNullOrWhiteSpace(p.Resource)))
             {
+                catalog.Add(permission.Resource);
+
                 if (!string.IsNullOrWhiteSpace(permission.ItemId))
                 {
                     resourcesById[permission.ItemId] = permission.Resource;
@@ -279,7 +302,7 @@ namespace Iam.DomainService.AccessGrant
                 }
             }
 
-            return (rolePermissions, resourcesById);
+            return (rolePermissions, resourcesById, catalog);
         }
 
         /// <summary>The non-archived role in O with this slug, or null (unknown or archived).</summary>
@@ -293,6 +316,10 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>The resource of a non-archived permission in O by its item id, or null.</summary>
         public string? ResourceOfPermissionId(string? itemId) =>
             !string.IsNullOrWhiteSpace(itemId) && _permissionResourcesById.TryGetValue(itemId, out var resource) ? resource : null;
+
+        /// <summary>True when <paramref name="resource"/> is a live permission of O: the catalog a grant may draw from.</summary>
+        public bool IsInCatalog(string? resource) =>
+            !string.IsNullOrWhiteSpace(resource) && _catalogResources.Contains(resource);
 
         /// <summary>The caller's own access-attribute values for <paramref name="name"/> in O.</summary>
         public IReadOnlySet<string> CallerAccessValues(string name) =>
