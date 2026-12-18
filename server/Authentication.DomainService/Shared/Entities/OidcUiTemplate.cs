@@ -109,6 +109,31 @@ namespace Authentication.DomainService.Entities
         public OidcUiMfaPage? Mfa { get; set; }
         public OidcUiAccountSelectorPage? AccountSelector { get; set; }
         public OidcUiSharedPage? Shared { get; set; }
+
+        /// <summary>
+        /// The IAM login page's email step. Optional: a template saved without it (older console versions)
+        /// saves as before, and a missing page or field falls back to the login page's defaults.
+        /// </summary>
+        public OidcUiEmailFirstPage? EmailFirst { get; set; }
+    }
+
+    /// <summary>Texts of the email step; each one optional, null meaning the default.</summary>
+    [BsonIgnoreExtraElements]
+    public sealed class OidcUiEmailFirstPage
+    {
+        public string? Heading { get; set; }
+        public string? EmailLabel { get; set; }
+        public string? ContinueButton { get; set; }
+        public string? ProviderChoiceHeading { get; set; }
+
+        /// <summary>Shown while the browser goes to the one matching sign-in; {provider} is its display name.</summary>
+        public string? RedirectingMessage { get; set; }
+
+        public string? SignInAnotherWayLink { get; set; }
+        public string? UseDifferentEmailLink { get; set; }
+
+        /// <summary>Shown on step 2 after a lookup without a match while password sign-in is off.</summary>
+        public string? NoMatchMessage { get; set; }
     }
 
     [BsonIgnoreExtraElements]

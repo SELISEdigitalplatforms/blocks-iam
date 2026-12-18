@@ -607,6 +607,127 @@ namespace Authentication.DomainService.Services
                 "AuthenticationRepository.UpdateConfirmSsoSignUpAsync");
         }
 
+        // Same route as ConfirmSsoSignUp. Never saved reads as false.
+        public async Task<bool> GetEmailFirstSignInAsync() =>
+            (await GetEmailFirstSignInStateAsync()).EmailFirstSignIn;
+
+        public async Task<EmailFirstSignInState> GetEmailFirstSignInStateAsync()
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            var configuration = await _dataAccess.FindFirstAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Empty,
+                "AuthenticationRepository.GetEmailFirstSignInStateAsync");
+            return new EmailFirstSignInState(configuration?.EmailFirstSignIn ?? false, configuration?.IsOidcEnabled ?? false);
+        }
+
+        public async Task UpdateEmailFirstSignInAsync(ObjectId configurationId, bool emailFirstSignIn)
+        {
+            var collection = GetCollectionByName<Iam.DomainService.Dtos.IamConfiguration>(IdentityConfigurationsCollectionName);
+            await _dataAccess.UpdateOneAsync(
+                collection,
+                IamSchemas.IdentityConfiguration,
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Filter.Eq("_id", configurationId),
+                Builders<Iam.DomainService.Dtos.IamConfiguration>.Update.Set(x => x.EmailFirstSignIn, emailFirstSignIn),
+                "AuthenticationRepository.UpdateEmailFirstSignInAsync");
+        }
+
+        // IdentityProviderDomains: IAM-owned, in the project database, with no data access schema
+        // (IamSchemas.HasNoSchema), so these calls never ask the resolver. Writes are gated on the
+        // provider's own edit permission by the caller (CanEditIdentityProviderAsync).
+        private IMongoCollection<IdentityProviderDomains> DomainsCollection() =>
+            GetCollectionByName<IdentityProviderDomains>(IdentityProviderDomains.CollectionName);
+
+        private static FilterDefinitionBuilder<IdentityProviderDomains> DomainsFilter => Builders<IdentityProviderDomains>.Filter;
+
+        public async Task<bool> CanEditIdentityProviderAsync(string providerId)
+        {
+            var filter = Builders<IdentityProvider>.Filter.Eq(x => x.ItemId, providerId);
+            return await _dataAccess.EditFilterAsync(IamSchemas.IdentityProvider, filter, "AuthenticationRepository.CanEditIdentityProviderAsync") is not null;
+        }
+
+        public async Task<List<string>> GetIdentityProviderDomainsAsync(string providerId)
+        {
+            var record = await _dataAccess.FindFirstAsync(
+                DomainsCollection(),
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.Eq(x => x.ItemId, providerId),
+                "AuthenticationRepository.GetIdentityProviderDomainsAsync");
+            return record?.Domains ?? [];
+        }
+
+        public async Task<Dictionary<string, List<string>>> GetDomainsOfIdentityProvidersAsync(IReadOnlyCollection<string> providerIds)
+        {
+            if (providerIds.Count == 0)
+                return new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+            var records = await _dataAccess.FindListAsync(
+                DomainsCollection(),
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.In(x => x.ItemId, providerIds),
+                "AuthenticationRepository.GetDomainsOfIdentityProvidersAsync");
+            return records.ToDictionary(r => r.ItemId, r => r.Domains ?? [], StringComparer.Ordinal);
+        }
+
+        public async Task SaveIdentityProviderDomainsAsync(string providerId, IReadOnlyList<string> domains)
+        {
+            var now = DateTime.UtcNow;
+            var userId = BlocksContext.GetContext()?.UserId;
+            var update = Builders<IdentityProviderDomains>.Update
+                .Set(x => x.Domains, domains.ToList())
+                .Set(x => x.LastUpdatedDate, now)
+                .Set(x => x.LastUpdatedBy, userId)
+                .SetOnInsert(x => x.CreatedDate, now)
+                .SetOnInsert(x => x.CreatedBy, userId);
+            await _dataAccess.UpdateOneAsync(
+                DomainsCollection(),
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.Eq(x => x.ItemId, providerId),
+                update,
+                "AuthenticationRepository.SaveIdentityProviderDomainsAsync",
+                new UpdateOptions { IsUpsert = true });
+        }
+
+        public async Task DeleteIdentityProviderDomainsAsync(string providerId)
+        {
+            await _dataAccess.DeleteOneAsync(
+                DomainsCollection(),
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.Eq(x => x.ItemId, providerId),
+                "AuthenticationRepository.DeleteIdentityProviderDomainsAsync");
+        }
+
+        public async Task<HashSet<string>> GetIdentityProviderIdsWithDomainAsync(IReadOnlyCollection<string> providerIds, string domain)
+        {
+            if (providerIds.Count == 0)
+                return new HashSet<string>(StringComparer.Ordinal);
+
+            var scope = await _dataAccess.ReadAsync(
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.In(x => x.ItemId, providerIds) & DomainsFilter.AnyEq(x => x.Domains, domain),
+                "AuthenticationRepository.GetIdentityProviderIdsWithDomainAsync",
+                useProjection: false);
+            if (!scope.Granted)
+                return new HashSet<string>(StringComparer.Ordinal);
+
+            var ids = await DomainsCollection().Find(scope.Filter).Project(x => x.ItemId).ToListAsync();
+            return new HashSet<string>(ids, StringComparer.Ordinal);
+        }
+
+        public async Task<bool> AnyIdentityProviderHasDomainsAsync(IReadOnlyCollection<string> providerIds)
+        {
+            if (providerIds.Count == 0)
+                return false;
+
+            var scope = await _dataAccess.ReadAsync(
+                IamSchemas.IdentityProviderDomains,
+                DomainsFilter.In(x => x.ItemId, providerIds) & DomainsFilter.SizeGt(x => x.Domains, 0),
+                "AuthenticationRepository.AnyIdentityProviderHasDomainsAsync",
+                useProjection: false);
+            return scope.Granted && (await DomainsCollection().Find(scope.Filter).Limit(1).ToListAsync()).Count > 0;
+        }
+
         public async Task<OidcClientRegistration> GetOidcClientRegistrationAsync(string clientId)
         {
             var collection = GetCollectionByName<OidcClientRegistration>(OidcClientRegistrationsCollectionName);

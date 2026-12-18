@@ -18,6 +18,7 @@ using Authentication.DomainService.Shared.Services;
 using Microsoft.Extensions.Logging;
 using Authentication.DomainService.OAuth;
 using Blocks.Secrets;
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 
 
 namespace Authentication.DomainService.Services
@@ -1383,7 +1384,20 @@ namespace Authentication.DomainService.Services
                 throw;
             }
 
+            await WriteDomainsAfterCreateAsync(provider.ItemId, request.Domains);
+
             return new BaseResponse { IsSuccess = true };
+        }
+
+        /// <summary>
+        /// The insert went through (a denied one throws), so the domains follow it. A failing write
+        /// propagates like a failing provider write; the provider stays saved and an update repairs it.
+        /// </summary>
+        private async Task WriteDomainsAfterCreateAsync(string providerId, List<string>? requested)
+        {
+            var domains = EmailDomainNormalizer.NormalizeAll(requested ?? []);
+            if (domains.Count > 0)
+                await _authenticationRepository.SaveIdentityProviderDomainsAsync(providerId, domains);
         }
 
         private static BaseResponse SecretStoreUnavailable() => new()
@@ -1399,14 +1413,43 @@ namespace Authentication.DomainService.Services
         };
 
         /// <summary>
+        /// Deletes the domains record of a provider whose document delete was just requested. As with its
+        /// secrets, a data access denial makes the delete a silent no-op, so a provider still stored keeps
+        /// its domains. The delete itself completed: a failing check or record delete is logged and never
+        /// turns it into an error (a leftover record never matches, the lookup only reads allowed providers).
+        /// </summary>
+        private async Task DeleteDomainsOfDeletedProviderAsync(IdentityProvider provider, DeletedProviderReRead secretsReRead)
+        {
+            // The secrets step already re-read the provider: reuse its answer (a failed re-read is logged there).
+            if (secretsReRead is DeletedProviderReRead.StillStored or DeletedProviderReRead.Failed)
+                return;
+
+            try
+            {
+                if (secretsReRead == DeletedProviderReRead.NotChecked
+                    && await _authenticationRepository.GetIdentityProviderByIdAsync(provider.ItemId) != null)
+                    return;
+
+                await _authenticationRepository.DeleteIdentityProviderDomainsAsync(provider.ItemId);
+            }
+            catch (Exception ex)
+            {
+                LogDomainsDeleteFailed(provider, ex);
+            }
+        }
+
+        /// <summary>What the re-read after a provider delete found; <c>NotChecked</c> when the provider had no secrets.</summary>
+        private enum DeletedProviderReRead { NotChecked, Gone, StillStored, Failed }
+
+        /// <summary>
         /// Retires the secrets of a provider whose document delete was just requested. Data-access
         /// denials make the delete a silent no-op, so the provider is re-read first: the secrets of
-        /// a provider that still exists are never retired.
+        /// a provider that still exists are never retired. Returns what the re-read found.
         /// </summary>
-        private async Task RetireSecretsOfDeletedProviderAsync(IdentityProvider provider)
+        private async Task<DeletedProviderReRead> RetireSecretsOfDeletedProviderAsync(IdentityProvider provider)
         {
             if (string.IsNullOrEmpty(provider.ClientSecretReference) && string.IsNullOrEmpty(provider.PrivateKeyReference))
-                return;
+                return DeletedProviderReRead.NotChecked;
 
             IdentityProvider? stored;
             try
@@ -1417,18 +1460,19 @@ namespace Authentication.DomainService.Services
             {
                 // The delete itself completed: a failing check must not turn it into an error.
                 LogReReadFailed(provider, ex);
-                return;
+                return DeletedProviderReRead.Failed;
             }
 
             if (stored != null)
             {
                 _logger?.LogWarning("Identity provider {Provider} was not deleted; its secrets are kept.", IdentityProviderLog.Name(provider));
-                return;
+                return DeletedProviderReRead.StillStored;
             }
 
             if (!await IsLiveOidcClientSecretAsync(provider, provider.ClientSecretReference))
                 await _secretResolver.RetireAsync(provider, IdentityProviderSecretKind.ClientSecret, provider.ClientSecretReference, CancellationToken.None);
             await _secretResolver.RetireAsync(provider, IdentityProviderSecretKind.PrivateKey, provider.PrivateKeyReference, CancellationToken.None);
+            return DeletedProviderReRead.Gone;
         }
 
         /// <summary>
@@ -1546,6 +1590,10 @@ namespace Authentication.DomainService.Services
         }
 
         // Type only: a repository exception message can carry document values.
+        // Only the exception type: its message may carry stored values such as domains.
+        private void LogDomainsDeleteFailed(IdentityProvider provider, Exception ex) =>
+            _logger?.LogWarning("Domains of deleted identity provider {ProviderId} were not deleted ({ExceptionType}).", provider.ItemId, ex.GetType().Name);
+
         private void LogReReadFailed(IdentityProvider provider, Exception ex) =>
             _logger?.LogWarning("Identity provider {Provider} could not be re-read ({FailureClass}); its secrets are kept.", IdentityProviderLog.Name(provider), ex.GetType().Name);
 
@@ -1583,18 +1631,28 @@ namespace Authentication.DomainService.Services
                 SocialProviderEndpoints.Apply(provider);
         }
 
-        public async Task<IdentityProvider?> GetIdentityProviderByIdAsync(string id)
+        public async Task<IdentityProviderResponse?> GetIdentityProviderByIdAsync(string id)
         {
             var provider = await _authenticationRepository.GetIdentityProviderByIdForViewAsync(id);
+            if (provider == null)
+                return null;
+
             HideSecret(provider);
-            return provider;
+            var domains = await _authenticationRepository.GetIdentityProviderDomainsAsync(provider.ItemId);
+            return IdentityProviderResponse.From(provider, domains);
         }
 
-        public async Task<List<IdentityProvider>> GetAllIdentityProvidersAsync()
+        public async Task<List<IdentityProviderResponse>> GetAllIdentityProvidersAsync()
         {
             var providers = await _authenticationRepository.GetIdentityProvidersForViewAsync();
             providers.ForEach(HideSecret);
-            return providers;
+
+            // One query for the domains of every provider the caller may read, none for an empty list.
+            var domains = providers.Count == 0
+                ? new Dictionary<string, List<string>>()
+                : await _authenticationRepository.GetDomainsOfIdentityProvidersAsync(providers.Select(p => p.ItemId).ToList())
+                  ?? new Dictionary<string, List<string>>();
+            return providers.ConvertAll(p => IdentityProviderResponse.From(p, domains.GetValueOrDefault(p.ItemId)));
         }
 
         private async Task<bool> IsMirrorOfLocalOidcClientAsync(IdentityProvider provider)
@@ -1630,7 +1688,7 @@ namespace Authentication.DomainService.Services
             provider.PrivateKeyReference = null;
         }
 
-        public async Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request)
+        public async Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request) // NOSONAR S3776 — 43 on dev; #753 adds one ordered check (stored type before any write)
         {
             if (string.IsNullOrWhiteSpace(id))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "id_required", "Provider ID is required." } } };
@@ -1660,6 +1718,11 @@ namespace Authentication.DomainService.Services
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "Protocol is immutable and must match the existing value." } } };
             if (request.ClientId != null && !string.Equals(request.ClientId, existing.ClientId, StringComparison.Ordinal))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "ClientId is immutable and must match the existing value." } } };
+
+            // Domains are for social providers only; checked on the stored type, before anything is written.
+            var domainsRefusal = DomainsOnNonSocialProvider(existing, request.Domains);
+            if (domainsRefusal != null)
+                return domainsRefusal;
 
             // A provider made by "register as identity provider" mirrors its OIDC client's secret;
             // that secret changes only by rotating the OIDC client, or the next client save would undo it.
@@ -1745,7 +1808,35 @@ namespace Authentication.DomainService.Services
             if (await RetireUnreferencedCreatedSecretsAsync(existing, secretWrite.Created, keepWhenMissing: true) && secretWrite.Rotated)
                 LogRotationNotUndone(existing);
 
+            await WriteDomainsAfterUpdateAsync(existing.ItemId, request.Domains);
+
             return new BaseResponse { IsSuccess = true };
+        }
+
+        /// <summary>
+        /// After the provider was replaced: null keeps the stored domains, [] deletes them, a list replaces
+        /// them. Written only when the caller may edit the provider, because a denied provider replace is
+        /// a silent no-op and its domains must not change either. A failing write propagates (500); the
+        /// provider stays saved and the same update repairs the domains.
+        /// </summary>
+        private static BaseResponse? DomainsOnNonSocialProvider(IdentityProvider existing, List<string>? requested) =>
+            requested is { Count: > 0 } && !SocialProviderEndpoints.IsSocial(existing.ProviderType)
+                ? new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { nameof(UpdateIdentityProviderRequest.Domains), EmailDomainNormalizer.NotSocialMessage } } }
+                : null;
+
+        private async Task WriteDomainsAfterUpdateAsync(string providerId, List<string>? requested)
+        {
+            if (requested == null)
+                return;
+
+            if (!await _authenticationRepository.CanEditIdentityProviderAsync(providerId))
+                return;
+
+            var domains = EmailDomainNormalizer.NormalizeAll(requested);
+            if (domains.Count == 0)
+                await _authenticationRepository.DeleteIdentityProviderDomainsAsync(providerId);
+            else
+                await _authenticationRepository.SaveIdentityProviderDomainsAsync(providerId, domains);
         }
 
         private sealed record SecretWriteResult(BaseResponse? Error, List<(IdentityProviderSecretKind Kind, string Reference)> Created, bool Rotated);
@@ -1820,7 +1911,8 @@ namespace Authentication.DomainService.Services
 
             // Delete the IdentityProvider, then its secrets (a live provider never points at a deleted secret)
             await _authenticationRepository.DeleteIdentityProviderAsync(id);
-            await RetireSecretsOfDeletedProviderAsync(existing);
+            var reRead = await RetireSecretsOfDeletedProviderAsync(existing);
+            await DeleteDomainsOfDeletedProviderAsync(existing, reRead);
 
             // Delete related OidcClientRegistration by ClientId
             if (!string.IsNullOrWhiteSpace(existing.ClientId))

@@ -103,5 +103,60 @@ namespace XUnitTest.Auth
             authService.Verify(s => s.GetOidcSocialAuthorizationUrlAsync("provider-1", It.IsAny<string>(), "https://cb"), Times.Once);
             cache.Verify(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()), Times.Once);
         }
+
+        [Fact]
+        public async Task H12_AuthorizeAsync_ForwardsTheLoginHint_ToTheAuthorizationEndpoint()
+        {
+            // Real OidcAuthorizationEndpoint on the unauthenticated branch: the hint can only reach the
+            // login page URL if the flow service passed it on.
+            var authRepo = new Mock<IAuthenticationRepository>();
+            authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(new Blocks.Genesis.Entities.Iam.OidcClientRegistration
+            {
+                ClientId = "client-1",
+                RedirectUris = new List<string> { "https://app.example.com/cb" },
+                RequirePkce = false
+            });
+            var cache = new Mock<ICacheClient>();
+            cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>())).ReturnsAsync((string)null!);
+            var resources = new Mock<Iam.DomainService.Resources.IResourceRepository>();
+            XUnitTest.TestDoubles.OrganizationStatusTestDoubles.WithActiveOrganizations(resources);
+            var authorizationEndpoint = new OidcAuthorizationEndpoint(
+                new OidcAuthorizationSessionStores(
+                    new Mock<Authentication.DomainService.Oidc.Repositories.IAuthorizationCodeRepository>().Object,
+                    new Mock<Authentication.DomainService.Oidc.Repositories.IIdpSessionRepository>().Object,
+                    new Mock<Authentication.DomainService.Oidc.Services.IIdpSessionService>().Object,
+                    new Mock<Idp.DomainService.Oidc.Services.IPkceService>().Object,
+                    new Mock<Authentication.DomainService.Oidc.Repositories.ILinkSessionRepository>().Object),
+                new OidcAuthorizationIdentityStores(
+                    new Mock<Iam.DomainService.Users.IUserRepository>().Object,
+                    authRepo.Object,
+                    new Mock<IAuthenticationService>().Object,
+                    new Mock<ITenants>().Object,
+                    cache.Object,
+                    resources.Object,
+                    new FakeLoginPolicy()),
+                NullLogger<OidcAuthorizationEndpoint>.Instance);
+            var flow = new AuthorizationFlowService(null!, authorizationEndpoint, null!);
+            var http = new DefaultHttpContext();
+
+            var result = await flow.AuthorizeAsync(
+                client_id: "client-1",
+                response_type: "code",
+                redirect_uri: "https://app.example.com/cb",
+                scope: "openid profile",
+                state: "st",
+                nonce: "n-1",
+                code_challenge: "",
+                code_challenge_method: "",
+                prompt: null,
+                tenant_id: "proj-1",
+                request: http.Request,
+                response: http.Response,
+                loginHint: "jdoe@selisegroup.com");
+
+            result.Should().BeOfType<RedirectResult>().Subject.Url
+                .Should().StartWith("/oidc/login?")
+                .And.EndWith("&tenant_id=proj-1&login_hint=jdoe%40selisegroup.com");
+        }
     }
 }

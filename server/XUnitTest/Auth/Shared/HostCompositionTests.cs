@@ -67,6 +67,24 @@ namespace XUnitTest.Auth.Shared
             MissingDependencies(implementations).Should().BeEmpty("a registered service must be constructable from the same registration");
         }
 
+        [Fact]
+        public void EmailDomainRouting_ApiStillResolvesTheAuthenticationControllerAndItsServices_753()
+        {
+            // #753 adds no service registration: the email-domain helpers are static. The controller and the two
+            // services that carry the new lookup, social start and IdP domains must still come from RegisterAllServices.
+            var services = Registered();
+            services.Should().Contain(d => d.ServiceType == typeof(Authentication.DomainService.Authentication.IAuthenticationService));
+            services.Should().Contain(d => d.ServiceType == typeof(Authentication.DomainService.Services.IAuthenticationDomainService));
+
+            MissingDependencies(
+                [
+                    typeof(global::Api.Controllers.AuthenticationController),
+                    typeof(Authentication.DomainService.Authentication.AuthenticationService),
+                    typeof(Authentication.DomainService.Services.AuthenticationDomainService),
+                ])
+                .Should().BeEmpty("Api builds AuthenticationController and its services from RegisterAllServices");
+        }
+
         private static List<string> MissingDependencies(IEnumerable<Type> types)
         {
             var registered = Registered().Select(d => d.ServiceType).ToHashSet();

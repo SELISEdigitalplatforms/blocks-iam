@@ -6,7 +6,10 @@ import { useAuthStore } from "@seliseblocks/genesis-os";
 import { Signin } from "@blocks-idp/authentication/pages/login";
 import { oauthService } from "@blocks-idp/authentication/services/oauth.service";
 import { useOIDCContext } from "@/layouts/oidc-layout";
-import { buildOIDCNavigationUrl, getCurrentOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
+import {
+  buildOIDCNavigationUrl,
+  getCurrentOIDCParams,
+} from "@blocks-idp/authentication/utils/oidc-utils";
 import { OidcLoginForm } from "./oidc-login-form";
 import { OidcAuthShell, OidcFooter } from "./oidc-auth-shell";
 import {
@@ -26,6 +29,8 @@ export const OIDCSignin = () => {
   const navigate = useNavigate();
   const { setAuthenticated, setTokens } = useAuthStore();
   const [isActivatingSocial, setIsActivatingSocial] = useState(false);
+  // The email step's heading for its current view (blocks-iam#754); none: the login page's own.
+  const [emailFirstHeading, setEmailFirstHeading] = useState<string | undefined>(undefined);
   const oidcContext = useOIDCContext();
   const tenantId = oidcContext.tenantId || searchParams.get("tenant_id") || undefined;
   const {
@@ -56,7 +61,14 @@ export const OIDCSignin = () => {
       redirectUri: oidcContext.redirectUri,
       themeColor: oidcContext.themeColor,
     }),
-    [oidcContext.clientId, oidcContext.nonce, oidcContext.redirectUri, oidcContext.scope, oidcContext.state, oidcContext.themeColor],
+    [
+      oidcContext.clientId,
+      oidcContext.nonce,
+      oidcContext.redirectUri,
+      oidcContext.scope,
+      oidcContext.state,
+      oidcContext.themeColor,
+    ],
   );
 
   const isOidcPasswordFlow = window.location.pathname.includes("/oidc/login");
@@ -144,7 +156,15 @@ export const OIDCSignin = () => {
     };
 
     activateSocial();
-  }, [code, navigate, oidcContext.clientId, oidcContext.userName, setAuthenticated, setTokens, state]);
+  }, [
+    code,
+    navigate,
+    oidcContext.clientId,
+    oidcContext.userName,
+    setAuthenticated,
+    setTokens,
+    state,
+  ]);
 
   // `/oidc/login` with no application at all — no client, no return address, no tenant —
   // is reached from a bookmark or an IAM page whose "Sign in" link lost the flow. The
@@ -184,7 +204,7 @@ export const OIDCSignin = () => {
         logoUrlLight={template.branding.logoUrlLight}
         logoUrlDark={template.branding.logoUrlDark}
         brandName={template.branding.brandName}
-        heading={template.pages.login.heading}
+        heading={emailFirstHeading ?? template.pages.login.heading}
         headingDimFirst={3}
         successTitle={t("OIDC_SIGNIN.ACCESS_GRANTED")}
         successSubtitle={t("OIDC_SIGNIN.REDIRECTING")}
@@ -205,6 +225,9 @@ export const OIDCSignin = () => {
           // Not on a return trip that carries a provider code: that round trip is this page's
           // own social sign-in, and starting another one from it could loop.
           autoStartSingleProvider={!code}
+          // An app's login_hint from /oidc/authorize (rule 8); never on a provider return trip.
+          loginHint={code ? undefined : searchParams.get("login_hint") || undefined}
+          onHeadingChange={setEmailFirstHeading}
         />
       </OidcAuthShell>
     );

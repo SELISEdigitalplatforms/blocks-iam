@@ -1135,5 +1135,96 @@ namespace XUnitTest.Auth.Oidc
             var ok = result.Should().BeOfType<OkObjectResult>().Subject;
             Prop(ok.Value, "success").Should().Be(true);
         }
+
+        // ================= #753 §6.6: login_hint on /authorize (H12, C17, C21) =================
+
+        private (OidcAuthorizationEndpoint Endpoint, CapturingLogger<OidcAuthorizationEndpoint> Logger) EndpointWithCapturedLog()
+        {
+            var logger = new CapturingLogger<OidcAuthorizationEndpoint>();
+            var endpoint = new OidcAuthorizationEndpoint(
+                new OidcAuthorizationSessionStores(_authCodeRepo.Object, _sessionRepo.Object, _sessionService.Object, _pkce.Object, _linkSessions.Object),
+                new OidcAuthorizationIdentityStores(_userRepo.Object, _authRepo.Object, _authService.Object, _tenants.Object, _cache.Object, _resourceRepo.Object, _loginPolicy),
+                logger);
+            return (endpoint, logger);
+        }
+
+        private static Task<IActionResult> AuthorizeWithHint(OidcAuthorizationEndpoint endpoint, string? loginHint,
+            string redirect_uri = RedirectUri, string scope = "openid profile", string? tenant_id = "proj-1")
+        {
+            var ctx = new DefaultHttpContext();
+            return endpoint.AuthorizeAsync(
+                "client-1", "code", redirect_uri, scope, "st", "nonce-1", "", "", null, tenant_id,
+                ctx.Request, ctx.Response, loginHint: loginHint);
+        }
+
+        [Fact]
+        public async Task H12_Unauthenticated_WithAHint_RedirectsToTheLoginPage_WithTheHintAfterTenantId()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/login?client_id=client-1");
+            url.Should().EndWith("&tenant_id=proj-1&login_hint=jdoe%40selisegroup.com");
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public async Task H12_C19_Unauthenticated_WithoutAHint_RedirectsAsToday(string? hint)
+        {
+            ClientExists();
+
+            var withHint = await AuthorizeWithHint(_endpoint, hint);
+            var today = await Authorize(tenant_id: "proj-1");
+
+            ((RedirectResult)withHint).Url.Should().Be(((RedirectResult)today).Url).And.NotContain("login_hint");
+        }
+
+        [Fact]
+        public async Task H12_TheHintIsPassedAsGiven_NotValidated_ButEncoded()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "not an email&prompt=none");
+
+            result.Should().BeOfType<RedirectResult>().Subject.Url
+                .Should().EndWith("&login_hint=not%20an%20email%26prompt%3Dnone");
+        }
+
+        [Fact]
+        public async Task C17_AValidationErrorRedirect_NeverCarriesTheHint()
+        {
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com", scope: "profile");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().Contain("error=invalid_request").And.NotContain("login_hint").And.NotContain("selisegroup");
+        }
+
+        [Fact]
+        public async Task C17_AnUnregisteredRedirectUri_ErrorRedirect_NeverCarriesTheHint()
+        {
+            ClientExists();
+
+            var result = await AuthorizeWithHint(_endpoint, "jdoe@selisegroup.com", redirect_uri: "https://evil.example.com/cb");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().Contain("error=invalid_request").And.NotContain("login_hint");
+        }
+
+        [Fact]
+        public async Task C21_TheUnauthenticatedRedirectsLogLine_MasksTheHint()
+        {
+            ClientExists();
+            var (endpoint, logger) = EndpointWithCapturedLog();
+
+            await AuthorizeWithHint(endpoint, "jdoe.private@selisegroup.com");
+
+            logger.Entries.Should().Contain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Debug
+                && e.Message == "Authorization request for client-1 carries a login hint ***@selisegroup.com");
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text => text.Should().NotContain("jdoe.private"));
+        }
     }
 }

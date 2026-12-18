@@ -143,7 +143,11 @@ describe("useOidcUiConfig", () => {
       ...OIDC_UI_TEMPLATE_FIXTURE,
       pages: {
         ...OIDC_UI_TEMPLATE_FIXTURE.pages,
-        signup: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.signup, heading: "Create Your KLAX Account", emailSentSubtitle: null },
+        signup: {
+          ...OIDC_UI_TEMPLATE_FIXTURE.pages.signup,
+          heading: "Create Your KLAX Account",
+          emailSentSubtitle: null,
+        },
         forgotPassword: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.forgotPassword, successSubtitle: null },
       },
     };
@@ -156,8 +160,46 @@ describe("useOidcUiConfig", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     const pages = result.current.data.template!.pages;
     expect(pages.signup.heading).toBe("Create Your KLAX Account");
-    expect(pages.signup.emailSentSubtitle).toBe(DEFAULT_OIDC_UI_TEMPLATE.pages.signup.emailSentSubtitle);
-    expect(pages.forgotPassword.successSubtitle).toBe(DEFAULT_OIDC_UI_TEMPLATE.pages.forgotPassword.successSubtitle);
+    expect(pages.signup.emailSentSubtitle).toBe(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.signup.emailSentSubtitle,
+    );
+    expect(pages.forgotPassword.successSubtitle).toBe(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.forgotPassword.successSubtitle,
+    );
+  });
+
+  it("H11, H12: keeps saved email-first texts and fills a missing page or null fields (blocks-iam#754)", async () => {
+    const { emailFirst: _omitted, ...pagesWithoutEmailFirst } = OIDC_UI_TEMPLATE_FIXTURE.pages;
+    vi.mocked(http.get).mockResolvedValueOnce({
+      captcha: null,
+      template: { ...OIDC_UI_TEMPLATE_FIXTURE, pages: pagesWithoutEmailFirst },
+    });
+    const missing = renderHook(() => useOidcUiConfig("tenant-ef-missing"), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(missing.result.current.isSuccess).toBe(true));
+    expect(missing.result.current.data.template!.pages.emailFirst).toEqual(
+      DEFAULT_OIDC_UI_TEMPLATE.pages.emailFirst,
+    );
+
+    vi.mocked(http.get).mockResolvedValueOnce({
+      captcha: null,
+      template: {
+        ...OIDC_UI_TEMPLATE_FIXTURE,
+        pages: {
+          ...OIDC_UI_TEMPLATE_FIXTURE.pages,
+          emailFirst: { ...OIDC_UI_TEMPLATE_FIXTURE.pages.emailFirst, heading: null },
+        },
+      },
+    });
+    const partial = renderHook(() => useOidcUiConfig("tenant-ef-partial"), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(partial.result.current.isSuccess).toBe(true));
+    const emailFirst = partial.result.current.data.template!.pages.emailFirst;
+    expect(emailFirst.heading).toBe("Sign in");
+    expect(emailFirst.continueButton).toBe("Next step");
+    expect(emailFirst.redirectingMessage).toBe("Off to {provider} now");
   });
 
   it("uses the template returned by the public endpoint", async () => {

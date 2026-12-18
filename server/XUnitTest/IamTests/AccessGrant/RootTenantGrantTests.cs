@@ -14,7 +14,9 @@ namespace XUnitTest.IamTests.AccessGrant
     /// console user used to be the system user there and no rule applied: any console user could
     /// give themselves the platform admin role. A signed-in user or a client credential calling root
     /// over the API now follows the rules, and only a top user (or top credential) stands in for the
-    /// system user. Everything else -- customer projects, workers, platform calls -- is unchanged.
+    /// system user. Workers and platform calls are unchanged. Customer projects follow the same rules
+    /// since 2026-12-17 (<see cref="ProjectDefaultOrganizationGrantTests"/>), except the console acting
+    /// on a project.
     /// </summary>
     /// <remarks>
     /// The tree is the one Blocks Cloud uses: <c>platformadmin</c> at the top, <c>consoleuser</c>
@@ -88,7 +90,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeFalse();
-            caller.IsRootTenantUser.Should().BeTrue();
+            caller.IsTenantWideCaller.Should().BeTrue();
             caller.UserId.Should().Be("user-1");
             caller.OrganizationId.Should().Be(Default);
         }
@@ -110,7 +112,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = service.CurrentCaller();
 
             caller.IsSystem.Should().BeFalse();
-            caller.IsRootTenantUser.Should().BeTrue();
+            caller.IsTenantWideCaller.Should().BeTrue();
             caller.ClientId.Should().BeEmpty();
             (await MayChangeAccessAsync("user-1", ConsoleUser, Admin)).Should().BeFalse();
         }
@@ -124,7 +126,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeTrue();
-            caller.IsRootTenantUser.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeFalse();
         }
 
         [Fact]
@@ -138,7 +140,7 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public void ACustomerProjectsDefaultOrganizationIsStillTheSystemUser()
+        public void TheConsoleActingOnACustomerProjectIsStillTheSystemUser()
         {
             UseRootTenant(false);
             SignIn("user-1", impersonated: true);
@@ -146,7 +148,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeTrue();
-            caller.IsRootTenantUser.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeFalse();
         }
 
         [Fact]
@@ -185,7 +187,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeFalse();
-            caller.IsRootTenantUser.Should().BeTrue();
+            caller.IsTenantWideCaller.Should().BeTrue();
             caller.ClientId.Should().Be("client-1");
             caller.UserId.Should().BeEmpty();
         }
@@ -200,12 +202,15 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public void ACustomerProjectsDefaultOrganizationClientIsStillTheSystemUser()
+        public void ACustomerProjectsDefaultOrganizationClientFollowsTheRulesToo()
         {
             UseRootTenant(false);
             AccessGrantTestKit.SignInClient("client-1", Default);
 
-            _kit.Service().CurrentCaller().IsSystem.Should().BeTrue();
+            var caller = _kit.Service().CurrentCaller();
+
+            caller.IsSystem.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeTrue();
         }
 
         [Theory]
@@ -415,10 +420,12 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task OutsideRootTheSystemOnlyActionsAreUnchanged()
+        public async Task TheConsoleActingOnAProjectKeepsTheSystemOnlyActions()
         {
+            // A project member calling over the API follows the rules since 2026-12-17
+            // (ProjectDefaultOrganizationGrantTests); the console acting on the project is unchanged.
             UseRootTenant(false);
-            SignIn("user-1");
+            SignIn("user-1", impersonated: true);
 
             (await _kit.Service().AuthorizeSystemOnlyAsync("signup-settings")).Should().BeTrue();
         }
@@ -451,10 +458,10 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task AccountStatusOutsideRootIsUnchanged()
+        public async Task TheConsoleActingOnAProjectKeepsAccountStatus()
         {
             UseRootTenant(false);
-            SignIn("user-1");
+            SignIn("user-1", impersonated: true);
 
             (await _kit.Service().AuthorizeAccountStatusChangeAsync("user-2")).Should().BeTrue();
         }
@@ -515,11 +522,11 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task ThePermissionGuardDoesNothingOutsideRoot()
+        public async Task ThePermissionGuardDoesNothingForTheConsoleActingOnAProject()
         {
             RemovePermission(AccessGrantRules.MutateRolesPermission);
             UseRootTenant(false);
-            SignIn("admin-1");
+            SignIn("admin-1", impersonated: true);
 
             (await _kit.Service().AuthorizePermissionChangeAsync(StoredPermission(UserPermissions.ManageUserRoles), archived: true))
                 .Should().BeTrue();

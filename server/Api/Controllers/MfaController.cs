@@ -56,6 +56,7 @@ public class MfaController : ControllerBase
 
     [HttpGet("config")]
     [ProtectedEndPoint("blocks-iam::iam::mfa-configs")]
+    [RootConsoleApi]
     public async Task<IActionResult> GetMfaConfig()
     {
         var config = await _mfaConfigurationService.GetAsync() ?? new Configuration { UserMfaType = new List<UserMfaType>() };
@@ -97,6 +98,7 @@ public class MfaController : ControllerBase
     // solely on GetCurrentUserId(); no admin config scope is required.
     [HttpPost("totp/setup")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> SetupTotp()
     {
         var userId = GetCurrentUserId();
@@ -121,6 +123,7 @@ public class MfaController : ControllerBase
     // Self-service: a user verifies their own TOTP enrollment. Own-identity enforced via GetCurrentUserId().
     [HttpPost("totp/verify-setup")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> VerifyTotpSetup([FromBody] VerifyTotpSetupRequest request)
     {
         var userId = GetCurrentUserId();
@@ -168,6 +171,7 @@ public class MfaController : ControllerBase
 
     [HttpPost("generate")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> GenerateOtp([FromBody] GenerateOtpRequest? request)
     {
         var userId = GetCurrentUserId();
@@ -223,6 +227,7 @@ public class MfaController : ControllerBase
 
     [HttpPost("verify")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpApiRequest request)
     {
         if (request == null
@@ -370,6 +375,7 @@ public class MfaController : ControllerBase
     // the password and a fresh code of the current method are required as well.
     [HttpPost("disable")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> DisableMfa([FromBody] MfaDisableRequest? request)
     {
         var userId = GetCurrentUserId();

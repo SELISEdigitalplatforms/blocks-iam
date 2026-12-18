@@ -25,6 +25,8 @@ var messageConfiguration = IdpConstants.GetMessageConfiguration(secret.MessageCo
 messageConfiguration.ServiceName = serviceName;
 ApplicationConfigurations.ConfigureServices(builder.Services, messageConfiguration);
 builder.Configuration.AddKeyValueConfiguration(secret, "blocks-secret-iam");
+// Root tenant guard mode from the key-value store document or appsettings; a pod environment variable still wins.
+RootTenantGuardModeSetting.Apply(builder.Configuration);
 builder.Services.Configure<FormOptions>(options =>
 {
     options.MultipartBodyLengthLimit = 15 * 1024 * 1024; // 15 MB

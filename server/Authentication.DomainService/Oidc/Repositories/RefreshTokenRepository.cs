@@ -5,6 +5,7 @@ using Authentication.DomainService.Entities;
 using Authentication.DomainService.Services;
 using Idp.DomainService.Oidc.Contracts;
 using Microsoft.Extensions.Logging;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Authentication.DomainService.Oidc.Repositories
@@ -58,7 +59,7 @@ namespace Authentication.DomainService.Oidc.Repositories
 
             var collection = GetDatabase().GetCollection<RefreshTokenModel>("IdpRefreshTokens");
             await _dataAccess.InsertOneAsync(collection, IamSchemas.RefreshTokenModel, token, "RefreshTokenRepository.CreateAsync");
-            _logger.LogInformation("Refresh token created for user {UserId}, client {ClientId}, session {SessionId}", token.UserId, token.ClientId, token.SessionId);
+            _logger.LogInformation("Refresh token created for user {UserId}, client {ClientId}, session {SessionFingerprint}", token.UserId, token.ClientId, SecretLogMask.Fingerprint(token.SessionId));
             return token.TokenId;
         }
 

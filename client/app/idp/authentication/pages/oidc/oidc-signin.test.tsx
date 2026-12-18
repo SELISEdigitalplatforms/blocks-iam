@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
@@ -158,18 +158,21 @@ describe("OIDCSignin", () => {
       },
     };
     renderAt("/oidc/login?client_id=client-1&redirect_uri=https://app/cb");
-    expect(h.shellProps).toEqual(expect.objectContaining({
-      showAnimationPanel: false,
-      heading: "Welcome to Acme",
-      logoUrlLight: "https://example.test/logo-light.svg",
-      logoUrlDark: "https://example.test/logo-dark.svg",
-      brandName: "Acme",
-      theme: OIDC_UI_TEMPLATE_FIXTURE.theme,
-    }));
+    expect(h.shellProps).toEqual(
+      expect.objectContaining({
+        showAnimationPanel: false,
+        heading: "Welcome to Acme",
+        logoUrlLight: "https://example.test/logo-light.svg",
+        logoUrlDark: "https://example.test/logo-dark.svg",
+        brandName: "Acme",
+        theme: OIDC_UI_TEMPLATE_FIXTURE.theme,
+      }),
+    );
   });
 
   describe("loading the page's configuration", () => {
-    const LOGIN_URL = "/oidc/login?client_id=client-1&redirect_uri=https://app/cb&tenant_id=tenant-1";
+    const LOGIN_URL =
+      "/oidc/login?client_id=client-1&redirect_uri=https://app/cb&tenant_id=tenant-1";
 
     beforeEach(() => {
       setPath("/oidc/login");
@@ -251,6 +254,37 @@ describe("OIDCSignin", () => {
       expect(h.formProps).toEqual(expect.objectContaining({ autoStartSingleProvider: false }));
     });
 
+    it("passes the login_hint from the URL to the form (blocks-iam#754, rule 8)", () => {
+      renderAt(`${LOGIN_URL}&login_hint=rafi%40selisegroup.com`);
+      expect(h.formProps).toEqual(expect.objectContaining({ loginHint: "rafi@selisegroup.com" }));
+    });
+
+    it("passes no login_hint when the URL has none (blocks-iam#754)", () => {
+      renderAt(LOGIN_URL);
+      expect(h.formProps).toEqual(expect.objectContaining({ loginHint: undefined }));
+    });
+
+    it("passes no login_hint on a return trip that carries a provider code (blocks-iam#754)", async () => {
+      h.signinBySSO.mockRejectedValue(new Error("expired"));
+      renderAt(`${LOGIN_URL}&login_hint=rafi%40selisegroup.com&code=abc&state=xyz`);
+      await waitFor(() => expect(h.formProps).not.toBeNull());
+      expect(h.formProps).toEqual(expect.objectContaining({ loginHint: undefined }));
+    });
+
+    it("shows the email step's heading for its view, and the login heading again without one (§4.2)", () => {
+      renderAt(LOGIN_URL);
+      expect(h.shellProps).toEqual(
+        expect.objectContaining({ heading: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE.pages.login.heading }),
+      );
+      const onHeadingChange = h.formProps!.onHeadingChange as (heading?: string) => void;
+      act(() => onHeadingChange("Choose how to sign in"));
+      expect(h.shellProps).toEqual(expect.objectContaining({ heading: "Choose how to sign in" }));
+      act(() => onHeadingChange(undefined));
+      expect(h.shellProps).toEqual(
+        expect.objectContaining({ heading: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE.pages.login.heading }),
+      );
+    });
+
     it("does not ask for them outside the sign-in form flow", () => {
       setPath("/oidc/callback");
       renderAt("/oidc/callback?error=denied");
@@ -319,16 +353,16 @@ describe("OIDCSignin", () => {
     renderAt("/oidc/callback?code=abc&state=xyz");
 
     // Loader while activating.
-    await waitFor(() => expect(h.signinBySSO).toHaveBeenCalledWith({
-      code: "abc",
-      state: "xyz",
-      clientId: "client-1",
-    }));
+    await waitFor(() =>
+      expect(h.signinBySSO).toHaveBeenCalledWith({
+        code: "abc",
+        state: "xyz",
+        clientId: "client-1",
+      }),
+    );
     expect(h.setAuthenticated).toHaveBeenCalled();
     await waitFor(() =>
-      expect(h.navigate).toHaveBeenCalledWith(
-        expect.stringContaining("/oidc/permission?"),
-      ),
+      expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining("/oidc/permission?")),
     );
   });
 
@@ -354,9 +388,7 @@ describe("OIDCSignin", () => {
     h.signinBySSO.mockResolvedValue({ redirect_url: "https://done.example.com" });
     renderAt("/oidc/callback?code=abc&state=xyz");
 
-    await waitFor(() =>
-      expect(window.location.href).toBe("https://done.example.com"),
-    );
+    await waitFor(() => expect(window.location.href).toBe("https://done.example.com"));
   });
 
   it("shows an error toast when social sign-in fails", async () => {

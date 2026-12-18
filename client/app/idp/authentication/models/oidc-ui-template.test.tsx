@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DEFAULT_OIDC_UI_TEMPLATE, normalizeOidcUiTemplate, type IOidcUiTemplate } from "./oidc-ui-template";
+import {
+  DEFAULT_OIDC_UI_TEMPLATE,
+  normalizeOidcUiTemplate,
+  type IOidcUiTemplate,
+} from "./oidc-ui-template";
 import { useOidcUiConfig } from "../hooks/use-oidc-ui-config";
 
 const h = vi.hoisted(() => ({ get: vi.fn() }));
@@ -15,8 +19,12 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
 
 describe("OIDC layout defaults", () => {
   it.each([undefined, null, {}, { showAnimationPanel: undefined }, { showAnimationPanel: null }])(
-    "defaults legacy layout %j to visible", (layout) => {
-      const input = { branding: { brandName: "Legacy tenant" }, layout } as unknown as IOidcUiTemplate;
+    "defaults legacy layout %j to visible",
+    (layout) => {
+      const input = {
+        branding: { brandName: "Legacy tenant" },
+        layout,
+      } as unknown as IOidcUiTemplate;
       const normalized = normalizeOidcUiTemplate(input);
       expect(normalized.layout.showAnimationPanel).toBe(true);
       expect(normalized.branding.brandName).toBe("Legacy tenant");
@@ -24,14 +32,21 @@ describe("OIDC layout defaults", () => {
   );
 
   it.each([true, false])("preserves the explicit value %s", (showAnimationPanel) => {
-    const normalized = normalizeOidcUiTemplate({ ...DEFAULT_OIDC_UI_TEMPLATE, layout: { showAnimationPanel } });
+    const normalized = normalizeOidcUiTemplate({
+      ...DEFAULT_OIDC_UI_TEMPLATE,
+      layout: { showAnimationPanel },
+    });
     expect(normalized.layout.showAnimationPanel).toBe(showAnimationPanel);
     expect(DEFAULT_OIDC_UI_TEMPLATE.layout.showAnimationPanel).toBe(true);
   });
 
   it("keeps the panel visible while configuration loads and when no template is stored", async () => {
     let resolve!: (value: unknown) => void;
-    h.get.mockReturnValue(new Promise(value => { resolve = value; }));
+    h.get.mockReturnValue(
+      new Promise((value) => {
+        resolve = value;
+      }),
+    );
     const { result } = renderHook(() => useOidcUiConfig("layout-loading"), { wrapper });
     expect(result.current.data.template!.layout.showAnimationPanel).toBe(true);
     resolve({ captcha: null, template: null });
@@ -44,5 +59,61 @@ describe("OIDC layout defaults", () => {
     const { result } = renderHook(() => useOidcUiConfig("layout-failure"), { wrapper });
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.data.template!.layout.showAnimationPanel).toBe(true);
+  });
+});
+
+describe("Email-first page (blocks-iam#754, §6.5, H11, H12)", () => {
+  const ENGLISH_DEFAULTS = {
+    heading: "Sign in",
+    emailLabel: "Email",
+    continueButton: "Continue",
+    providerChoiceHeading: "Choose how to sign in",
+    redirectingMessage: "Taking you to {provider}\u2026",
+    signInAnotherWayLink: "Sign in another way",
+    useDifferentEmailLink: "Use a different email",
+    noMatchMessage: "We couldn't find a company sign-in for this email. Choose how to sign in.",
+  };
+
+  it("the built-in texts are the spec's English defaults from iam.shared", () => {
+    expect(DEFAULT_OIDC_UI_TEMPLATE.pages.emailFirst).toEqual(ENGLISH_DEFAULTS);
+  });
+
+  it.each([undefined, null, {}])("fills a missing page (%j) with the defaults", (emailFirst) => {
+    const input = {
+      ...DEFAULT_OIDC_UI_TEMPLATE,
+      pages: { ...DEFAULT_OIDC_UI_TEMPLATE.pages, emailFirst },
+    } as unknown as IOidcUiTemplate;
+    expect(normalizeOidcUiTemplate(input).pages.emailFirst).toEqual(ENGLISH_DEFAULTS);
+  });
+
+  it("keeps saved texts and fills missing or null fields one by one", () => {
+    const input = {
+      ...DEFAULT_OIDC_UI_TEMPLATE,
+      pages: {
+        ...DEFAULT_OIDC_UI_TEMPLATE.pages,
+        emailFirst: {
+          heading: "Welcome back",
+          continueButton: null,
+          redirectingMessage: "Off to {provider}",
+        },
+      },
+    } as unknown as IOidcUiTemplate;
+    const emailFirst = normalizeOidcUiTemplate(input).pages.emailFirst;
+    expect(emailFirst).toEqual({
+      ...ENGLISH_DEFAULTS,
+      heading: "Welcome back",
+      redirectingMessage: "Off to {provider}",
+    });
+  });
+
+  it("a template saved without the page keeps its other pages as saved", () => {
+    const { emailFirst: _omitted, ...pages } = DEFAULT_OIDC_UI_TEMPLATE.pages;
+    const input = {
+      ...DEFAULT_OIDC_UI_TEMPLATE,
+      pages: { ...pages, login: { ...pages.login, heading: "Saved login heading" } },
+    } as unknown as IOidcUiTemplate;
+    const normalized = normalizeOidcUiTemplate(input);
+    expect(normalized.pages.login.heading).toBe("Saved login heading");
+    expect(normalized.pages.emailFirst).toEqual(ENGLISH_DEFAULTS);
   });
 });
