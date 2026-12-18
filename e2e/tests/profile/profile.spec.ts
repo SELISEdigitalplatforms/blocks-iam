@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { test, expect } from "../../support/test-base";
 import { ensureAuthenticated } from "../../support/login-helper";
 import { e2eCredentials } from "../../support/env";
@@ -31,6 +31,16 @@ const revertPasswordIfChanged = async (page: Page) => {
   }
   currentPassword = ORIGINAL_PASSWORD;
   passwordMayHaveChanged = false;
+};
+
+/** Lets a gated request through. A request the step's own page.reload() cancelled while it
+ *  waited at the gate is already handled by then; only that error is ignored, any other rethrows. */
+const continueUnlessCancelled = async (route: Route) => {
+  try {
+    await route.continue();
+  } catch (error) {
+    if (!/Route is already handled/.test(String(error))) throw error;
+  }
 };
 
 /** MFA Cancel is a DialogTrigger inside an open dialog: the click unmounts
@@ -75,7 +85,7 @@ test.describe("profile", () => {
       });
       await page.route("**/api/**user**", async (route) => {
         await responseGate;
-        await route.continue();
+        await continueUnlessCancelled(route);
       });
       await page.reload();
 
@@ -238,7 +248,7 @@ test.describe("profile", () => {
       });
       await page.route("**/api/**mfa**config**", async (route) => {
         await responseGate;
-        await route.continue();
+        await continueUnlessCancelled(route);
       });
       await page.reload();
 
@@ -638,7 +648,7 @@ test.describe("profile", () => {
       });
       await page.route("**/api/**session**", async (route) => {
         await responseGate;
-        await route.continue();
+        await continueUnlessCancelled(route);
       });
 
       // The Sessions tab was already visited earlier ("Selected tab is
@@ -858,7 +868,7 @@ test.describe("profile", () => {
       });
       await page.route("**/api/**activit**", async (route) => {
         await responseGate;
-        await route.continue();
+        await continueUnlessCancelled(route);
       });
 
       await page.getByRole("tab", { name: "History" }).click({ timeout: 60000 });
