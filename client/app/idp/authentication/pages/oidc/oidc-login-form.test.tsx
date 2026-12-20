@@ -651,7 +651,9 @@ describe("OidcLoginForm", () => {
   it("asks for the options of this application", async () => {
     const { useGetLoginOptions } = await import("@blocks-idp/authentication/hooks/use-auth");
     renderForm();
-    expect(useGetLoginOptions).toHaveBeenCalledWith(expect.anything(), true, expect.any(String));
+    expect(useGetLoginOptions).toHaveBeenCalledWith(expect.anything(), true, expect.any(String), {
+      retryOnMount: false,
+    });
   });
 
   it("hides the password form when the application allows social only", () => {
