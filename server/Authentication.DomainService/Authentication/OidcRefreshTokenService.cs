@@ -37,6 +37,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IAuthenticationService _authenticationService;
         private readonly IRefreshTokenRepository _refreshTokenRepository;
         private readonly IRefreshSessionResolver _refreshSessionResolver;
+        private readonly IOidcClientSecretResolver _clientSecrets;
         private readonly ILogger<OidcRefreshTokenService> _logger;
 
         public OidcRefreshTokenService(
@@ -46,6 +47,7 @@ namespace Authentication.DomainService.Authentication
             IAuthenticationService authenticationService,
             IRefreshTokenRepository refreshTokenRepository,
             IRefreshSessionResolver refreshSessionResolver,
+            IOidcClientSecretResolver clientSecrets,
             ILogger<OidcRefreshTokenService> logger)
         {
             _authenticationRepository = authenticationRepository;
@@ -54,6 +56,7 @@ namespace Authentication.DomainService.Authentication
             _authenticationService = authenticationService;
             _refreshTokenRepository = refreshTokenRepository;
             _refreshSessionResolver = refreshSessionResolver;
+            _clientSecrets = clientSecrets;
             _logger = logger;
         }
 
@@ -71,10 +74,23 @@ namespace Authentication.DomainService.Authentication
                 return new BadRequestObjectResult(new { error = "invalid_client", error_description = "client not found" });
             }
 
-            var refreshToken = await ResolveRefreshTokenFromRequestAsync(client, request);
+            var (refreshToken, fromCookie) = await ResolveRefreshTokenFromRequestAsync(client, request);
             if (string.IsNullOrWhiteSpace(refreshToken))
             {
                 return new BadRequestObjectResult(new { error = "invalid_request", error_description = "refresh token not found" });
+            }
+
+            // A confidential client presenting the refresh token in the body must prove it is the client
+            // (RFC 6749 6, 3.2.1); otherwise a leaked token plus the public client_id was enough to rotate
+            // it (pentest 641). A token read from the client's own HttpOnly cookie on its domain is
+            // exempt: browser apps refresh that way and hold no secret.
+            if (!fromCookie)
+            {
+                var clientAuthError = await AuthenticateClientAsync(client, request);
+                if (clientAuthError != null)
+                {
+                    return clientAuthError;
+                }
             }
 
             var (validation, configuration, tokenCache, user) = await ValidateRefreshTokenAsync(refreshToken);
@@ -170,11 +186,49 @@ namespace Authentication.DomainService.Authentication
             return BuildRefreshTokenResponse(client, response, request);
         }
 
-        private async Task<string> ResolveRefreshTokenFromRequestAsync(OidcClientRegistration client, HttpRequest request)
+        private async Task<IActionResult?> AuthenticateClientAsync(OidcClientRegistration client, HttpRequest request)
+        {
+            if (!OidcClientValidator.RequiresClientAuthentication(client))
+            {
+                return null;
+            }
+
+            var clientSecret = request.Form["client_secret"].ToString();
+            if (string.IsNullOrWhiteSpace(clientSecret))
+            {
+                OidcRedirectUrlBuilder.TryReadBasicClientAuthentication(request, out var basicClientId, out var basicSecret);
+                if (string.Equals(basicClientId, client.ClientId, StringComparison.Ordinal))
+                {
+                    clientSecret = basicSecret;
+                }
+            }
+
+            switch (await _clientSecrets.CheckSecretAsync(client, clientSecret))
+            {
+                case OidcClientSecretCheck.Unavailable:
+                    return new ObjectResult(new
+                    {
+                        error = OidcClientSecretResolverExtensions.UnavailableError,
+                        error_description = OidcClientSecretResolverExtensions.UnavailableDescription
+                    })
+                    { StatusCode = StatusCodes.Status503ServiceUnavailable };
+                case OidcClientSecretCheck.DoesNotMatch:
+                    _logger.LogWarning("Refresh refused: client authentication failed for confidential client {ClientId}", client.ClientId);
+                    return new UnauthorizedObjectResult(new { error = "invalid_client", error_description = "invalid client authentication" });
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// The refresh token, and whether it came from the client's HttpOnly cookie (true) or the
+        /// request body (false).
+        /// </summary>
+        private async Task<(string Token, bool FromCookie)> ResolveRefreshTokenFromRequestAsync(OidcClientRegistration client, HttpRequest request)
         {
             if (!client.UseTokensCookie)
             {
-                return request.Form["refresh_token"].ToString();
+                return (request.Form["refresh_token"].ToString(), false);
             }
 
             var bc = BlocksContext.GetContext();
@@ -186,17 +240,17 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(cookieKey))
             {
-                return request.Form["refresh_token"].ToString();
+                return (request.Form["refresh_token"].ToString(), false);
             }
 
             var cookieToken = request.HttpContext.Request.Cookies[cookieKey];
             if (!string.IsNullOrWhiteSpace(cookieToken))
             {
-                return cookieToken;
+                return (cookieToken, true);
             }
 
             // For API/postman callers (or unresolved domain), accept body token as runtime fallback.
-            return request.Form["refresh_token"].ToString();
+            return (request.Form["refresh_token"].ToString(), false);
         }
 
         private async Task<(IActionResult? Error, IdentityConfiguration? Configuration, RefreshTokenCache? TokenCache, User? User)> ValidateRefreshTokenAsync(string refreshToken)
