@@ -72,6 +72,16 @@ namespace Authentication.DomainService.Authentication
                 return DeviceEndpointErrors.InvalidGrant("device_code and client_id are required");
             }
 
+            // The client is authenticated before the device code is looked at (RFC 6749 3.2.1, 5.2): an
+            // unknown, inactive or non-device client, or a confidential client with a wrong secret, is
+            // invalid_client whatever device_code it sends. Looking the code up first answered a bogus
+            // client_id with invalid_grant, as if the client had been accepted (pentest 691/641).
+            var clientError = await AuthenticateClientAsync(clientId, clientSecret);
+            if (clientError != null)
+            {
+                return clientError;
+            }
+
             var hash = _codeGenerator.HashDeviceCode(deviceCode);
             var entity = await _repository.GetByDeviceCodeHashAsync(hash, ct);
             if (entity == null)
@@ -85,10 +95,10 @@ namespace Authentication.DomainService.Authentication
                 return DeviceEndpointErrors.InvalidGrant("client_id does not match device_code");
             }
 
-            var preconditionError = await ValidateClientAndTenantAsync(entity, clientSecret, request);
-            if (preconditionError != null)
+            var tenantError = CheckTenant(entity, request);
+            if (tenantError != null)
             {
-                return preconditionError;
+                return tenantError;
             }
 
             switch (entity.Status)
@@ -132,9 +142,9 @@ namespace Authentication.DomainService.Authentication
             return (clientId, clientSecret);
         }
 
-        private async Task<IActionResult?> ValidateClientAndTenantAsync(DeviceAuthorizationRequestModel entity, string clientSecret, HttpRequest request)
+        private async Task<IActionResult?> AuthenticateClientAsync(string clientId, string clientSecret)
         {
-            var client = await _authenticationRepository.GetOidcClientRegistrationAsync(entity.ClientId);
+            var client = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
             if (!OidcClientValidator.IsGrantAllowed(client, GrantTypes.DeviceCode))
             {
                 return DeviceEndpointErrors.InvalidClient("client is not authorized for the device_code grant");
@@ -151,6 +161,11 @@ namespace Authentication.DomainService.Authentication
                 }
             }
 
+            return null;
+        }
+
+        private IActionResult? CheckTenant(DeviceAuthorizationRequestModel entity, HttpRequest request)
+        {
             var cookieTenantId = ResolveTenantIdFromRequest(request);
             if (!string.IsNullOrWhiteSpace(cookieTenantId)
                 && !string.Equals(cookieTenantId, entity.TenantId, StringComparison.OrdinalIgnoreCase))

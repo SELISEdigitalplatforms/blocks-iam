@@ -29,6 +29,7 @@ namespace XUnitTest.Auth.Oidc
         private readonly Mock<IAuthenticationService> _authService = new();
         private readonly Mock<IRefreshTokenRepository> _refreshTokenRepo = new();
         private readonly Mock<IRefreshSessionResolver> _sessionResolver = new();
+        private Mock<Blocks.Secrets.ISecretService>? _oidcSecrets;
 
         // Inner (real) RefreshTokenAuthenticationService dependencies.
         private readonly Mock<IJwtAccessTokenProvider> _innerJwt = new();
@@ -64,7 +65,7 @@ namespace XUnitTest.Auth.Oidc
             new(NullLogger<RefreshTokenAuthenticationService>.Instance, _innerJwt.Object, _innerTenants.Object, _innerTokenMgr.Object, _innerAuthRepo.Object);
 
         private OidcRefreshTokenService Create() =>
-            new(_authRepo.Object, _tenants.Object, BuildInner(), _authService.Object, _refreshTokenRepo.Object, _sessionResolver.Object, NullLogger<OidcRefreshTokenService>.Instance);
+            new(_authRepo.Object, _tenants.Object, BuildInner(), _authService.Object, _refreshTokenRepo.Object, _sessionResolver.Object, XUnitTest.TestDoubles.OidcClientSecretTestDoubles.Resolver(_oidcSecrets), NullLogger<OidcRefreshTokenService>.Instance);
 
         private static HttpRequest MakeRequest(Dictionary<string, string>? form = null)
         {
@@ -127,6 +128,108 @@ namespace XUnitTest.Auth.Oidc
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             bad.Value.Should().BeEquivalentTo(new { error = "invalid_request", error_description = "refresh token not found" });
+        }
+
+        // ---------- client authentication (pentest 641) ----------
+
+        private static OidcClientRegistration ConfidentialClient(bool useTokensCookie = false) => new()
+        {
+            ClientId = "c1",
+            ClientSecret = "secret-1",
+            ClientType = "confidential",
+            TokenEndpointAuthMethod = "client_secret_post",
+            UseTokensCookie = useTokensCookie
+        };
+
+        [Fact]
+        public async Task Rotate_ConfidentialClient_BodyTokenWithoutSecret_ReturnsInvalidClient()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient());
+
+            var result = await Create().RotateAsync(MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1" }));
+
+            var unauthorized = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            unauthorized.Value.Should().BeEquivalentTo(new { error = "invalid_client", error_description = "invalid client authentication" });
+            _sessionResolver.Verify(r => r.ResolveRefreshSessionAsync(It.IsAny<string>(), It.IsAny<IdentityConfiguration>(), It.IsAny<bool>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Rotate_ConfidentialClient_BodyTokenWithWrongSecret_ReturnsInvalidClient()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient());
+
+            var result = await Create().RotateAsync(MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1", ["client_secret"] = "wrong" }));
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+        }
+
+        [Fact]
+        public async Task Rotate_ConfidentialClient_BodyTokenWithSecret_PassesClientAuthentication()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient());
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
+
+            var result = await Create().RotateAsync(MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1", ["client_secret"] = "secret-1" }));
+
+            // Past client authentication: the next check (auth configuration) answers.
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = OAuthError.AuthConfigMissing });
+        }
+
+        [Fact]
+        public async Task Rotate_ConfidentialClient_BasicAuthSecret_PassesClientAuthentication()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient());
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
+            var request = MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1" });
+            request.Headers.Authorization = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("c1:secret-1"));
+
+            var result = await Create().RotateAsync(request);
+
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = OAuthError.AuthConfigMissing });
+        }
+
+        [Fact]
+        public async Task Rotate_PublicClient_BodyTokenWithoutSecret_PassesClientAuthentication()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1"))
+                .ReturnsAsync(new OidcClientRegistration { ClientId = "c1", ClientType = "public", TokenEndpointAuthMethod = "none", UseTokensCookie = false });
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
+
+            var result = await Create().RotateAsync(MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1" }));
+
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = OAuthError.AuthConfigMissing });
+        }
+
+        [Fact]
+        public async Task Rotate_ConfidentialCookieClient_CookieTokenWithoutSecret_PassesClientAuthentication()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient(useTokensCookie: true));
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
+            var tenant = RtaTests.MakeTenant();
+            tenant.Applications = new List<Applications> { new() { Domain = "app.example.com" } };
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(tenant);
+            var request = MakeRequest(new() { ["client_id"] = "c1" });
+            request.Headers.Origin = "https://app.example.com";
+            request.Headers.Cookie = "rt_app.example.com=rt-cookie";
+
+            var result = await Create().RotateAsync(request);
+
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = OAuthError.AuthConfigMissing });
+        }
+
+        [Fact]
+        public async Task Rotate_ConfidentialCookieClient_BodyFallbackWithoutSecret_ReturnsInvalidClient()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialClient(useTokensCookie: true));
+            var tenant = RtaTests.MakeTenant();
+            tenant.Applications = new List<Applications> { new() { Domain = "app.example.com" } };
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(tenant);
+            var request = MakeRequest(new() { ["client_id"] = "c1", ["refresh_token"] = "rt-1" });
+            request.Headers.Origin = "https://app.example.com";
+
+            var result = await Create().RotateAsync(request);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
         }
 
         // ---------- ValidateRefreshTokenAsync branches ----------

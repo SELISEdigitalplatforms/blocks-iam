@@ -91,12 +91,55 @@ namespace XUnitTest.Auth.Oidc
         public async Task ExchangeAsync_ReturnsInvalidGrant_WhenUnknownDeviceCode()
         {
             var (svc, repo, _, authRepo) = Build();
+            authRepo.Setup(a => a.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(DeviceClient());
             repo.Setup(r => r.GetByDeviceCodeHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((DeviceAuthorizationRequestModel?)null);
 
             var result = await svc.ExchangeAsync(BuildRequest(DeviceCode, "c1"));
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             bad.Value!.ToString().Should().Contain("invalid_grant");
+        }
+
+        // Pentest 691/641: the client is authenticated before the device code is looked at, so a bogus
+        // client_id is invalid_client (401) whatever device_code it sends.
+        [Fact]
+        public async Task ExchangeAsync_ReturnsInvalidClient_ForUnknownClient_WithoutLookingUpTheDeviceCode()
+        {
+            var (svc, repo, _, authRepo) = Build();
+            authRepo.Setup(a => a.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync((OidcClientRegistration?)null);
+
+            var result = await svc.ExchangeAsync(BuildRequest("bogus-code", "00000000-0000-0000-0000-000000000000"));
+
+            var obj = result.Should().BeOfType<ObjectResult>().Subject;
+            obj.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            obj.Value!.ToString().Should().Contain("invalid_client");
+            repo.Verify(r => r.GetByDeviceCodeHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExchangeAsync_ReturnsInvalidClient_ForNonDeviceClient_WithoutLookingUpTheDeviceCode()
+        {
+            var (svc, repo, _, authRepo) = Build();
+            var webClient = DeviceClient();
+            webClient.IsDeviceFlowClient = false;
+            authRepo.Setup(a => a.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(webClient);
+
+            var result = await svc.ExchangeAsync(BuildRequest("bogus-code", "c1"));
+
+            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            repo.Verify(r => r.GetByDeviceCodeHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExchangeAsync_ReturnsInvalidClient_ForConfidentialClientWithWrongSecret_WithoutLookingUpTheDeviceCode()
+        {
+            var (svc, repo, _, authRepo) = Build();
+            authRepo.Setup(a => a.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(ConfidentialDeviceClient());
+
+            var result = await svc.ExchangeAsync(BuildRequest("bogus-code", "c1", "wrong-secret"));
+
+            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            repo.Verify(r => r.GetByDeviceCodeHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         }
 
         [Fact]

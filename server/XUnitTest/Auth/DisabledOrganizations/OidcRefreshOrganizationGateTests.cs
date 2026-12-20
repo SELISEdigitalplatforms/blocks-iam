@@ -71,7 +71,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
             new(_authRepo.Object, _tenants.Object,
                 new RefreshTokenAuthenticationService(NullLogger<RefreshTokenAuthenticationService>.Instance,
                     DisabledOrganizationsKit.RealProvider(_resources), _tenants.Object, _tokenManager.Object, _authRepo.Object),
-                _authService.Object, _refreshTokenRepo.Object, _sessionResolver.Object, NullLogger<OidcRefreshTokenService>.Instance);
+                _authService.Object, _refreshTokenRepo.Object, _sessionResolver.Object, XUnitTest.TestDoubles.OidcClientSecretTestDoubles.Resolver(), NullLogger<OidcRefreshTokenService>.Instance);
 
         private void Arrange(string? hint, params string[] memberships)
         {
