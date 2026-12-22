@@ -25,15 +25,14 @@ vi.mock("@/components/captcha", () => ({
   Captcha: () => <div data-testid="captcha" />,
 }));
 
-import {
-  CONFIRM_PASSWORD_COPY,
-  InvitationConfirmPassword,
-} from "./invitation-confirm-password";
+import { CONFIRM_PASSWORD_COPY, InvitationConfirmPassword } from "./invitation-confirm-password";
 
 function renderStep(overrides: Partial<{ onSuccess: () => void; onExit: () => void }> = {}) {
   const onSuccess = overrides.onSuccess ?? vi.fn();
   const onExit = overrides.onExit ?? vi.fn();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/oidc/invitation/t1"]}>
@@ -98,7 +97,12 @@ describe("InvitationConfirmPassword", () => {
       { redemptionId: "rid-1", password: "Correct#1", captchaCode: undefined },
       "t1",
     );
-    const keys = JSON.stringify(client.getMutationCache().getAll().map((m) => m.options.mutationKey));
+    const keys = JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.options.mutationKey),
+    );
     expect(keys).not.toContain("Correct#1");
     expect(window.location.href).not.toContain("Correct#1");
   });
@@ -172,7 +176,9 @@ describe("InvitationConfirmPassword", () => {
     authenticate.mockRejectedValue({ errors: { error: "captcha_invalid" } });
     renderStep();
     typeAndSubmit("Correct#1");
-    await waitFor(() => expect(screen.getByText(CONFIRM_PASSWORD_COPY.captchaInvalid)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(CONFIRM_PASSWORD_COPY.captchaInvalid)).toBeInTheDocument(),
+    );
   });
 
   it.each(["invalid_redemption", "invalid_link"])("%s ends the step", async (code) => {
@@ -186,6 +192,8 @@ describe("InvitationConfirmPassword", () => {
     authenticate.mockRejectedValue(new Error("network"));
     renderStep();
     typeAndSubmit("Correct#1");
-    await waitFor(() => expect(screen.getByText(CONFIRM_PASSWORD_COPY.generic)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(CONFIRM_PASSWORD_COPY.generic)).toBeInTheDocument(),
+    );
   });
 });

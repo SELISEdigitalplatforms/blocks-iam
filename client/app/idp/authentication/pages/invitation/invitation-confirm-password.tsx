@@ -52,7 +52,9 @@ export const CONFIRM_PASSWORD_COPY = {
 export type ConfirmPasswordExit = "invalid_redemption" | "invalid_link";
 
 const schema = z.object({
-  password: z.string().min(1, { error: () => tStatic(IAM_INVITATION_MODULE, "CONFIRM_PASSWORD.ENTER_PASSWORD") }),
+  password: z
+    .string()
+    .min(1, { error: () => tStatic(IAM_INVITATION_MODULE, "CONFIRM_PASSWORD.ENTER_PASSWORD") }),
 });
 
 type Values = z.infer<typeof schema>;
@@ -101,7 +103,11 @@ export function InvitationConfirmPassword({
     serverSiteKey || oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
   const captchaType =
     oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
-  const { captcha, code: captchaCode, reset: resetCaptcha } = useCaptcha({
+  const {
+    captcha,
+    code: captchaCode,
+    reset: resetCaptcha,
+  } = useCaptcha({
     siteKey,
     type: captchaType,
     generator: oidcUiConfig?.captcha?.generator,
@@ -218,7 +224,11 @@ export function InvitationConfirmPassword({
         <p className="text-sm" style={{ color: "var(--fg)" }}>
           {CONFIRM_PASSWORD_COPY.body}
         </p>
-        <p className="text-sm font-medium" style={{ color: "var(--fg)" }} data-testid="masked-email">
+        <p
+          className="text-sm font-medium"
+          style={{ color: "var(--fg)" }}
+          data-testid="masked-email"
+        >
           {maskedEmail}
         </p>
         <input
@@ -240,7 +250,11 @@ export function InvitationConfirmPassword({
                   <label htmlFor="invitation-password" className="oidc-sci-fi-label">
                     {t("CONFIRM_PASSWORD.PASSWORD_LABEL")}
                   </label>
-                  <Link to={forgotPasswordUrl} className="oidc-sci-fi-link" style={{ fontSize: "0.75rem" }}>
+                  <Link
+                    to={forgotPasswordUrl}
+                    className="oidc-sci-fi-link"
+                    style={{ fontSize: "0.75rem" }}
+                  >
                     {t("CONFIRM_PASSWORD.FORGOT_PASSWORD")}
                   </Link>
                 </div>
@@ -265,8 +279,18 @@ export function InvitationConfirmPassword({
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2"
-                      style={{ color: "var(--muted)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                      aria-label={showPassword ? t("CONFIRM_PASSWORD.HIDE_PASSWORD") : t("CONFIRM_PASSWORD.SHOW_PASSWORD")}
+                      style={{
+                        color: "var(--muted)",
+                        background: "none",
+                        border: "none",
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                      aria-label={
+                        showPassword
+                          ? t("CONFIRM_PASSWORD.HIDE_PASSWORD")
+                          : t("CONFIRM_PASSWORD.SHOW_PASSWORD")
+                      }
                     >
                       {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
@@ -281,7 +305,13 @@ export function InvitationConfirmPassword({
         {captchaRequired && <Captcha {...captcha} />}
 
         {serverError && (
-          <p id={errorId} role="alert" aria-live="assertive" className="text-sm" style={{ color: "var(--danger)" }}>
+          <p
+            id={errorId}
+            role="alert"
+            aria-live="assertive"
+            className="text-sm"
+            style={{ color: "var(--danger)" }}
+          >
             {serverError}
           </p>
         )}

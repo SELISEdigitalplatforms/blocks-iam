@@ -193,7 +193,10 @@ export const OidcLoginForm = ({
     clientId,
     LOGIN_PAGE_QUERY_OPTIONS,
   );
-  const { data: oidcUiConfig, captchaEnabled } = useOidcUiConfig(tenantId, LOGIN_PAGE_QUERY_OPTIONS);
+  const { data: oidcUiConfig, captchaEnabled } = useOidcUiConfig(
+    tenantId,
+    LOGIN_PAGE_QUERY_OPTIONS,
+  );
   const { data: signUpSetting, isLoading: isSignUpSettingLoading } = useGetSignUpSetting(
     tenantId,
     LOGIN_PAGE_QUERY_OPTIONS,

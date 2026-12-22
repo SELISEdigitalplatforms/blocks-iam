@@ -60,10 +60,7 @@ export const resolveTenantId = (override?: string): string => {
   return getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || "";
 };
 
-export const useOidcUiConfig = (
-  tenantIdOverride?: string,
-  options?: LoginPageQueryOptions,
-) => {
+export const useOidcUiConfig = (tenantIdOverride?: string, options?: LoginPageQueryOptions) => {
   const tenantId = resolveTenantId(tenantIdOverride);
   const url = tenantId
     ? `${OIDC_UI_CONFIG_ENDPOINT}?tenantId=${encodeURIComponent(tenantId)}`

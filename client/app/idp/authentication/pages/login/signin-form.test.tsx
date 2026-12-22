@@ -93,9 +93,7 @@ describe("SigninForm", () => {
     renderForm();
     fillCredentials();
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));
-    await waitFor(() =>
-      expect(h.navigate).toHaveBeenCalledWith("/mfa-check?mfa_id=m1&mfa_type=1"),
-    );
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith("/mfa-check?mfa_id=m1&mfa_type=1"));
     expect(h.setAuthenticated).not.toHaveBeenCalled();
   });
 
@@ -115,7 +113,9 @@ describe("SigninForm", () => {
   });
 
   it("shows an error toast when signin fails", async () => {
-    h.mutateAsync.mockRejectedValue({ errors: { error: "invalid_grant", error_description: "Bad login" } });
+    h.mutateAsync.mockRejectedValue({
+      errors: { error: "invalid_grant", error_description: "Bad login" },
+    });
     renderForm();
     fillCredentials();
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));
@@ -170,9 +170,7 @@ describe("SigninForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));
     await waitFor(() => expect(h.setAuthenticated).toHaveBeenCalled());
     await waitFor(() =>
-      expect(h.navigate).toHaveBeenCalledWith(
-        expect.stringContaining("/oidc/permission?"),
-      ),
+      expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining("/oidc/permission?")),
     );
   });
 
@@ -195,7 +193,11 @@ describe("SigninForm", () => {
 
   it("shows the captcha when the server requires it", async () => {
     h.mutateAsync.mockRejectedValue({
-      errors: { error: "captcha_enabled", captcha_site_key: "sk-1", error_description: "Captcha needed" },
+      errors: {
+        error: "captcha_enabled",
+        captcha_site_key: "sk-1",
+        error_description: "Captcha needed",
+      },
     });
     renderForm();
     fillCredentials();
@@ -209,7 +211,9 @@ describe("SigninForm", () => {
     renderForm();
     fillCredentials();
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));
-    await waitFor(() => expect(h.showError).toHaveBeenCalledWith({ errors: "Something went wrong" }));
+    await waitFor(() =>
+      expect(h.showError).toHaveBeenCalledWith({ errors: "Something went wrong" }),
+    );
   });
 });
 

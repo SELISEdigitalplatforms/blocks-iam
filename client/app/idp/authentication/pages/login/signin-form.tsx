@@ -1,4 +1,11 @@
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui-kits/form/form";
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui-kits/form/form";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { useForm } from "react-hook-form";
 import { signinFormDefaultValue, signinFormSchema } from "./schema";
@@ -17,7 +24,10 @@ import { useT } from "@seliseblocks/genesis-os/i18n";
 import { Captcha } from "@/components/captcha";
 import { useCaptcha } from "@blocks-idp/captcha/hooks/use-captcha";
 import { isErrorWithErrors } from "@/lib/error";
-import { buildOIDCNavigationUrl, getCurrentOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
+import {
+  buildOIDCNavigationUrl,
+  getCurrentOIDCParams,
+} from "@blocks-idp/authentication/utils/oidc-utils";
 
 type SigninFormProps = {
   mode?: "default" | "oidc";
@@ -43,7 +53,11 @@ export const SigninForm = ({ mode = "default", oidcContext }: SigninFormProps) =
   const { isPending, mutateAsync } = useSigninByEmail();
 
   const googleSiteKey = captchaSiteKey || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
-  const { captcha, code: captchaCode, reset: resetCaptcha } = useCaptcha({
+  const {
+    captcha,
+    code: captchaCode,
+    reset: resetCaptcha,
+  } = useCaptcha({
     siteKey: googleSiteKey,
     type: "reCaptcha-v2-checkbox",
   });
@@ -90,7 +104,9 @@ export const SigninForm = ({ mode = "default", oidcContext }: SigninFormProps) =
     try {
       const requestPayload = buildRequestPayload(values);
 
-      const res = await mutateAsync(requestPayload as z.infer<typeof signinFormSchema> & { captchaCode?: string });
+      const res = await mutateAsync(
+        requestPayload as z.infer<typeof signinFormSchema> & { captchaCode?: string },
+      );
       setCaptchaRequired(false);
       setCaptchaSiteKey(undefined);
       resetCaptcha();
@@ -125,12 +141,13 @@ export const SigninForm = ({ mode = "default", oidcContext }: SigninFormProps) =
     }
   };
 
-  const forgotPasswordUrl = mode === "oidc"
-    ? (() => {
-        const target = buildOIDCNavigationUrl("/forgot-password");
-        return `${target}${target.includes("?") ? "&" : "?"}mode=oidc`;
-      })()
-    : "/forgot-password";
+  const forgotPasswordUrl =
+    mode === "oidc"
+      ? (() => {
+          const target = buildOIDCNavigationUrl("/forgot-password");
+          return `${target}${target.includes("?") ? "&" : "?"}mode=oidc`;
+        })()
+      : "/forgot-password";
 
   return (
     <Form {...form}>
@@ -168,7 +185,12 @@ export const SigninForm = ({ mode = "default", oidcContext }: SigninFormProps) =
 
         {isTokenNeed && googleSiteKey && <Captcha {...captcha} />}
 
-        <Button type="submit" variant="primary" className="w-full rounded" disabled={isPending || (isTokenNeed && !captchaCode)}>
+        <Button
+          type="submit"
+          variant="primary"
+          className="w-full rounded"
+          disabled={isPending || (isTokenNeed && !captchaCode)}
+        >
           {t("SIGNIN_FORM.LOG_IN")}
         </Button>
       </form>
