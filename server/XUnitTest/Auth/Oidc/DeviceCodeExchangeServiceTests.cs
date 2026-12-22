@@ -100,7 +100,7 @@ namespace XUnitTest.Auth.Oidc
             bad.Value!.ToString().Should().Contain("invalid_grant");
         }
 
-        // Pentest 691/641: the client is authenticated before the device code is looked at, so a bogus
+        // The client is authenticated before the device code is looked at, so a bogus
         // client_id is invalid_client (401) whatever device_code it sends.
         [Fact]
         public async Task ExchangeAsync_ReturnsInvalidClient_ForUnknownClient_WithoutLookingUpTheDeviceCode()
