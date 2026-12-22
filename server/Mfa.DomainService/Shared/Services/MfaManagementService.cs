@@ -59,7 +59,7 @@ namespace Mfa.DomainService.Services
             }
 
             var otpService = _otpServiceFactory.GetOTPService(request.MfaType ?? userInfo.UserMfaType);
-            return await otpService.GenerateAsync(userInfo, request.SendPhoneNumberAsEmailDomain ?? string.Empty);
+            return await otpService.GenerateAsync(userInfo);
         }
 
         // Who a live mfa challenge belongs to, read without consuming it: the JSON context of a
@@ -167,7 +167,7 @@ namespace Mfa.DomainService.Services
             return new BaseResponse { IsSuccess = true };
         }
 
-        public async Task<OtpGenerationResponse> ResendOtpAsync(string mfaId, string sendPhoneNumberAsEmailDomain)
+        public async Task<OtpGenerationResponse> ResendOtpAsync(string mfaId)
         {
             if (string.IsNullOrWhiteSpace(mfaId) || !await _cacheClient.KeyExistsAsync(mfaId))
             {
@@ -194,7 +194,7 @@ namespace Mfa.DomainService.Services
             // code-based delivery, so fall back to it rather than throwing on an unmapped method.
             var mfaType = mfaContext.MfaType == UserMfaType.None ? UserMfaType.Email : mfaContext.MfaType;
             var otpService = _otpServiceFactory.GetOTPService(mfaType);
-            return await otpService.ResendAsync(mfaId, userInfo, sendPhoneNumberAsEmailDomain);
+            return await otpService.ResendAsync(mfaId, userInfo);
         }
 
         private async Task WriteAuditAsync(string eventType, string? userId, UserMfaType? mfaType, string status, IDictionary<string, string>? details = null)

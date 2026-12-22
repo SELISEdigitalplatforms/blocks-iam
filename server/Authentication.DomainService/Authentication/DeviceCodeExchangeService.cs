@@ -74,8 +74,7 @@ namespace Authentication.DomainService.Authentication
 
             // The client is authenticated before the device code is looked at (RFC 6749 3.2.1, 5.2): an
             // unknown, inactive or non-device client, or a confidential client with a wrong secret, is
-            // invalid_client whatever device_code it sends. Looking the code up first answered a bogus
-            // client_id with invalid_grant, as if the client had been accepted (pentest 691/641).
+            // invalid_client whatever device_code it sends.
             var clientError = await AuthenticateClientAsync(clientId, clientSecret);
             if (clientError != null)
             {

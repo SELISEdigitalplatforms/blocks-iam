@@ -83,32 +83,14 @@ namespace XUnitTest.Mfa.Shared.Services
                 .ReturnsAsync(userInfo);
             var otpService = new Mock<IOtpService>();
             var expected = new OtpGenerationResponse { IsSuccess = true, MfaId = "m1" };
-            otpService.Setup(s => s.GenerateAsync(userInfo, "")).ReturnsAsync(expected);
+            otpService.Setup(s => s.GenerateAsync(userInfo)).ReturnsAsync(expected);
             factory.Setup(f => f.GetOTPService(UserMfaType.TOTP)).Returns(otpService.Object);
 
             var result = await service.GenerateOTPAsync(new OtpGenerationRequest { UserId = "u1" });
 
             result.Should().BeSameAs(expected);
             factory.Verify(f => f.GetOTPService(UserMfaType.TOTP), Times.Once);
-            otpService.Verify(s => s.GenerateAsync(userInfo, ""), Times.Once);
-        }
-
-        [Fact]
-        public async Task GenerateOTPAsync_PassesPhoneAsEmailDomain()
-        {
-            var service = CreateService(out var factory, out var repo, out var config, out _, out _);
-            config.Setup(c => c.GetAsync()).ReturnsAsync(new global::Mfa.DomainService.Configuration.Configuration { EnableMfa = true });
-            var userInfo = new UserInfo { ItemId = "u1", Email = "a@b.c", UserMfaType = UserMfaType.Email };
-            repo.Setup(r => r.GetItemAsync<UserInfo>(It.IsAny<System.Linq.Expressions.Expression<Func<UserInfo, bool>>>(), It.IsAny<string>()))
-                .ReturnsAsync(userInfo);
-            var otpService = new Mock<IOtpService>();
-            otpService.Setup(s => s.GenerateAsync(userInfo, "sms.example.com")).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true });
-            factory.Setup(f => f.GetOTPService(UserMfaType.Email)).Returns(otpService.Object);
-
-            var result = await service.GenerateOTPAsync(new OtpGenerationRequest { UserId = "u1", MfaType = UserMfaType.Email, SendPhoneNumberAsEmailDomain = "sms.example.com" });
-
-            result.IsSuccess.Should().BeTrue();
-            otpService.Verify(s => s.GenerateAsync(userInfo, "sms.example.com"), Times.Once);
+            otpService.Verify(s => s.GenerateAsync(userInfo), Times.Once);
         }
 
         [Fact]
@@ -285,7 +267,7 @@ namespace XUnitTest.Mfa.Shared.Services
             var service = CreateService(out _, out _, out _, out var cache, out _);
             cache.Setup(c => c.KeyExistsAsync(It.IsAny<string>())).ReturnsAsync(false);
 
-            var result = await service.ResendOtpAsync("missing-mfa", "");
+            var result = await service.ResendOtpAsync("missing-mfa");
 
             result.Errors.Should().ContainKey("message");
         }
@@ -300,15 +282,15 @@ namespace XUnitTest.Mfa.Shared.Services
             repo.Setup(r => r.GetItemAsync<UserInfo>(It.IsAny<System.Linq.Expressions.Expression<Func<UserInfo, bool>>>(), It.IsAny<string>()))
                 .ReturnsAsync(new UserInfo { ItemId = "user-1", UserMfaType = UserMfaType.Email });
             var otpService = new Mock<IOtpService>();
-            otpService.Setup(s => s.ResendAsync("mfa-1", It.IsAny<UserInfo>(), It.IsAny<string>()))
+            otpService.Setup(s => s.ResendAsync("mfa-1", It.IsAny<UserInfo>()))
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
             factory.Setup(f => f.GetOTPService(UserMfaType.Email)).Returns(otpService.Object);
 
-            var result = await service.ResendOtpAsync("mfa-1", "");
+            var result = await service.ResendOtpAsync("mfa-1");
 
             result.IsSuccess.Should().BeTrue();
             result.MfaId.Should().Be("mfa-1");
-            otpService.Verify(s => s.ResendAsync("mfa-1", It.Is<UserInfo>(u => u.ItemId == "user-1"), It.IsAny<string>()), Times.Once);
+            otpService.Verify(s => s.ResendAsync("mfa-1", It.Is<UserInfo>(u => u.ItemId == "user-1")), Times.Once);
             factory.Verify(f => f.GetOTPService(UserMfaType.Email), Times.Once);
         }
 
@@ -320,7 +302,7 @@ namespace XUnitTest.Mfa.Shared.Services
             cache.Setup(c => c.KeyExistsAsync("totp-mfa")).ReturnsAsync(true);
             cache.Setup(c => c.GetStringValueAsync("totp-mfa")).ReturnsAsync("user-1");
 
-            var result = await service.ResendOtpAsync("totp-mfa", "");
+            var result = await service.ResendOtpAsync("totp-mfa");
 
             result.Errors.Should().ContainKey("message");
             result.Errors!["message"].Should().Be("resend_not_supported");
@@ -338,11 +320,11 @@ namespace XUnitTest.Mfa.Shared.Services
             repo.Setup(r => r.GetItemAsync<UserInfo>(It.IsAny<System.Linq.Expressions.Expression<Func<UserInfo, bool>>>(), It.IsAny<string>()))
                 .ReturnsAsync(new UserInfo { ItemId = "user-1", UserMfaType = UserMfaType.Email });
             var otpService = new Mock<IOtpService>();
-            otpService.Setup(s => s.ResendAsync("mfa-1", It.IsAny<UserInfo>(), It.IsAny<string>()))
+            otpService.Setup(s => s.ResendAsync("mfa-1", It.IsAny<UserInfo>()))
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
             factory.Setup(f => f.GetOTPService(UserMfaType.Email)).Returns(otpService.Object);
 
-            var result = await service.ResendOtpAsync("mfa-1", "");
+            var result = await service.ResendOtpAsync("mfa-1");
 
             result.IsSuccess.Should().BeTrue();
             factory.Verify(f => f.GetOTPService(UserMfaType.Email), Times.Once);
@@ -359,7 +341,7 @@ namespace XUnitTest.Mfa.Shared.Services
             repo.Setup(r => r.GetItemAsync<UserInfo>(It.IsAny<System.Linq.Expressions.Expression<Func<UserInfo, bool>>>(), It.IsAny<string>()))
                 .ReturnsAsync((UserInfo)null!);
 
-            var result = await service.ResendOtpAsync("mfa-1", "");
+            var result = await service.ResendOtpAsync("mfa-1");
 
             result.Errors.Should().ContainKey("user_not_found");
         }

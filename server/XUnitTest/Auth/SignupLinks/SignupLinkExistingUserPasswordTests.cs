@@ -228,7 +228,7 @@ public class SignupLinkExistingUserPasswordTests : IDisposable
     private void SetupMfa(User user, string mfaId, bool valid = true)
     {
         var otp = new Mock<IOtpService>();
-        otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string?>()))
+        otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>()))
             .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = mfaId });
         otp.Setup(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>()))
             .ReturnsAsync(new OtpVerificationResponse { IsValid = valid });
@@ -1004,7 +1004,7 @@ public class SignupLinkExistingUserPasswordTests : IDisposable
         AllowConsume(link);
         Verifier(PasswordVerificationResult.Success());
         var otp = new Mock<IOtpService>();
-        otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string?>()))
+        otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>()))
             .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-r2" });
         otp.Setup(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>()))
             .Callback(() => otpChecked = true)
