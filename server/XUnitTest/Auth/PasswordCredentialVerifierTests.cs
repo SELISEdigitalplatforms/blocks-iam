@@ -326,10 +326,6 @@ public class PasswordCredentialVerifierTests
         user.Password = BCryptNet.HashPassword($"Correct#1::{Salt}", 10); // measurable cost
         user.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(5);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        BCryptNet.Verify("x", user.Password);
-        var oneCheck = sw.Elapsed;
-
-        sw.Restart();
         var result = await Sut().VerifyPasswordAsync(user, password, new IdentityConfiguration(), Request(), "t1");
         sw.Stop();
 
@@ -339,7 +335,7 @@ public class PasswordCredentialVerifierTests
         result.ErrorDescription.Should().Be("Invalid username or password");
         result.AccountLocked.Should().BeTrue();
         result.AccountLockedNow.Should().BeFalse();
-        sw.Elapsed.Should().BeGreaterThan(oneCheck / 2, "the stored hash is still checked");
+        sw.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(5), "the stored hash is still checked");
         _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
     }
 

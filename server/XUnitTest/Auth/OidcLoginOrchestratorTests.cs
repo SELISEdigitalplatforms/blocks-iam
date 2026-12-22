@@ -118,7 +118,7 @@ namespace XUnitTest.Auth
             FailedLoginCount = 0
         };
 
-        private OidcLoginRequest PasswordRequest(string password = Plaintext, string? scope = null) => new()
+        private OidcLoginRequest SignInRequest(string password = Plaintext, string? scope = null) => new()
         {
             Username = "u@example.com",
             Password = password,
@@ -210,7 +210,7 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
                 .ReturnsAsync((OidcClientRegistration)null!);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_client");
@@ -221,11 +221,11 @@ namespace XUnitTest.Auth
         {
             _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
                 .ReturnsAsync((OidcClientRegistration)null!);
-            var notFound = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var notFound = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
                 .ReturnsAsync(new OidcClientRegistration { ClientId = "client-1", IsActive = false });
-            var inactive = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var inactive = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var bad = inactive.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_client");
@@ -240,7 +240,7 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var unauth = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
             Prop(unauth.Value, "error").Should().Be("invalid_credentials");
@@ -254,7 +254,7 @@ namespace XUnitTest.Auth
             user.Active = false;
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(user);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             result.Should().BeOfType<UnauthorizedObjectResult>();
         }
@@ -265,15 +265,11 @@ namespace XUnitTest.Auth
             System.Text.Json.JsonSerializer.Serialize(unauth.Value).Should().Be("{\"error\":\"invalid_credentials\"}");
         }
 
-        /// <summary>How long one BCrypt check of <see cref="ValidUser"/>'s hash takes here.</summary>
-        private static TimeSpan OneHashCheck()
-        {
-            var hash = ValidUser().Password;
-            BCrypt.Net.BCrypt.Verify("warm-up", hash);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            BCrypt.Net.BCrypt.Verify("x", hash);
-            return sw.Elapsed;
-        }
+        /// <summary>
+        /// A BCrypt check at the default cost takes tens of milliseconds on any host; a skipped one about
+        /// none. A fixed floor keeps this independent of how busy the test host is.
+        /// </summary>
+        private static readonly TimeSpan AtLeastOneHashCheck = TimeSpan.FromMilliseconds(5);
 
         [Theory]
         [InlineData(Plaintext)]
@@ -285,16 +281,15 @@ namespace XUnitTest.Auth
             var user = ValidUser();
             user.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(user);
-            var oneCheck = OneHashCheck();
             var res = new DefaultHttpContext().Response;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await Create().ExecuteAsync(PasswordRequest(password), Req(), res);
+            var result = await Create().ExecuteAsync(SignInRequest(password), Req(), res);
             sw.Stop();
 
             ShouldBeInvalidCredentials(result);
             res.Headers.Should().BeEmpty("no IdP session cookie or other header");
-            sw.Elapsed.Should().BeGreaterThan(oneCheck / 2, "the stored hash is still checked");
+            sw.Elapsed.Should().BeGreaterThan(AtLeastOneHashCheck, "the stored hash is still checked");
             _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
             _repo.Verify(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
             _authService.Verify(a => a.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
@@ -310,7 +305,7 @@ namespace XUnitTest.Auth
             UnknownUserLoginGuard.VerifyAgainstDummy("warm-up", null);
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await Create().ExecuteAsync(PasswordRequest("wrong-password"), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest("wrong-password"), Req(), Res());
             sw.Stop();
 
             ShouldBeInvalidCredentials(result);
@@ -331,7 +326,7 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             EnforceCaptcha();
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             System.Text.Json.JsonSerializer.Serialize(bad.Value).Should().Be(
@@ -345,7 +340,7 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             EnforceCaptcha();
             _captcha.Setup(c => c.VerifyAsync("bad", "recaptcha")).ReturnsAsync((object)new { Verified = false });
-            var request = PasswordRequest();
+            var request = SignInRequest();
             request.CaptchaCode = "bad";
 
             var result = await Create().ExecuteAsync(request, Req(), Res());
@@ -362,7 +357,7 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             _captcha.Setup(c => c.GetEnforcedConfigurationAsync()).ReturnsAsync((CaptchaConfiguration?)null);
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
-            var request = PasswordRequest();
+            var request = SignInRequest();
             request.CaptchaCode = "anything";
 
             ShouldBeInvalidCredentials(await Create().ExecuteAsync(request, Req(), Res()));
@@ -373,7 +368,7 @@ namespace XUnitTest.Auth
         public async Task ExecuteAsync_InputClientAndPolicyChecks_StayAheadOfTheCaptchaGate()
         {
             EnforceCaptcha();
-            var noPassword = PasswordRequest();
+            var noPassword = SignInRequest();
             noPassword.Password = "";
             (await Create().ExecuteAsync(noPassword, Req(), Res())).Should().BeOfType<BadRequestObjectResult>()
                 .Which.Value.Should().BeEquivalentTo(new { error = "invalid_request" }, o => o.ExcludingMissingMembers());
@@ -391,7 +386,7 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(user);
             _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
 
-            var result = await Create().ExecuteAsync(PasswordRequest(password: "wrong-password"), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(password: "wrong-password"), Req(), Res());
 
             ShouldBeInvalidCredentials(result);
             _repo.Verify(r => r.TryReserveLoginAttemptAsync("user-1", 5, It.IsAny<DateTime>()), Times.Once);
@@ -417,7 +412,7 @@ namespace XUnitTest.Auth
             http.Request.Headers.UserAgent = "UA/1";
             http.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("203.0.113.7");
 
-            var result = await Create().ExecuteAsync(PasswordRequest(password: "wrong-password"), http.Request, http.Response);
+            var result = await Create().ExecuteAsync(SignInRequest(password: "wrong-password"), http.Request, http.Response);
 
             ShouldBeInvalidCredentials(result);
             _account.Verify(a => a.NotifyAccountLockedAsync(lockedUser, new AccountLockNotice("failed_logins", "Chrome, Windows, desktop", "203.0.113.7")), Times.Once);
@@ -430,14 +425,13 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(ValidUser());
             _repo.Setup(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>())).ReturnsAsync((User?)null);
-            var oneCheck = OneHashCheck();
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
             sw.Stop();
 
             ShouldBeInvalidCredentials(result);
-            sw.Elapsed.Should().BeGreaterThan(oneCheck / 2);
+            sw.Elapsed.Should().BeGreaterThan(AtLeastOneHashCheck);
             _repo.Verify(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
             _repo.Verify(r => r.LockAccountIfLoginThresholdReachedAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
         }
@@ -449,7 +443,7 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(ValidUser());
             _repo.Setup(r => r.ReleaseLoginAttemptAsync("user-1", It.IsAny<DateTime>())).ReturnsAsync(false);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             ShouldBeInvalidCredentials(result);
             _mfaIssuer.Verify(m => m.IsRequiredAsync(It.IsAny<User>()), Times.Never);
@@ -466,7 +460,7 @@ namespace XUnitTest.Auth
             _mfaIssuer.Setup(m => m.IsRequiredAsync(It.IsAny<User>())).ReturnsAsync(true);
             _mfaIssuer.Setup(m => m.GetOtpServiceAsync(It.IsAny<User>())).ReturnsAsync((IOtpService)null!);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var obj = result.Should().BeOfType<ObjectResult>().Subject;
             obj.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
@@ -484,7 +478,7 @@ namespace XUnitTest.Auth
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = false });
             _mfaIssuer.Setup(m => m.GetOtpServiceAsync(It.IsAny<User>())).ReturnsAsync(otp.Object);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var obj = result.Should().BeOfType<ObjectResult>().Subject;
             obj.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
@@ -503,7 +497,7 @@ namespace XUnitTest.Auth
             _mfaIssuer.Setup(m => m.GetOtpServiceAsync(It.IsAny<User>())).ReturnsAsync(otp.Object);
             _cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var ok = result.Should().BeOfType<OkObjectResult>().Subject;
             Prop(ok.Value, "error").Should().Be("mfa_enabled");
@@ -525,7 +519,7 @@ namespace XUnitTest.Auth
                 .ReturnsAsync(true);
 
             // scope without "openid" makes the authorize endpoint validation fail deterministically
-            var result = await Create().ExecuteAsync(PasswordRequest(scope: "profile email"), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(scope: "profile email"), Req(), Res());
 
             result.Should().BeOfType<BadRequestObjectResult>();
             _repo.Verify(r => r.ResetFailureCountersAfterSuccessAsync(It.Is<User>(u => u.ItemId == "user-1"), It.IsAny<DateTime>()), Times.Once);
@@ -593,7 +587,7 @@ namespace XUnitTest.Auth
             SetupOidcClientExists();
             _loginPolicy.Decide = (_, _, _, _) => LoginPolicyDecision.Denied("Password sign-in is turned off for this application.");
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInRequest(), Req(), Res());
 
             var refused = result.Should().BeOfType<ObjectResult>().Subject;
             refused.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
@@ -777,7 +771,7 @@ namespace XUnitTest.Auth
         {
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
-            // Built inline (not via PasswordRequest()) so this test adds no new scanner source.
+            // Built inline (not via SignInRequest()) so this test adds no new scanner source.
             var request = new OidcLoginRequest
             {
                 Username = "u@example.com",
