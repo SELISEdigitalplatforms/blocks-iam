@@ -88,35 +88,6 @@ namespace XUnitTest.Mfa.EmailOTP
         }
 
         [Fact]
-        public async Task GenerateAsync_WithPhoneDomain_AndMissingPhoneNumber_ReturnsError()
-        {
-            var service = CreateService(out var cache, out _, out _);
-            var user = new UserInfo { ItemId = "u1", Email = "u1@e.com", PhoneNumber = "" };
-            cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
-
-            var result = await service.GenerateAsync(user, "sms.example.com");
-
-            result.IsSuccess.Should().BeFalse();
-            result.Errors.Should().ContainKey("phonenumber_not_exist");
-        }
-
-        [Fact]
-        public async Task GenerateAsync_WithPhoneDomain_BuildsPhoneAsEmailAddress()
-        {
-            var service = CreateService(out var cache, out _, out var message);
-            var user = new UserInfo { ItemId = "u1", Email = "u1@e.com", PhoneNumber = "+1 (555) 123-4567" };
-            cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
-            ConsumerMessage<SendMail>? captured = null;
-            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
-                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
-                .Returns(Task.CompletedTask);
-
-            await service.GenerateAsync(user, "sms.example.com");
-
-            captured!.Payload.To.Should().ContainSingle().Which.Should().Be("001(555)123-4567@sms.example.com");
-        }
-
-        [Fact]
         public async Task VerifyAsync_WhenKeyMissing_ReturnsInvalidTwoFactorIdError()
         {
             var service = CreateService(out var cache, out _, out _);
@@ -172,6 +143,29 @@ namespace XUnitTest.Mfa.EmailOTP
             updated.MfaCode.Should().NotBe(originalCode);        // new code minted
             captured.Should().NotBeNull();
             captured!.Payload.To.Should().ContainSingle().Which.Should().Be("u1@e.com");
+        }
+
+        // A challenge written before the phone-to-email option was removed can still name a domain.
+        [Fact]
+        public async Task ResendAsync_OfAChallengeThatNamesADomain_StillGoesToTheUsersOwnEmail()
+        {
+            var service = CreateService(out var cache, out _, out var message);
+            var context = MfaAuthenticationContext.Create("m1", "u1", UserMfaType.Email);
+            context.LastSentUtc = DateTime.UtcNow.AddSeconds(-120);
+            var stored = System.Text.Json.Nodes.JsonNode.Parse(context.Sterilize())!;
+            stored["SendPhoneNumberAsEmailDomain"] = "sms.example.com";
+            cache.Setup(c => c.KeyExistsAsync("m1")).ReturnsAsync(true);
+            cache.Setup(c => c.GetStringValueAsync("m1")).ReturnsAsync(stored.ToJsonString());
+            ConsumerMessage<SendMail>? captured = null;
+            message.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<SendMail>>()))
+                .Callback<ConsumerMessage<SendMail>>(c => captured = c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.ResendAsync("m1", new UserInfo { ItemId = "u1", Email = "u1@e.com", PhoneNumber = "+15551234567" });
+
+            result.IsSuccess.Should().BeTrue();
+            captured!.Payload.To.Should().Equal("u1@e.com");
+            captured.Payload.SendPhoneNumberAsEmail.Should().BeFalse();
         }
 
         [Fact]
