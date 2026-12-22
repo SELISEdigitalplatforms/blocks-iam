@@ -18,6 +18,13 @@ const h = vi.hoisted(() => ({
   useGetLoginOptions: vi.fn(),
   useGetSignUpSetting: vi.fn(),
   uiConfigLoaded: false,
+  uiConfigError: null as unknown,
+  uiConfigFetching: false,
+  refetchUiConfig: vi.fn(),
+  refetchLoginOptions: vi.fn(),
+  refetchSignUpSetting: vi.fn(),
+  forgetStoredOidcTenant: vi.fn(),
+  resolveLoginReturnTarget: vi.fn(() => ({ href: "https://app.example.com", external: true })),
   shellProps: null as Record<string, unknown> | null,
   formProps: null as Record<string, unknown> | null,
 }));
@@ -36,10 +43,14 @@ vi.mock("@blocks-idp/authentication/services/oauth.service", () => ({
   oauthService: { signinBySSO: h.signinBySSO },
 }));
 vi.mock("@/hooks/use-toast", () => ({ showErrorToast: h.showErrorToast }));
-vi.mock("@/layouts/oidc-layout", () => ({ useOIDCContext: () => h.context }));
+vi.mock("@/layouts/oidc-layout", () => ({
+  useOIDCContext: () => h.context,
+  forgetStoredOidcTenant: h.forgetStoredOidcTenant,
+}));
 vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
   buildOIDCNavigationUrl: h.buildOIDCNavigationUrl,
   getCurrentOIDCParams: h.getCurrentOIDCParams,
+  resolveLoginReturnTarget: h.resolveLoginReturnTarget,
 }));
 vi.mock("@blocks-idp/authentication/pages/login", () => ({
   Signin: ({ mode, ssoError }: { mode: string; ssoError?: string }) => (
@@ -54,6 +65,7 @@ vi.mock("./oidc-auth-shell", () => ({
     return <div data-testid="auth-shell">{props.children as React.ReactNode}</div>;
   },
   OidcFooter: ({ footerText }: { footerText: string }) => <span>{footerText}</span>,
+  useOidcAuthAnimation: () => null,
 }));
 vi.mock("./oidc-login-form", () => ({
   OidcLoginForm: (props: { clientId: string; redirectUri: string }) => {
@@ -70,6 +82,10 @@ vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
     data: h.oidcUiConfig,
     isLoading: h.uiConfigLoading,
     isSuccess: h.uiConfigLoaded,
+    isError: h.uiConfigError != null,
+    isFetching: h.uiConfigFetching,
+    error: h.uiConfigError,
+    refetch: h.refetchUiConfig,
   }),
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-auth", () => ({
@@ -106,6 +122,8 @@ beforeEach(() => {
   h.oidcUiConfig = { captcha: null, template: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE };
   h.uiConfigLoading = false;
   h.uiConfigLoaded = false;
+  h.uiConfigError = null;
+  h.uiConfigFetching = false;
   h.formProps = null;
   localStorage.clear();
   h.loginOptionsLoading = false;
@@ -215,8 +233,8 @@ describe("OIDCSignin", () => {
       h.uiConfigLoading = true;
       renderAt(LOGIN_URL);
       // Same (tenant, client) as the form's own calls, so the form reads them from the cache.
-      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", true, "client-1");
-      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: true });
+      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", true, "client-1", { retryOnMount: false });
+      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: true, retryOnMount: false });
     });
 
     it("shapes the skeleton like this tenant's last-seen layout", () => {
@@ -288,9 +306,96 @@ describe("OIDCSignin", () => {
     it("does not ask for them outside the sign-in form flow", () => {
       setPath("/oidc/callback");
       renderAt("/oidc/callback?error=denied");
-      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", false, "");
-      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: false });
+      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", false, "", { retryOnMount: false });
+      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: false, retryOnMount: false });
       expect(screen.queryByTestId("oidc-login-page-skeleton")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("when the page's configuration cannot be loaded", () => {
+    const LOGIN_URL =
+      "/oidc/login?client_id=client-1&redirect_uri=https://app/cb&tenant_id=WRONG-TENANT";
+    const notFound = Object.assign(new Error("HttpError 404"), { status: 404 });
+    const serverError = Object.assign(new Error("HttpError 500"), { status: 500 });
+
+    beforeEach(() => {
+      setPath("/oidc/login");
+      h.context = { clientId: "client-1", redirectUri: "https://app/cb", tenantId: "WRONG-TENANT" };
+    });
+
+    it("says the sign-in page was not found when the tenant is unknown (404), instead of loading forever", () => {
+      h.uiConfigError = notFound;
+      renderAt(LOGIN_URL);
+
+      expect(screen.getByTestId("oidc-login-unavailable")).toHaveTextContent(
+        "We couldn't find the organization or application this sign-in link points to.",
+      );
+      expect(screen.queryByTestId("oidc-login-page-skeleton")).not.toBeInTheDocument();
+      // The form never mounts, so nothing re-reads the failed queries.
+      expect(screen.queryByTestId("login-form")).not.toBeInTheDocument();
+      expect(h.shellProps).toEqual(
+        expect.objectContaining({ heading: "Sign-in page not found" }),
+      );
+      // A 404 is final: no "Try again", only the way back to the application.
+      expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Back to application" })).toHaveAttribute(
+        "href",
+        "https://app.example.com",
+      );
+    });
+
+    it("treats an unknown application (login options 404) the same way", () => {
+      h.useGetLoginOptions.mockImplementation(() => ({
+        isLoading: false,
+        isError: true,
+        error: notFound,
+        refetch: h.refetchLoginOptions,
+      }));
+      renderAt(LOGIN_URL);
+      expect(h.shellProps).toEqual(
+        expect.objectContaining({ heading: "Sign-in page not found" }),
+      );
+      // Only an unknown tenant is forgotten; an unknown client says nothing about the tenant.
+      expect(h.forgetStoredOidcTenant).not.toHaveBeenCalled();
+    });
+
+    it("forgets the remembered tenant once the server says it does not exist", () => {
+      h.uiConfigError = notFound;
+      renderAt(LOGIN_URL);
+      expect(h.forgetStoredOidcTenant).toHaveBeenCalledWith("WRONG-TENANT");
+    });
+
+    it("offers to try again after any other failure, and asks again only for what failed", () => {
+      h.uiConfigError = serverError;
+      renderAt(LOGIN_URL);
+
+      expect(h.shellProps).toEqual(
+        expect.objectContaining({ heading: "Sign-in is unavailable" }),
+      );
+      expect(h.forgetStoredOidcTenant).not.toHaveBeenCalled();
+      act(() => screen.getByRole("button", { name: "Try again" }).click());
+      expect(h.refetchUiConfig).toHaveBeenCalledTimes(1);
+      expect(h.refetchLoginOptions).not.toHaveBeenCalled();
+    });
+
+    it("shows the skeleton while trying again", () => {
+      h.uiConfigError = serverError;
+      h.uiConfigFetching = true;
+      renderAt(LOGIN_URL);
+      expect(screen.queryByTestId("oidc-login-unavailable")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("login-form")).not.toBeInTheDocument();
+    });
+
+    it("still shows the form when only the sign-up setting failed (it just hides the sign-up link)", () => {
+      h.useGetSignUpSetting.mockImplementation(() => ({
+        isLoading: false,
+        isError: true,
+        error: notFound,
+        refetch: h.refetchSignUpSetting,
+      }));
+      renderAt(LOGIN_URL);
+      expect(screen.getByTestId("login-form")).toBeInTheDocument();
+      expect(screen.queryByTestId("oidc-login-unavailable")).not.toBeInTheDocument();
     });
   });
 

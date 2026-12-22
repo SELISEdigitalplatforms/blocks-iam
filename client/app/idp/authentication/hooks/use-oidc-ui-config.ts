@@ -8,6 +8,10 @@ import {
   type IOidcUiTemplate,
 } from "@blocks-idp/authentication/models/oidc-ui-template";
 import type { IOidcPasswordPolicy } from "@blocks-idp/authentication/utils/password-policy.util";
+import {
+  useRetryUnlessClientError,
+  type LoginPageQueryOptions,
+} from "@blocks-idp/authentication/hooks/login-page-query-options";
 
 export { DEFAULT_OIDC_UI_TEMPLATE } from "@blocks-idp/authentication/models/oidc-ui-template";
 export type { IOidcUiTemplate } from "@blocks-idp/authentication/models/oidc-ui-template";
@@ -56,13 +60,17 @@ export const resolveTenantId = (override?: string): string => {
   return getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || "";
 };
 
-export const useOidcUiConfig = (tenantIdOverride?: string) => {
+export const useOidcUiConfig = (
+  tenantIdOverride?: string,
+  options?: LoginPageQueryOptions,
+) => {
   const tenantId = resolveTenantId(tenantIdOverride);
   const url = tenantId
     ? `${OIDC_UI_CONFIG_ENDPOINT}?tenantId=${encodeURIComponent(tenantId)}`
     : OIDC_UI_CONFIG_ENDPOINT;
   const headers: Record<string, string> = tenantId ? { "X-Blocks-Key": tenantId } : {};
 
+  const retry = useRetryUnlessClientError();
   const query = useQuery<IOidcUiConfig>({
     queryKey: ["oidc-ui-config", tenantId],
     queryFn: () =>
@@ -70,6 +78,8 @@ export const useOidcUiConfig = (tenantIdOverride?: string) => {
         absoluteUrl: true,
         skipBlocksKey: true,
       }) as Promise<IOidcUiConfig>,
+    retry,
+    ...options,
   });
 
   const data: IOidcUiConfig = query.data

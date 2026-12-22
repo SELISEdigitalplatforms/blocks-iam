@@ -17,6 +17,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Captcha } from "@/components/captcha";
 import { useCaptcha } from "@blocks-idp/captcha/hooks/use-captcha";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
+import { LOGIN_PAGE_QUERY_OPTIONS } from "@blocks-idp/authentication/hooks/login-page-query-options";
 import { isErrorWithErrors } from "@/lib/error";
 import {
   buildOIDCNavigationUrl,
@@ -184,13 +185,19 @@ export const OidcLoginForm = ({
   const loginFormSchema = useMemo(() => buildOidcLoginFormSchema(t), [t]);
   const navigate = useNavigate();
   const animCtx = useOidcAuthAnimation();
+  // Same queries as the page, read from its cache; a failed one is not asked for again just
+  // because the form mounted (see LOGIN_PAGE_QUERY_OPTIONS).
   const { data: loginOption, isLoading: isLoginOptionLoading } = useGetLoginOptions(
     tenantId,
     true,
     clientId,
+    LOGIN_PAGE_QUERY_OPTIONS,
   );
-  const { data: oidcUiConfig, captchaEnabled } = useOidcUiConfig(tenantId);
-  const { data: signUpSetting, isLoading: isSignUpSettingLoading } = useGetSignUpSetting(tenantId);
+  const { data: oidcUiConfig, captchaEnabled } = useOidcUiConfig(tenantId, LOGIN_PAGE_QUERY_OPTIONS);
+  const { data: signUpSetting, isLoading: isSignUpSettingLoading } = useGetSignUpSetting(
+    tenantId,
+    LOGIN_PAGE_QUERY_OPTIONS,
+  );
   const isSignUpEnabled = signUpSetting?.isSignUpEnable ?? false;
   const [accounts, setAccounts] = useState<OidcAccountInfo[]>([]);
   const [isSelectingAccount, setIsSelectingAccount] = useState(false);
