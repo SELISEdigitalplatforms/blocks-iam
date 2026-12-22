@@ -81,8 +81,7 @@ namespace Authentication.DomainService.Authentication
             }
 
             // A confidential client presenting the refresh token in the body must prove it is the client
-            // (RFC 6749 6, 3.2.1); otherwise a leaked token plus the public client_id was enough to rotate
-            // it (pentest 641). A token read from the client's own HttpOnly cookie on its domain is
+            // (RFC 6749 6, 3.2.1). A token read from the client's own HttpOnly cookie on its domain is
             // exempt: browser apps refresh that way and hold no secret.
             if (!fromCookie)
             {

@@ -130,7 +130,7 @@ namespace XUnitTest.Auth.Oidc
             bad.Value.Should().BeEquivalentTo(new { error = "invalid_request", error_description = "refresh token not found" });
         }
 
-        // ---------- client authentication (pentest 641) ----------
+        // ---------- client authentication ----------
 
         private static OidcClientRegistration ConfidentialClient(bool useTokensCookie = false) => new()
         {
