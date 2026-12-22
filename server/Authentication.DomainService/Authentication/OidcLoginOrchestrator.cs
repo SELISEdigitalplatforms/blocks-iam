@@ -58,7 +58,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IMfaAttemptGate _mfaAttemptGate;
         private readonly ILoginPolicyService _loginPolicy;
 
-        public OidcLoginOrchestrator(
+        public OidcLoginOrchestrator( // NOSONAR S107 — already 14 dependencies on dev; #781 adds the optional lock-notice pair (account service, device detector) its spec requires
             IAuthenticationRepository authenticationRepository,
             IMfaChallengeIssuer mfaChallengeIssuer,
             IAuthenticationService authenticationService,

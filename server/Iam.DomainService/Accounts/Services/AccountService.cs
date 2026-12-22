@@ -83,7 +83,7 @@ namespace Iam.DomainService.Accounts
         private readonly IAccountLockNoticeLimiter _lockNoticeLimiter;
         private readonly IRequestClientInfoProvider? _requestClientInfo;
 
-        public AccountService(
+        public AccountService( // NOSONAR S107 — already 24 dependencies on dev; #781 adds the optional lock-notice limiter and request-info provider its spec requires
             ILogger<AccountService> logger,
             IIdentityAccessManagementRepository repository,
             IIdentityAccessManagementService identityAccessManagementService,
