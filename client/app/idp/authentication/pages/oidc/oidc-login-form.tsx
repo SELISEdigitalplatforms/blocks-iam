@@ -88,6 +88,7 @@ const isSameOriginUrl = (url: string | undefined): boolean => {
 type OidcLoginResponseBody = {
   error?: string;
   error_description?: string;
+  captcha_site_key?: string;
   message?: string;
   mfa_id?: string;
   user_mfa?: string;
@@ -193,10 +194,12 @@ export const OidcLoginForm = ({
     clientId,
     LOGIN_PAGE_QUERY_OPTIONS,
   );
-  const { data: oidcUiConfig, captchaEnabled } = useOidcUiConfig(
-    tenantId,
-    LOGIN_PAGE_QUERY_OPTIONS,
-  );
+  const {
+    data: oidcUiConfig,
+    captchaEnabled,
+    usableCaptcha,
+    captchaType: configCaptchaType,
+  } = useOidcUiConfig(tenantId, LOGIN_PAGE_QUERY_OPTIONS);
   const { data: signUpSetting, isLoading: isSignUpSettingLoading } = useGetSignUpSetting(
     tenantId,
     LOGIN_PAGE_QUERY_OPTIONS,
@@ -215,7 +218,9 @@ export const OidcLoginForm = ({
   const [activeCodeChallengeMethod, setActiveCodeChallengeMethod] = useState(
     codeChallengeMethod || "S256",
   );
+  // Set when the server asks for a captcha the page did not show (captcha_enabled), with the site key it sent.
   const [captchaRequired, setCaptchaRequired] = useState(false);
+  const [serverCaptchaSiteKey, setServerCaptchaSiteKey] = useState<string | null>(null);
   // Set when the client is a native app: the redirect is attempted by OidcAppHandoff, which
   // replaces the form so the user has a way back if the OS does not open the app.
   const [appHandoffUrl, setAppHandoffUrl] = useState<string | null>(null);
@@ -248,19 +253,26 @@ export const OidcLoginForm = ({
     formState: { isValid },
   } = form;
 
-  const googleSiteKey = oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
-  const captchaType =
-    oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
+  // A usable captcha is shown before the first submit (the server asks for it on every attempt);
+  // otherwise only after the server answers captcha_enabled, with the site key it sent.
+  const captchaSiteKey =
+    usableCaptcha?.siteKey ||
+    serverCaptchaSiteKey ||
+    oidcUiConfig?.captcha?.key ||
+    getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") ||
+    "";
+  const captchaType = usableCaptcha?.type ?? configCaptchaType ?? "reCaptcha-v2-checkbox";
   const {
     captcha,
     code: captchaCode,
     reset: resetCaptcha,
   } = useCaptcha({
-    siteKey: googleSiteKey,
+    siteKey: captchaSiteKey,
     type: captchaType,
     generator: oidcUiConfig?.captcha?.generator,
   });
-  const isTokenNeed = captchaRequired && captchaEnabled;
+  const isTokenNeed =
+    !!usableCaptcha || (captchaRequired && (captchaEnabled || !!serverCaptchaSiteKey));
 
   const activationUrl = buildOIDCNavigationUrl("/oidc/activation");
   const forgotPasswordUrl = buildOIDCNavigationUrl("/oidc/forgot-password");
@@ -375,6 +387,7 @@ export const OidcLoginForm = ({
       setServerError(msg);
       await animCtx?.failAnimation(msg);
       setCaptchaRequired(true);
+      if (data?.captcha_site_key) setServerCaptchaSiteKey(data.captcha_site_key);
       resetCaptcha();
     } else if (errorCode === "invalid_credentials" || errorCode === "captcha_invalid") {
       const msg =
@@ -888,7 +901,7 @@ export const OidcLoginForm = ({
               )}
             />
 
-            {/* CAPTCHA (shown after 3 failed attempts) */}
+            {/* CAPTCHA: before the first submit when usable, or after the server asked for one */}
             {isTokenNeed && isValid && <Captcha {...captcha} />}
 
             {/* Inline server error */}

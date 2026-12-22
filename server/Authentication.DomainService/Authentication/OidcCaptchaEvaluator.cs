@@ -8,12 +8,16 @@ using Blocks.Genesis.Entities.Iam;
 namespace Authentication.DomainService.Authentication
 {
     /// <summary>
-    /// Decides whether the OIDC login must challenge the user with a captcha and produces the
-    /// appropriate result envelope (pass / require with config key). Owns the small outcome enum
+    /// Decides whether a password sign-in must present a captcha and produces the
+    /// appropriate result envelope (pass / require with config key). Shared by hosted and embedded
+    /// sign-in and the signup-link password step. Owns the small outcome enum
     /// and result DTO that used to live as nested types inside <c>AuthorizationFlowService</c>.
     /// </summary>
     public sealed class OidcCaptchaEvaluator
     {
+        public const string CaptchaRequiredDescription = "Captcha verification is required";
+        public const string CaptchaInvalidDescription = "Captcha answer is invalid. Please try again.";
+
         private readonly ICaptchaEvaluator _captchaEvaluator;
 
         public OidcCaptchaEvaluator(ICaptchaEvaluator captchaEvaluator)
@@ -21,37 +25,30 @@ namespace Authentication.DomainService.Authentication
             _captchaEvaluator = captchaEvaluator;
         }
 
-        public Task<OidcCaptchaEvaluation> EvaluateAsync(User user, string? captchaCode) =>
-            EvaluateAsync(user?.FailedLoginCount ?? 0, captchaCode);
-
-        /// <summary>Same gate for a failure count kept outside a user document (unknown usernames).</summary>
-        public async Task<OidcCaptchaEvaluation> EvaluateAsync(int failedLoginCount, string? captchaCode)
+        /// <summary>
+        /// The captcha gate of password sign-in: on every attempt when the tenant's captcha is enforced
+        /// (see <see cref="ICaptchaEvaluator.GetEnforcedConfigurationAsync"/>), before the user is read.
+        /// When it is not enforced, any code sent is ignored and the provider is not called.
+        /// </summary>
+        public async Task<OidcCaptchaEvaluation> EvaluateAsync(string? captchaCode)
         {
-            if (!CaptchaGate.IsCaptchaRequired(failedLoginCount))
-            {
-                return OidcCaptchaEvaluation.Pass();
-            }
-
-            var captchaConfiguration = await _captchaEvaluator.GetConfigurationAsync();
-            if (captchaConfiguration == null || !captchaConfiguration.IsEnable)
+            var captchaConfiguration = await _captchaEvaluator.GetEnforcedConfigurationAsync();
+            if (captchaConfiguration == null)
             {
                 return OidcCaptchaEvaluation.Pass();
             }
 
             if (string.IsNullOrWhiteSpace(captchaCode))
             {
-                return OidcCaptchaEvaluation.Require(OAuthError.CaptchaEnabled, "Captcha verification is required", captchaConfiguration.CaptchaKey, CaptchaOutcome.Missing);
+                return OidcCaptchaEvaluation.Require(OAuthError.CaptchaEnabled, CaptchaRequiredDescription, captchaConfiguration.CaptchaKey, CaptchaOutcome.Missing);
             }
 
             var verifyCaptchaResponse = await _captchaEvaluator.VerifyAsync(captchaCode, captchaConfiguration.Provider);
-            var verified = (bool)verifyCaptchaResponse.GetType().GetProperty("Verified")!.GetValue(verifyCaptchaResponse)!;
+            var verified = verifyCaptchaResponse.GetType().GetProperty("Verified")?.GetValue(verifyCaptchaResponse) is true;
 
-            if (verified)
-            {
-                return OidcCaptchaEvaluation.Pass();
-            }
-
-            return OidcCaptchaEvaluation.Require(OAuthError.CaptchaInvalid, "Captcha answer is invalid. Please try again.", captchaConfiguration.CaptchaKey, CaptchaOutcome.Invalid);
+            return verified
+                ? OidcCaptchaEvaluation.Pass()
+                : OidcCaptchaEvaluation.Require(OAuthError.CaptchaInvalid, CaptchaInvalidDescription, captchaConfiguration.CaptchaKey, CaptchaOutcome.Invalid);
         }
 
         public static IActionResult BuildResult(OidcCaptchaEvaluation evaluation)

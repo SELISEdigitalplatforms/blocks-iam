@@ -96,13 +96,23 @@ export function InvitationConfirmPassword({
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const { data: oidcUiConfig } = useOidcUiConfig(tenantId);
+  const {
+    data: oidcUiConfig,
+    usableCaptcha,
+    captchaType: configCaptchaType,
+  } = useOidcUiConfig(tenantId);
   const authenticate = useAuthenticateSignupLink(tenantId);
 
+  // A usable captcha is shown before the first submit (the server asks for it on every attempt);
+  // otherwise only after the server answers captcha_enabled, with the site key it sent.
   const siteKey =
-    serverSiteKey || oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
-  const captchaType =
-    oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
+    usableCaptcha?.siteKey ||
+    serverSiteKey ||
+    oidcUiConfig?.captcha?.key ||
+    getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") ||
+    "";
+  const captchaType = usableCaptcha?.type ?? configCaptchaType ?? "reCaptcha-v2-checkbox";
+  const captchaShown = !!usableCaptcha || captchaRequired;
   const {
     captcha,
     code: captchaCode,
@@ -148,7 +158,7 @@ export function InvitationConfirmPassword({
         setRejected(true);
         form.reset({ password: "" });
         shake();
-        if (captchaRequired) resetCaptcha();
+        if (captchaShown) resetCaptcha();
         return;
       case "account_locked":
         setLocked(true);
@@ -182,7 +192,7 @@ export function InvitationConfirmPassword({
       {
         redemptionId,
         password: values.password,
-        captchaCode: captchaRequired ? captchaCode : undefined,
+        captchaCode: captchaShown ? captchaCode : undefined,
       },
       { onSuccess, onError },
     );
@@ -302,7 +312,7 @@ export function InvitationConfirmPassword({
           )}
         />
 
-        {captchaRequired && <Captcha {...captcha} />}
+        {captchaShown && <Captcha {...captcha} />}
 
         {serverError && (
           <p
@@ -318,7 +328,7 @@ export function InvitationConfirmPassword({
 
         <button
           type="submit"
-          disabled={disabled || (captchaRequired && !captchaCode)}
+          disabled={disabled || (captchaShown && !captchaCode)}
           className="oidc-sci-fi-btn mt-3 w-full flex items-center justify-center gap-2"
         >
           {pending ? (

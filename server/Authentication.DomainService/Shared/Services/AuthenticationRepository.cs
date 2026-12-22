@@ -169,6 +169,12 @@ namespace Authentication.DomainService.Services
         private static readonly AttemptCounter MfaCounter =
             new("Mfa", x => x.FailedMfaCount, x => x.LastFailedMfaUtc, x => x.FailedMfaCount);
 
+        /// <summary>
+        /// Wrong passwords are forgotten after this long without a failure: the next counted password
+        /// attempt starts the count again at 1. The MFA counter keeps adding up as before.
+        /// </summary>
+        public static readonly TimeSpan FailedLoginMemory = TimeSpan.FromHours(24);
+
         private async Task<User?> TryReserveAttemptAsync(AttemptCounter counter, string userId, int lockThreshold, DateTime nowUtc)
         {
             var f = Builders<User>.Filter;
@@ -181,11 +187,13 @@ namespace Authentication.DomainService.Services
                     f.Eq(counter.LastFailure, null),
                     f.Lte(counter.LastFailure, nowUtc - LoginAttemptLease)));
 
-            var update = Builders<User>.Update
-                .Inc(counter.Count, 1)
-                .Set(counter.LastFailure, nowUtc)
-                .Set(x => x.LastUpdatedDate, nowUtc)
-                .Set(x => x.LastUpdatedBy, userId);
+            var update = ReferenceEquals(counter, LoginCounter)
+                ? ReserveLoginAttemptUpdate(userId, nowUtc)
+                : Builders<User>.Update
+                    .Inc(counter.Count, 1)
+                    .Set(counter.LastFailure, nowUtc)
+                    .Set(x => x.LastUpdatedDate, nowUtc)
+                    .Set(x => x.LastUpdatedBy, userId);
 
             return await _dataAccess.FindOneAndUpdateAsync(
                 GetCollection<User>(),
@@ -195,6 +203,40 @@ namespace Authentication.DomainService.Services
                 $"AuthenticationRepository.TryReserve{counter.Name}AttemptAsync",
                 new FindOneAndUpdateOptions<User> { ReturnDocument = ReturnDocument.After });
         }
+
+        /// <summary>
+        /// One atomic pipeline update: the count starts again at 1 when the last wrong password is
+        /// missing or older than <see cref="FailedLoginMemory"/>, otherwise it goes up by one.
+        /// </summary>
+        private static UpdateDefinition<User> ReserveLoginAttemptUpdate(string userId, DateTime nowUtc)
+        {
+            var count = "$" + ElementName(nameof(User.FailedLoginCount));
+            var lastFailure = "$" + ElementName(nameof(User.LastFailedLoginUtc));
+            var forgotten = new BsonDocument("$or", new BsonArray
+            {
+                new BsonDocument("$eq", new BsonArray { new BsonDocument("$ifNull", new BsonArray { lastFailure, BsonNull.Value }), BsonNull.Value }),
+                new BsonDocument("$lt", new BsonArray { lastFailure, new BsonDateTime(nowUtc - FailedLoginMemory) })
+            });
+            var nextCount = new BsonDocument("$cond", new BsonArray
+            {
+                forgotten,
+                1,
+                new BsonDocument("$add", new BsonArray { new BsonDocument("$ifNull", new BsonArray { count, 0 }), 1 })
+            });
+
+            var set = new BsonDocument
+            {
+                { ElementName(nameof(User.FailedLoginCount)), nextCount },
+                { ElementName(nameof(User.LastFailedLoginUtc)), new BsonDateTime(nowUtc) },
+                { ElementName(nameof(User.LastUpdatedDate)), new BsonDateTime(nowUtc) },
+                { ElementName(nameof(User.LastUpdatedBy)), new BsonDocument("$literal", userId) }
+            };
+            return Builders<User>.Update.Pipeline(new[] { new BsonDocument("$set", set) });
+        }
+
+        private static string ElementName(string memberName) =>
+            MongoDB.Bson.Serialization.BsonClassMap.LookupClassMap(typeof(User)).AllMemberMaps
+                .First(m => m.MemberName == memberName).ElementName;
 
         private async Task<bool> ReleaseAttemptAsync(AttemptCounter counter, string userId, DateTime nowUtc)
         {
@@ -299,16 +341,21 @@ namespace Authentication.DomainService.Services
                 Builders<User>.Filter.Eq(x => x.LockoutUntilUtc, null),
                 Builders<User>.Filter.Lte(x => x.LockoutUntilUtc, nowUtc));
 
-        /// <summary>Longest single lock, unless the tenant's base lock time is already longer.</summary>
+        /// <summary>The top of the lock ladder, unless the tenant's lock time is already longer.</summary>
         public const int MaxLockoutDurationInMinutes = 4 * 60;
 
         /// <summary>After this many quiet days the lock ladder starts again from the first step.</summary>
         public const int LockoutLadderResetDays = 7;
 
+        /// <summary>A tenant lock time below this counts as this.</summary>
+        public const int MinLockoutDurationInMinutes = 5;
+
+        /// <summary>Steps in the ladder: the first lock is level 0, the fifth and every later one level 4.</summary>
+        public const int LockoutLadderLevels = 5;
+
         /// <summary>
-        /// Applies the next lock. Each lock in a row adds the tenant's base lock time (15, 30, 45 …
-        /// minutes with the default), up to <see cref="MaxLockoutDurationInMinutes"/>. Both failure
-        /// counters start again from zero, so the next lock needs a full new round of wrong attempts.
+        /// Applies the next lock for the ladder length of <see cref="LockoutDurationMinutes"/>. Both
+        /// failure counters start again from zero, so the next lock needs a full new round of wrong attempts.
         /// </summary>
         private static UpdateDefinition<User> LockUpdate(User current, int baseDurationMinutes, DateTime nowUtc, string userId)
         {
@@ -329,11 +376,29 @@ namespace Authentication.DomainService.Services
                 ? 0
                 : Math.Max(0, lockoutCount);
 
+        /// <summary>
+        /// The 5-level ladder: x is the tenant's lock time (at least <see cref="MinLockoutDurationInMinutes"/>);
+        /// each level is y = (240 / x)^(1/4) times the one before, so the fifth lock is always
+        /// <see cref="MaxLockoutDurationInMinutes"/>. Lengths are rounded half away from zero to whole minutes.
+        /// A lock time of 240 minutes or more is used at every level.
+        /// </summary>
         public static int LockoutDurationMinutes(int previousLocks, int baseDurationMinutes)
         {
-            var step = Math.Max(1, baseDurationMinutes);
-            var cap = Math.Max(step, MaxLockoutDurationInMinutes);
-            return (int)Math.Min((long)step * (previousLocks + 1), cap);
+            var x = Math.Max(MinLockoutDurationInMinutes, baseDurationMinutes);
+            if (x >= MaxLockoutDurationInMinutes)
+            {
+                return x;
+            }
+
+            var topLevel = LockoutLadderLevels - 1;
+            var level = Math.Clamp(previousLocks, 0, topLevel);
+            if (level == topLevel)
+            {
+                return MaxLockoutDurationInMinutes;
+            }
+
+            var minutes = x * Math.Pow((double)MaxLockoutDurationInMinutes / x, (double)level / topLevel);
+            return (int)Math.Round(minutes, MidpointRounding.AwayFromZero);
         }
 
         /// <summary>

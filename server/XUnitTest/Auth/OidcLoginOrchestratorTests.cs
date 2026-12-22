@@ -1,4 +1,5 @@
-﻿using Authentication.DomainService.Authentication.LoginPolicies;
+﻿using Iam.DomainService.Accounts;
+using Authentication.DomainService.Authentication.LoginPolicies;
 using XUnitTest.TestSupport;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.Entities;
@@ -35,7 +36,7 @@ namespace XUnitTest.Auth
         private readonly Mock<ICaptchaEvaluator> _captcha = new();
         private readonly Mock<IAuthenticationDomainService> _authDomain = new();
         private readonly Mock<IUserActivityDispatcher> _activity = new();
-        private readonly Mock<IUnknownUserLoginGuard> _guard = XUnitTest.TestSupport.UnknownLoginGuardStub.Create();
+        private readonly Mock<IAccountService> _account = new();
         private readonly FakeLoginPolicy _loginPolicy = new();
 
         private readonly PasswordHasher _passwordHasher;
@@ -97,7 +98,8 @@ namespace XUnitTest.Auth
         private OidcLoginOrchestrator Create() =>
             new(_repo.Object, _mfaIssuer.Object, _authService.Object, _tenants.Object, _cache.Object,
                 _userRepo.Object, _passwordHasher, _auditWriter, _captchaEvaluator, _authorizationEndpoint,
-                NullLogger<OidcLoginOrchestrator>.Instance, _guard.Object, _loginPolicy);
+                NullLogger<OidcLoginOrchestrator>.Instance, _loginPolicy,
+                accountService: _account.Object, authenticationDomainService: _authDomain.Object);
 
         private static object? Prop(object? value, string name) =>
             value?.GetType().GetProperty(name)?.GetValue(value);
@@ -257,37 +259,126 @@ namespace XUnitTest.Auth
             result.Should().BeOfType<UnauthorizedObjectResult>();
         }
 
-        [Fact]
-        public async Task ExecuteAsync_ReturnsLocked_WhenUserLockedOut()
+        private static void ShouldBeInvalidCredentials(IActionResult result)
         {
+            var unauth = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
+            System.Text.Json.JsonSerializer.Serialize(unauth.Value).Should().Be("{\"error\":\"invalid_credentials\"}");
+        }
+
+        /// <summary>How long one BCrypt check of <see cref="ValidUser"/>'s hash takes here.</summary>
+        private static TimeSpan OneHashCheck()
+        {
+            var hash = ValidUser().Password;
+            BCrypt.Net.BCrypt.Verify("warm-up", hash);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            BCrypt.Net.BCrypt.Verify("x", hash);
+            return sw.Elapsed;
+        }
+
+        [Theory]
+        [InlineData(Plaintext)]
+        [InlineData("wrong-password")]
+        public async Task ExecuteAsync_LockedAccount_AnswersLikeAWrongPassword_WithOneHashCheck_AndNoReservation(string password)
+        {
+            // SPEC36 C1/H1/E2: the hidden lock, even with the right password.
             SetupOidcClientExists();
             var user = ValidUser();
             user.LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10);
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(user);
+            var oneCheck = OneHashCheck();
+            var res = new DefaultHttpContext().Response;
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var result = await Create().ExecuteAsync(PasswordRequest(password), Req(), res);
+            sw.Stop();
 
-            var obj = result.Should().BeOfType<ObjectResult>().Subject;
-            obj.StatusCode.Should().Be(StatusCodes.Status423Locked);
+            ShouldBeInvalidCredentials(result);
+            res.Headers.Should().BeEmpty("no IdP session cookie or other header");
+            sw.Elapsed.Should().BeGreaterThan(oneCheck / 2, "the stored hash is still checked");
+            _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
+            _repo.Verify(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+            _authService.Verify(a => a.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == LoginAuditEvents.LoginFailureAccountLocked)), Times.Once);
+            _account.Verify(a => a.NotifyAccountLockedAsync(It.IsAny<User>(), It.IsAny<AccountLockNotice>()), Times.Never);
         }
 
-        // ---------- password: captcha ----------
-
         [Fact]
-        public async Task ExecuteAsync_RequiresCaptcha_AndWritesAudit_WhenCaptchaMissing()
+        public async Task ExecuteAsync_UnknownName_RunsTheDummyCheck_AndTouchesNoCache()
         {
             SetupOidcClientExists();
-            var user = ValidUser();
-            user.FailedLoginCount = 2; // triggers captcha gate
-            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(user);
-            _captcha.Setup(c => c.GetConfigurationAsync())
-                .ReturnsAsync(new CaptchaConfiguration { IsEnable = true, CaptchaKey = "site-key" });
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
+            UnknownUserLoginGuard.VerifyAgainstDummy("warm-up", null);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var result = await Create().ExecuteAsync(PasswordRequest("wrong-password"), Req(), Res());
+            sw.Stop();
+
+            ShouldBeInvalidCredentials(result);
+            sw.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(5), "a BCrypt check at the default cost ran");
+            _cache.Invocations.Should().BeEmpty("no Redis state for names without an account");
+            _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
+        }
+
+        // ---------- password: captcha (every attempt, before the user is read) ----------
+
+        private void EnforceCaptcha() =>
+            _captcha.Setup(c => c.GetEnforcedConfigurationAsync())
+                .ReturnsAsync(new CaptchaConfiguration { IsEnable = true, CaptchaKey = "site-key", Provider = "recaptcha", CaptchaSecret = "s" });
+
+        [Fact]
+        public async Task ExecuteAsync_CaptchaEnforced_NoCode_Returns400CaptchaEnabled_OnTheFirstAttempt_WithoutReadingTheUser()
+        {
+            SetupOidcClientExists();
+            EnforceCaptcha();
 
             var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
-            Prop(bad.Value, "captcha_required").Should().Be(true);
-            _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.AtLeastOnce);
+            System.Text.Json.JsonSerializer.Serialize(bad.Value).Should().Be(
+                "{\"error\":\"captcha_enabled\",\"error_description\":\"Captcha verification is required\",\"captcha_required\":true,\"captcha_site_key\":\"site-key\"}");
+            _repo.Verify(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteAsync_CaptchaRejected_Returns400CaptchaInvalid_WithoutReadingTheUser()
+        {
+            SetupOidcClientExists();
+            EnforceCaptcha();
+            _captcha.Setup(c => c.VerifyAsync("bad", "recaptcha")).ReturnsAsync((object)new { Verified = false });
+            var request = PasswordRequest();
+            request.CaptchaCode = "bad";
+
+            var result = await Create().ExecuteAsync(request, Req(), Res());
+
+            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
+            System.Text.Json.JsonSerializer.Serialize(bad.Value).Should().Be(
+                "{\"error\":\"captcha_invalid\",\"error_description\":\"Captcha answer is invalid. Please try again.\",\"captcha_required\":true,\"captcha_site_key\":\"site-key\"}");
+            _repo.Verify(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteAsync_CaptchaNotEnforced_IgnoresAnyCode_WithoutCallingTheProvider()
+        {
+            SetupOidcClientExists();
+            _captcha.Setup(c => c.GetEnforcedConfigurationAsync()).ReturnsAsync((CaptchaConfiguration?)null);
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((User)null!);
+            var request = PasswordRequest();
+            request.CaptchaCode = "anything";
+
+            ShouldBeInvalidCredentials(await Create().ExecuteAsync(request, Req(), Res()));
+            _captcha.Verify(c => c.VerifyAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteAsync_InputClientAndPolicyChecks_StayAheadOfTheCaptchaGate()
+        {
+            EnforceCaptcha();
+            var noPassword = PasswordRequest();
+            noPassword.Password = "";
+            (await Create().ExecuteAsync(noPassword, Req(), Res())).Should().BeOfType<BadRequestObjectResult>()
+                .Which.Value.Should().BeEquivalentTo(new { error = "invalid_request" }, o => o.ExcludingMissingMembers());
+
+            _captcha.Verify(c => c.GetEnforcedConfigurationAsync(), Times.Never);
         }
 
         // ---------- password: wrong password ----------
@@ -302,15 +393,15 @@ namespace XUnitTest.Auth
 
             var result = await Create().ExecuteAsync(PasswordRequest(password: "wrong-password"), Req(), Res());
 
-            var unauth = result.Should().BeOfType<UnauthorizedObjectResult>().Subject;
-            Prop(unauth.Value, "error").Should().Be("invalid_credentials");
+            ShouldBeInvalidCredentials(result);
             _repo.Verify(r => r.TryReserveLoginAttemptAsync("user-1", 5, It.IsAny<DateTime>()), Times.Once);
             _repo.Verify(r => r.LockAccountIfLoginThresholdReachedAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
             _repo.Verify(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == LoginAuditEvents.LoginFailure)), Times.Once);
         }
 
         [Fact]
-        public async Task ExecuteAsync_ReturnsLocked_WhenPasswordWrong_TriggersLockout()
+        public async Task ExecuteAsync_TheAttemptThatLocks_AnswersInvalidCredentials_AndAnnouncesTheLockOnce()
         {
             SetupOidcClientExists();
             var user = ValidUser();
@@ -318,30 +409,41 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
             _repo.Setup(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()))
                 .ReturnsAsync(new User { ItemId = "user-1", FailedLoginCount = 5 });
+            var lockedUser = new User { ItemId = "user-1", LockoutUntilUtc = DateTime.UtcNow.AddMinutes(15) };
             _repo.Setup(r => r.LockAccountIfLoginThresholdReachedAsync("user-1", 5, It.IsAny<int>(), It.IsAny<DateTime>()))
-                .ReturnsAsync(new User { ItemId = "user-1", LockoutUntilUtc = DateTime.UtcNow.AddMinutes(15) });
+                .ReturnsAsync(lockedUser);
+            _authDomain.Setup(d => d.GetDeviceInfo("UA/1")).Returns(new DeviceInformation { Browser = "Chrome", OS = "Windows", Device = "desktop" });
+            var http = new DefaultHttpContext();
+            http.Request.Headers.UserAgent = "UA/1";
+            http.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("203.0.113.7");
 
-            var result = await Create().ExecuteAsync(PasswordRequest(password: "wrong-password"), Req(), Res());
+            var result = await Create().ExecuteAsync(PasswordRequest(password: "wrong-password"), http.Request, http.Response);
 
-            var obj = result.Should().BeOfType<ObjectResult>().Subject;
-            obj.StatusCode.Should().Be(StatusCodes.Status423Locked);
+            ShouldBeInvalidCredentials(result);
+            _account.Verify(a => a.NotifyAccountLockedAsync(lockedUser, new AccountLockNotice("failed_logins", "Chrome, Windows, desktop", "203.0.113.7")), Times.Once);
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == LoginAuditEvents.LoginFailureAccountLocked)), Times.Once);
         }
 
         [Fact]
-        public async Task ExecuteAsync_ReturnsLocked_WithoutPasswordCheck_WhenReservationRefused()
+        public async Task ExecuteAsync_NoFreeSlot_OneHashCheck_NoCount_InvalidCredentials()
         {
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(ValidUser());
             _repo.Setup(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>())).ReturnsAsync((User?)null);
+            var oneCheck = OneHashCheck();
 
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            sw.Stop();
 
-            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status423Locked);
+            ShouldBeInvalidCredentials(result);
+            sw.Elapsed.Should().BeGreaterThan(oneCheck / 2);
             _repo.Verify(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+            _repo.Verify(r => r.LockAccountIfLoginThresholdReachedAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
         }
 
         [Fact]
-        public async Task ExecuteAsync_ReturnsLocked_WhenPasswordRight_ButLockedMeanwhile()
+        public async Task ExecuteAsync_PasswordRight_ButLockedMeanwhile_AnswersInvalidCredentials()
         {
             SetupOidcClientExists();
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(ValidUser());
@@ -349,7 +451,7 @@ namespace XUnitTest.Auth
 
             var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
 
-            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status423Locked);
+            ShouldBeInvalidCredentials(result);
             _mfaIssuer.Verify(m => m.IsRequiredAsync(It.IsAny<User>()), Times.Never);
         }
 

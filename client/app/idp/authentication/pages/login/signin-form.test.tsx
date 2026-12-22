@@ -12,7 +12,25 @@ const h = vi.hoisted(() => ({
   isPending: false,
   resetCaptcha: vi.fn(),
   showError: vi.fn(),
+  captchaCode: "",
+  useCaptcha: vi.fn(),
+  uiConfig: vi.fn(),
 }));
+
+type UiCaptcha = { key: string; provider: string; generator: string } | null;
+
+/** What useOidcUiConfig returns for a config captcha (the hook's own rule is tested beside it). */
+const uiConfigFor = (captcha: UiCaptcha) => {
+  const provider = captcha?.provider.toLowerCase();
+  const usable = !!captcha?.key && (provider === "recaptcha" || provider === "hcaptcha");
+  const type = provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
+  return {
+    data: { captcha, template: null },
+    captchaEnabled: captcha != null,
+    usableCaptcha: usable ? { siteKey: captcha!.key, type } : null,
+    captchaType: type,
+  };
+};
 
 vi.mock("react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-router")>();
@@ -27,7 +45,13 @@ vi.mock("@seliseblocks/genesis-os", () => ({
 }));
 vi.mock("@/hooks/use-toast", () => ({ showErrorToast: (a: unknown) => h.showError(a) }));
 vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
-  useCaptcha: () => ({ captcha: {}, code: "", reset: h.resetCaptcha }),
+  useCaptcha: (args: unknown) => {
+    h.useCaptcha(args);
+    return { captcha: {}, code: h.captchaCode, reset: h.resetCaptcha };
+  },
+}));
+vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
+  useOidcUiConfig: (...args: unknown[]) => h.uiConfig(...args),
 }));
 vi.mock("@/components/captcha", () => ({ Captcha: () => <div data-testid="captcha" /> }));
 vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
@@ -56,6 +80,8 @@ const fillCredentials = () => {
 beforeEach(() => {
   vi.clearAllMocks();
   h.isPending = false;
+  h.captchaCode = "";
+  h.uiConfig.mockReturnValue(uiConfigFor(null));
 });
 
 describe("SigninForm", () => {
@@ -215,6 +241,86 @@ describe("SigninForm", () => {
       expect(h.showError).toHaveBeenCalledWith({ errors: "Something went wrong" }),
     );
   });
+});
+
+describe("SigninForm captcha before the first submit (SPEC36 H12, C15, C16)", () => {
+  const loginButton = () => screen.getByRole("button", { name: "Log in" });
+
+  it.each([
+    ["recaptcha", "reCaptcha-v2-checkbox"],
+    ["hCaptcha", "hCaptcha"],
+  ])(
+    "a usable %s config shows its widget before any submit, with Log in disabled",
+    (provider, type) => {
+      h.uiConfig.mockReturnValue(uiConfigFor({ key: "cfg-key", provider, generator: "" }));
+
+      renderForm();
+
+      expect(screen.getByTestId("captcha")).toBeInTheDocument();
+      expect(loginButton()).toBeDisabled();
+      expect(h.useCaptcha).toHaveBeenLastCalledWith({ siteKey: "cfg-key", type });
+      expect(h.mutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the solved code with the first attempt", async () => {
+    h.uiConfig.mockReturnValue(
+      uiConfigFor({ key: "cfg-key", provider: "recaptcha", generator: "" }),
+    );
+    h.captchaCode = "solved-token";
+    h.mutateAsync.mockResolvedValue({});
+
+    renderForm();
+    fillCredentials();
+    expect(loginButton()).toBeEnabled();
+    fireEvent.click(loginButton());
+
+    await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(1));
+    expect(h.mutateAsync.mock.calls[0][0]).toMatchObject({ captchaCode: "solved-token" });
+  });
+
+  it.each([
+    ["an unknown provider", { key: "cfg-key", provider: "bcaptcha", generator: "" }],
+    ["an empty key", { key: "", provider: "recaptcha", generator: "" }],
+    ["no captcha", null],
+  ])("%s: no widget, and the submit carries no code", async (_name, captcha) => {
+    h.uiConfig.mockReturnValue(uiConfigFor(captcha as UiCaptcha));
+    h.captchaCode = "stale";
+    h.mutateAsync.mockResolvedValue({});
+
+    renderForm();
+    expect(screen.queryByTestId("captcha")).not.toBeInTheDocument();
+    fillCredentials();
+    fireEvent.click(loginButton());
+
+    await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(1));
+    expect(h.mutateAsync.mock.calls[0][0]).not.toHaveProperty("captchaCode");
+  });
+
+  it("falls back to the server's site key when it asks for a captcha the page did not show", async () => {
+    h.mutateAsync.mockRejectedValue({
+      errors: { error: "captcha_enabled", captcha_site_key: "server-key", error_description: "x" },
+    });
+
+    renderForm();
+    fillCredentials();
+    fireEvent.click(loginButton());
+
+    await waitFor(() => expect(screen.getByTestId("captcha")).toBeInTheDocument());
+    expect(h.useCaptcha).toHaveBeenLastCalledWith({
+      siteKey: "server-key",
+      type: "reCaptcha-v2-checkbox",
+    });
+    expect(loginButton()).toBeDisabled();
+  });
+
+  it.each(["default", "oidc"] as const)(
+    "%s mode reads the config for the tenant it signs in to (no override)",
+    (mode) => {
+      renderForm({ mode });
+      expect(h.uiConfig).toHaveBeenCalledWith();
+    },
+  );
 });
 
 describe("SigninForm language", () => {

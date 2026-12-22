@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   signUpSettingLoading: false,
   oidcUiConfig: undefined as unknown,
   captchaEnabled: false,
+  usableCaptcha: null as { siteKey: string; type: string } | null,
+  captchaType: undefined as string | undefined,
+  useCaptchaArgs: [] as unknown[],
   signUpSetting: { isSignUpEnable: false } as unknown,
   captchaCode: "",
   animCtx: null as Record<string, unknown> | null,
@@ -58,7 +61,12 @@ vi.mock("@blocks-idp/authentication/hooks/use-auth", () => ({
   useGetLoginOptions: vi.fn(() => ({ data: h.loginOption, isLoading: h.loginOptionLoading })),
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
-  useOidcUiConfig: vi.fn(() => ({ data: h.oidcUiConfig, captchaEnabled: h.captchaEnabled })),
+  useOidcUiConfig: vi.fn(() => ({
+    data: h.oidcUiConfig,
+    captchaEnabled: h.captchaEnabled,
+    usableCaptcha: h.usableCaptcha,
+    captchaType: h.captchaType,
+  })),
 }));
 vi.mock("@blocks-idp/iam/hooks/use-user", () => ({
   useGetSignUpSetting: vi.fn(() => ({ data: h.signUpSetting, isLoading: h.signUpSettingLoading })),
@@ -67,7 +75,10 @@ vi.mock("@blocks-idp/authentication/utils/start-oidc-social-sign-in", () => ({
   startOidcSocialSignIn: (...args: unknown[]) => h.startSso(...args),
 }));
 vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
-  useCaptcha: vi.fn(() => ({ captcha: {}, code: h.captchaCode, reset: h.resetCaptcha })),
+  useCaptcha: vi.fn((args: unknown) => {
+    h.useCaptchaArgs.push(args);
+    return { captcha: {}, code: h.captchaCode, reset: h.resetCaptcha };
+  }),
 }));
 
 import { OidcLoginForm } from "./oidc-login-form";
@@ -133,6 +144,9 @@ beforeEach(() => {
   h.signUpSettingLoading = false;
   h.oidcUiConfig = { captcha: null, template: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE };
   h.captchaEnabled = false;
+  h.usableCaptcha = null;
+  h.captchaType = undefined;
+  h.useCaptchaArgs = [];
   h.signUpSetting = { isSignUpEnable: false };
   h.captchaCode = "";
   h.animCtx = null;
@@ -1033,5 +1047,118 @@ describe("OidcLoginForm", () => {
 
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("OidcLoginForm captcha before the first submit (SPEC36 H11, C15, C16, C17)", () => {
+  const loginButton = () => screen.getByRole("button", { name: /login/i });
+
+  /** A usable config as useOidcUiConfig reports it (its rule is tested beside the hook). */
+  const usable = (provider: string, type: string, key = "cfg-key") => {
+    h.oidcUiConfig = {
+      captcha: { key, provider, generator: "" },
+      template: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
+    };
+    h.captchaEnabled = true;
+    h.usableCaptcha = { siteKey: key, type };
+    h.captchaType = type;
+  };
+
+  it.each([
+    ["recaptcha", "reCaptcha-v2-checkbox"],
+    ["hcaptcha", "hCaptcha"],
+  ])(
+    "%s: the widget shows once the fields are valid, before any submit, with LOGIN disabled",
+    async (provider, type) => {
+      usable(provider, type);
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      renderForm();
+      expect(screen.queryByTestId("captcha")).not.toBeInTheDocument();
+      fillValid();
+
+      expect(await screen.findByTestId("captcha")).toBeInTheDocument();
+      expect(loginButton()).toBeDisabled();
+      expect(h.useCaptchaArgs.at(-1)).toMatchObject({ siteKey: "cfg-key", type });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the solved code with the first attempt", async () => {
+    usable("recaptcha", "reCaptcha-v2-checkbox");
+    h.captchaCode = "solved-token";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderForm();
+    fillValid();
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    fireEvent.click(loginButton());
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      captcha_code: "solved-token",
+    });
+    expect(
+      await screen.findByText("Invalid email or password. Please try again."),
+    ).toBeInTheDocument();
+    expect(h.resetCaptcha).toHaveBeenCalled();
+  });
+
+  it("an unusable config shows no widget and submits without a code", async () => {
+    h.oidcUiConfig = {
+      captcha: { key: "", provider: "bcaptcha", generator: "" },
+      template: DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
+    };
+    h.captchaEnabled = true;
+    h.captchaCode = "stale";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderForm();
+    fillValid();
+    expect(screen.queryByTestId("captcha")).not.toBeInTheDocument();
+    expect(loginButton()).toBeEnabled();
+    fireEvent.click(loginButton());
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty("captcha_code");
+  });
+
+  it("falls back to the server's site key when it asks for a captcha the page did not show", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(400, { error: "captcha_enabled", captcha_site_key: "server-key" }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderForm();
+    fillValid();
+    fireEvent.click(loginButton());
+
+    expect(await screen.findByText(/Captcha verification is required/)).toBeInTheDocument();
+    expect(await screen.findByTestId("captcha")).toBeInTheDocument();
+    expect(h.useCaptchaArgs.at(-1)).toMatchObject({ siteKey: "server-key" });
+    expect(loginButton()).toBeDisabled();
+  });
+
+  it("the invalid-credentials text comes from the English keys", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(401, { error: "invalid_credentials" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const en = (await import("@/i18n/iam.oidc.en.json")).default as Record<string, string>;
+
+    renderForm();
+    fillValid();
+    fireEvent.click(loginButton());
+
+    expect(await screen.findByText(en["OIDC_LOGIN_FORM.INVALID_CREDENTIALS"])).toBeInTheDocument();
   });
 });

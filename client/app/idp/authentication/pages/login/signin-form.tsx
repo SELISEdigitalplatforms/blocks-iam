@@ -28,6 +28,7 @@ import {
   buildOIDCNavigationUrl,
   getCurrentOIDCParams,
 } from "@blocks-idp/authentication/utils/oidc-utils";
+import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
 
 type SigninFormProps = {
   mode?: "default" | "oidc";
@@ -51,17 +52,22 @@ export const SigninForm = ({ mode = "default", oidcContext }: SigninFormProps) =
     resolver: zodResolver(signinFormSchema),
   });
   const { isPending, mutateAsync } = useSigninByEmail();
+  // The tenant this form signs in to: the URL tenant_id, the tenant path, then BLOCKS_X_BLOCKS_KEY.
+  const { usableCaptcha, captchaType: configCaptchaType } = useOidcUiConfig();
 
-  const googleSiteKey = captchaSiteKey || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
+  // A usable captcha is shown before the first submit (the server asks for it on every attempt);
+  // otherwise only after the server answers captcha_enabled, with the site key it sent.
+  const googleSiteKey =
+    usableCaptcha?.siteKey || captchaSiteKey || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
   const {
     captcha,
     code: captchaCode,
     reset: resetCaptcha,
   } = useCaptcha({
     siteKey: googleSiteKey,
-    type: "reCaptcha-v2-checkbox",
+    type: usableCaptcha?.type ?? configCaptchaType ?? "reCaptcha-v2-checkbox",
   });
-  const isTokenNeed = captchaRequired;
+  const isTokenNeed = !!usableCaptcha || captchaRequired;
 
   const buildRequestPayload = (values: z.infer<typeof signinFormSchema>) => {
     const captcha = isTokenNeed && captchaCode ? { captchaCode } : {};
