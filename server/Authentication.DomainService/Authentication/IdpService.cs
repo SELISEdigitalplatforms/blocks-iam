@@ -95,6 +95,36 @@ namespace Authentication.DomainService.Authentication
             });
         }
 
+        // Longer inputs are answered without a read; no registered client id or address comes near them.
+        internal const int ReturnTargetMaxClientIdLength = 200;
+        internal const int ReturnTargetMaxRedirectUriLength = 2048;
+
+        public async Task<IActionResult> GetReturnTargetAsync(string? clientId, string? redirectUri)
+        {
+            var none = new OkObjectResult(new ReturnTargetResponse());
+            if (string.IsNullOrWhiteSpace(clientId)
+                || string.IsNullOrWhiteSpace(redirectUri)
+                || clientId.Length > ReturnTargetMaxClientIdLength
+                || redirectUri.Length > ReturnTargetMaxRedirectUriLength)
+            {
+                return none;
+            }
+
+            var client = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
+            if (!RegisteredRedirectUris.IsUsable(client))
+            {
+                return none;
+            }
+
+            // Both values come from the registration, never from the request.
+            var registered = client.RedirectUris?.FirstOrDefault(entry => string.Equals(entry, redirectUri, StringComparison.Ordinal));
+            return new OkObjectResult(new ReturnTargetResponse
+            {
+                RedirectUri = registered,
+                ApplicationOrigin = RegisteredRedirectUris.TrustedOrigin(client, redirectUri)
+            });
+        }
+
         /// <summary>
         /// The pass/fail the client cannot work out for itself, for a rule the config endpoint
         /// published as <c>RequiresServerCheck</c>.

@@ -121,7 +121,27 @@ describe("startOidcSocialSignIn", () => {
     expect(leaving).toBe(true);
     expect(h.hrefSpy).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/auth");
     expect(h.replaceSpy).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem("oidc-sso-return-uri")).toBe("https://app.example.com/cb");
+    // The pair the error page asks the server to confirm (C15).
+    expect(JSON.parse(sessionStorage.getItem("oidc-sso-return-uri") ?? "null")).toEqual({
+      clientId: context.clientId,
+      redirectUri: "https://app.example.com/cb",
+    });
+  });
+
+  it("forgets a kept pair when the sign-in has no redirect_uri (device flow)", async () => {
+    sessionStorage.setItem(
+      "oidc-sso-return-uri",
+      JSON.stringify({ clientId: "old", redirectUri: "https://old.example.com/cb" }),
+    );
+    h.signinByOidcEmail.mockResolvedValue({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/auth",
+    });
+    await startOidcSocialSignIn({
+      provider: "google",
+      providerClientId: "g",
+      oidcContext: { ...context, redirectUri: undefined, returnUrl: "/device" },
+    });
+    expect(sessionStorage.getItem("oidc-sso-return-uri")).toBeNull();
   });
 
   it("replaces the page in history when asked, so Back skips it", async () => {

@@ -1,7 +1,7 @@
 import { AlertCircle, SearchX } from "lucide-react";
 import { useT } from "@seliseblocks/genesis-os/i18n";
 import { DEFAULT_OIDC_UI_TEMPLATE } from "@blocks-idp/authentication/models/oidc-ui-template";
-import { resolveLoginReturnTarget } from "@blocks-idp/authentication/utils/oidc-utils";
+import { useLoginReturnTarget } from "@blocks-idp/authentication/hooks/use-return-target";
 import { LoginReturnLink } from "@blocks-idp/authentication/components/login-return-link";
 import { OidcAuthShell, OidcFooter } from "./oidc-auth-shell";
 import { OIDC_ERROR_PANEL } from "./oidc-panel-config";
@@ -35,8 +35,9 @@ export const OidcLoginUnavailable = ({ reason, onRetry }: OidcLoginUnavailablePr
     : t("OIDC_SIGNIN.LOAD_FAILED_MESSAGE");
   const Icon = notFound ? SearchX : AlertCircle;
   const tone = TONE_CLASSES[notFound ? "warn" : "danger"];
-  // Only the application's own address: IAM's /oidc/login would be this same failing page.
-  const returnsToApplication = resolveLoginReturnTarget(true).external;
+  // Only the application's own address, once the server confirms it: IAM's /oidc/login would be
+  // this same failing page, so while the check is pending or has failed there is no link at all.
+  const returnsToApplication = useLoginReturnTarget(true).external;
 
   return (
     <OidcAuthShell
@@ -62,7 +63,9 @@ export const OidcLoginUnavailable = ({ reason, onRetry }: OidcLoginUnavailablePr
         data-testid="oidc-login-unavailable"
         className="flex flex-col items-center gap-6 text-center oidc-animate-fade-up"
       >
-        <div className={`flex h-16 w-16 items-center justify-center rounded-full border ${tone.ring}`}>
+        <div
+          className={`flex h-16 w-16 items-center justify-center rounded-full border ${tone.ring}`}
+        >
           <Icon className={`h-8 w-8 ${tone.icon}`} aria-hidden />
         </div>
 

@@ -90,13 +90,21 @@ namespace XUnitTest.Auth
             authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync("provider-1", It.IsAny<string>(), "https://cb"))
                 .ReturnsAsync(sentinel);
 
-            // Real OidcLoginOrchestrator; the social path uses only the cache + auth service.
+            // Real OidcLoginOrchestrator; the social path uses the client registration (client check),
+            // the cache and the auth service.
+            var authRepo = new Mock<IAuthenticationRepository>();
+            authRepo.Setup(r => r.GetOidcClientRegistrationAsync("client-1")).ReturnsAsync(new Blocks.Genesis.Entities.Iam.OidcClientRegistration
+            {
+                ClientId = "client-1",
+                IsActive = true,
+                RedirectUris = ["https://app.example.com/callback"]
+            });
             var orchestrator = new OidcLoginOrchestrator(
-                null!, null!, authService.Object, null!, cache.Object, null!, null!, null!, null!, null!,
+                authRepo.Object, null!, authService.Object, null!, cache.Object, null!, null!, null!, null!, null!,
                 NullLogger<OidcLoginOrchestrator>.Instance, new FakeLoginPolicy());
             var flow = new AuthorizationFlowService(orchestrator, null!, null!);
 
-            var request = new OidcLoginRequest { ProviderClientId = "provider-1", ProviderRedirectUri = "https://cb" };
+            var request = new OidcLoginRequest { ClientId = "client-1", RedirectUri = "https://app.example.com/callback", ProviderClientId = "provider-1", ProviderRedirectUri = "https://cb" };
             var result = await flow.ExecuteOidcLoginAsync(request, new DefaultHttpContext().Request, new DefaultHttpContext().Response);
 
             result.Should().BeSameAs(sentinel);

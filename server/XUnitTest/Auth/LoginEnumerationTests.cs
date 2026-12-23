@@ -169,7 +169,7 @@ namespace XUnitTest.Auth
         private OidcLoginOrchestrator Hosted()
         {
             ForwardUsers(_hostedRepo, _repo, _config);
-            _hostedRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(new OidcClientRegistration { ClientId = "client-1" });
+            _hostedRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(new OidcClientRegistration { ClientId = "client-1", RedirectUris = ["https://app.example.com/callback"] });
 
             var authService = new Mock<IAuthenticationService>();
             var tenants = new Mock<ITenants>();

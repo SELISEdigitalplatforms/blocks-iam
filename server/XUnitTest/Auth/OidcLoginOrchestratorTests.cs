@@ -67,6 +67,8 @@ namespace XUnitTest.Auth
             _repo.Setup(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()))
                 .ReturnsAsync(new User { ItemId = "user-1", FailedLoginCount = 1 });
             _repo.Setup(r => r.ReleaseLoginAttemptAsync(It.IsAny<string>(), It.IsAny<DateTime>())).ReturnsAsync(true);
+            // Every branch runs the client check first; tests about later steps name a registered pair.
+            SetupOidcClientExists();
 
             _passwordHasher = new PasswordHasher(NullLogger<PasswordHasher>.Instance);
             _auditWriter = new OidcLoginAuditWriter(_authDomain.Object, _activity.Object, NullLogger<OidcLoginAuditWriter>.Instance);
@@ -128,9 +130,15 @@ namespace XUnitTest.Auth
             Scope = scope
         };
 
+        private const string RegisteredRedirectUri = "https://app.example.com/callback";
+
+        // An active client with the address every request here names registered (spec #782 client check).
+        private static OidcClientRegistration RegisteredClient() =>
+            new() { ClientId = "client-1", IsActive = true, RedirectUris = [RegisteredRedirectUri] };
+
         private void SetupOidcClientExists() =>
             _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
-                .ReturnsAsync(new OidcClientRegistration { ClientId = "client-1" });
+                .ReturnsAsync(RegisteredClient());
 
         // ---------- routing: social ----------
 
@@ -142,7 +150,7 @@ namespace XUnitTest.Auth
             _authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync("prov-1", It.IsAny<string>(), It.IsAny<string>()))
                 .ReturnsAsync(expected);
 
-            var request = new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb" };
+            var request = new OidcLoginRequest { ClientId = "client-1", RedirectUri = RegisteredRedirectUri, ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb" };
             var result = await Create().ExecuteAsync(request, Req(), Res());
 
             result.Should().BeSameAs(expected);
@@ -166,7 +174,7 @@ namespace XUnitTest.Auth
                 .ReturnsAsync(new OkObjectResult(new { }));
 
             await Create().ExecuteAsync(
-                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", Intent = intent }, Req(), Res());
+                new OidcLoginRequest { ClientId = "client-1", RedirectUri = RegisteredRedirectUri, ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", Intent = intent }, Req(), Res());
 
             var cached = System.Text.Json.JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(context!)!;
             cached.Intent.Should().Be(stored);
@@ -178,7 +186,9 @@ namespace XUnitTest.Auth
         [Fact]
         public async Task ExecuteAsync_ReturnsInvalidRequest_WhenUsernameOrPasswordMissing()
         {
-            var result = await Create().ExecuteAsync(new OidcLoginRequest { Username = "", Password = "" }, Req(), Res());
+            // The client check runs first (spec #782 D3), so the pair is a registered one here.
+            var result = await Create().ExecuteAsync(
+                new OidcLoginRequest { Username = "", Password = "", ClientId = "client-1", RedirectUri = RegisteredRedirectUri }, Req(), Res());
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_request");
@@ -725,7 +735,7 @@ namespace XUnitTest.Auth
             _authService.Setup(s => s.GetOidcSocialAuthorizationUrlAsync("prov-1", It.IsAny<string>(), "https://cb")).ReturnsAsync(started);
 
             var result = await Create().ExecuteAsync(
-                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = "jdoe+x@selisegroup.com" }, Req(), Res());
+                new OidcLoginRequest { ClientId = "client-1", RedirectUri = RegisteredRedirectUri, ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = "jdoe+x@selisegroup.com" }, Req(), Res());
 
             result.Should().BeSameAs(started);
             JsonDocument.Parse(context!).RootElement.GetProperty("loginHint").GetString().Should().Be("jdoe+x@selisegroup.com");
@@ -745,7 +755,7 @@ namespace XUnitTest.Auth
                 .ReturnsAsync(new OkObjectResult(new { }));
 
             await Create().ExecuteAsync(
-                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
+                new OidcLoginRequest { ClientId = "client-1", RedirectUri = RegisteredRedirectUri, ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
 
             JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(context!)!.LoginHint.Should().BeNull();
         }
@@ -764,7 +774,7 @@ namespace XUnitTest.Auth
         public async Task C14_SocialStart_WithAnInvalidLoginHint_Is400_BeforeAnyCacheWriteOrProviderRead(string hint)
         {
             var result = await Create().ExecuteAsync(
-                new OidcLoginRequest { ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
+                new OidcLoginRequest { ClientId = "client-1", RedirectUri = RegisteredRedirectUri, ProviderClientId = "prov-1", ProviderRedirectUri = "https://cb", LoginHint = hint }, Req(), Res());
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             JsonSerializer.Serialize(bad.Value).Should().Be(
@@ -807,6 +817,259 @@ namespace XUnitTest.Auth
 
             var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
             Prop(bad.Value, "error").Should().Be("invalid_mfa_session");
+        }
+    
+        // ================= #782: the client check in every branch (H3-H5, C5-C8, C17) =================
+
+        private const string Unregistered = "https://elsewhere.example.net/cb";
+
+        private OidcLoginRequest SignInLegRequest(string? clientId = "client-1", string? redirectUri = RegisteredRedirectUri) => new()
+        {
+            Username = "u@example.com",
+            Password = Plaintext,
+            ClientId = clientId,
+            RedirectUri = redirectUri,
+            TenantId = TenantId
+        };
+
+        private static OidcLoginRequest SocialRequest(string? clientId = "client-1", string? redirectUri = RegisteredRedirectUri) => new()
+        {
+            ClientId = clientId,
+            RedirectUri = redirectUri,
+            ProviderClientId = "prov-1",
+            ProviderRedirectUri = "https://cb",
+            TenantId = TenantId
+        };
+
+        private void CachedMfaContext(string clientId, string redirectUri) =>
+            _cache.Setup(c => c.GetStringValueAsync("oidc_mfa_login:mfa-1"))
+                .ReturnsAsync(JsonSerializer.Serialize(new
+                {
+                    UserId = "user-1",
+                    ClientId = clientId,
+                    RedirectUri = redirectUri,
+                    Scope = "openid",
+                    State = "st",
+                    Nonce = "no",
+                    CodeChallenge = "",
+                    CodeChallengeMethod = "S256",
+                    TenantId = TenantId
+                }));
+
+        private void ClientIs(OidcClientRegistration? client) =>
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(client!);
+
+        /// <summary>Nothing after the client check ran: no user, captcha, hash, attempt, audit, cache write, provider.</summary>
+        private void NothingElseRan()
+        {
+            _repo.Verify(r => r.GetUserByUsernameAsync(It.IsAny<string>()), Times.Never);
+            _repo.Verify(r => r.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
+            _captcha.Verify(c => c.GetEnforcedConfigurationAsync(), Times.Never);
+            _captcha.Verify(c => c.GetConfigurationAsync(), Times.Never);
+            _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
+            _repo.Verify(r => r.TryReserveMfaAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
+            _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Never);
+            _mfaIssuer.Verify(m => m.WriteAuditAsync(It.IsAny<MfaAuditEvent>(), It.IsAny<CancellationToken>()), Times.Never);
+            _cache.Verify(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()), Times.Never);
+            _cache.Verify(c => c.RemoveKeyAsync(It.IsAny<string>()), Times.Never);
+            _authService.Verify(a => a.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _loginPolicy.Checks.Should().BeEmpty();
+        }
+
+        private static void ShouldAnswer(IActionResult result, string error, string description)
+        {
+            var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
+            Prop(bad.Value, "error").Should().Be(error);
+            Prop(bad.Value, "error_description").Should().Be(description);
+        }
+
+        public static TheoryData<string> Branches => new() { "password", "social", "mfa" };
+
+        private Task<IActionResult> RunBranch(string branch, string? clientId, string? redirectUri)
+        {
+            if (branch == "mfa")
+            {
+                CachedMfaContext(clientId ?? string.Empty, redirectUri ?? string.Empty);
+                return Create().ExecuteAsync(MfaRequest(), Req(), Res());
+            }
+
+            return Create().ExecuteAsync(branch == "social" ? SocialRequest(clientId, redirectUri) : SignInLegRequest(clientId, redirectUri), Req(), Res());
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C5_UnregisteredAddress_IsRefusedFirst_AndNothingElseRuns(string branch)
+        {
+            var result = await RunBranch(branch, "client-1", Unregistered);
+
+            ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
+            NothingElseRan();
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C6_BlankAddress_ForAClientThatIsNotDeviceFlow_IsRequired(string branch)
+        {
+            var result = await RunBranch(branch, "client-1", "");
+
+            ShouldAnswer(result, "invalid_request", "redirect_uri is required");
+            NothingElseRan();
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C7_BlankClient_IsRefusedFirst(string branch)
+        {
+            var result = await RunBranch(branch, "", RegisteredRedirectUri);
+
+            ShouldAnswer(result, "invalid_client", "client_id is required");
+            _repo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Never);
+            NothingElseRan();
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C7_UnknownOrInactiveClient_GetsTheNotFoundAnswer(string branch)
+        {
+            ClientIs(null);
+            var unknown = await RunBranch(branch, "client-1", RegisteredRedirectUri);
+            ShouldAnswer(unknown, "invalid_client", "OIDC client 'client-1' not found or not configured");
+
+            ClientIs(new OidcClientRegistration { ClientId = "client-1", IsActive = false, RedirectUris = [RegisteredRedirectUri] });
+            var inactive = await RunBranch(branch, "client-1", RegisteredRedirectUri);
+            ShouldAnswer(inactive, "invalid_client", "OIDC client 'client-1' not found or not configured");
+            NothingElseRan();
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C6_UnknownClient_WithABlankAddress_GetsTheRedirectUriAnswer(string branch)
+        {
+            ClientIs(null);
+
+            var result = await RunBranch(branch, "client-1", " ");
+
+            ShouldAnswer(result, "invalid_request", "redirect_uri is required");
+        }
+
+        [Theory]
+        [InlineData("https://app.example.com/callback/")]
+        [InlineData("https://APP.example.com/callback")]
+        [InlineData("https://app.example.com/Callback")]
+        [InlineData("https://app.example.com:443/callback")]
+        [InlineData("https://app.example.com/callback?x=1")]
+        public async Task C8_TheAddressIsComparedExactly(string requested)
+        {
+            var result = await Create().ExecuteAsync(SignInLegRequest(redirectUri: requested), Req(), Res());
+
+            ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task H5_DeviceFlowClient_WithABlankAddress_PassesTheClientCheck(string branch)
+        {
+            ClientIs(new OidcClientRegistration { ClientId = "device-1", IsActive = true, IsDeviceFlowClient = true, RedirectUris = [] });
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
+            _repo.Setup(r => r.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
+            _cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>())).ReturnsAsync(true);
+            var provider = new OkObjectResult(new { url = "https://social" });
+            _authService.Setup(a => a.GetOidcSocialAuthorizationUrlAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(provider);
+
+            var result = await RunBranch(branch, "device-1", "");
+
+            // Past the client check: the next step's answer (wrong password, provider URL, unknown user).
+            result.Should().NotBeOfType<BadRequestObjectResult>();
+        }
+
+        [Theory]
+        [MemberData(nameof(Branches))]
+        public async Task C5_DeviceFlowClient_WithAnUnregisteredAddress_IsRefused(string branch)
+        {
+            ClientIs(new OidcClientRegistration { ClientId = "device-1", IsActive = true, IsDeviceFlowClient = true, RedirectUris = [] });
+
+            var result = await RunBranch(branch, "device-1", Unregistered);
+
+            ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
+            NothingElseRan();
+        }
+
+        [Fact]
+        public async Task C6_InactiveDeviceFlowClient_WithABlankAddress_IsAskedForTheAddress()
+        {
+            ClientIs(new OidcClientRegistration { ClientId = "device-1", IsActive = false, IsDeviceFlowClient = true, RedirectUris = [] });
+
+            var result = await Create().ExecuteAsync(SignInLegRequest("device-1", ""), Req(), Res());
+
+            ShouldAnswer(result, "invalid_request", "redirect_uri is required");
+        }
+
+        [Fact]
+        public async Task D3_TheClientCheck_PrecedesTheUsernameAndPasswordCheck()
+        {
+            var result = await Create().ExecuteAsync(
+                new OidcLoginRequest { ClientId = "client-1", RedirectUri = Unregistered, TenantId = TenantId }, Req(), Res());
+
+            ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
+        }
+
+        [Fact]
+        public async Task H4_SocialStart_WithARegisteredPair_CachesTheContext_WithOneClientRead()
+        {
+            string? cached = null;
+            _cache.Setup(c => c.AddStringValueAsync(It.Is<string>(k => k.StartsWith("oidc_context:")), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((_, value, _) => cached = value)
+                .ReturnsAsync(true);
+            var provider = new OkObjectResult(new { url = "https://social" });
+            _authService.Setup(a => a.GetOidcSocialAuthorizationUrlAsync("prov-1", It.IsAny<string>(), "https://cb")).ReturnsAsync(provider);
+
+            var result = await Create().ExecuteAsync(SocialRequest(), Req(), Res());
+
+            result.Should().BeSameAs(provider);
+            var context = JsonSerializer.Deserialize<Authentication.DomainService.Shared.Dtos.OidcContext>(cached!)!;
+            context.ClientId.Should().Be("client-1");
+            context.RedirectUri.Should().Be(RegisteredRedirectUri);
+            _repo.Verify(r => r.GetOidcClientRegistrationAsync("client-1"), Times.Once);
+        }
+
+        [Fact]
+        public async Task MfaCompletion_RefusedByTheClientCheck_LeavesTheContext_AndCountsNoAttempt()
+        {
+            ClientIs(new OidcClientRegistration { ClientId = "client-1", IsActive = true, RedirectUris = ["https://app.example.com/moved"] });
+            CachedMfaContext("client-1", RegisteredRedirectUri);
+
+            var result = await Create().ExecuteAsync(MfaRequest(), Req(), Res());
+
+            ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
+            _cache.Verify(c => c.RemoveKeyAsync(It.IsAny<string>()), Times.Never);
+            _repo.Verify(r => r.TryReserveMfaAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never);
+            _mfaIssuer.Verify(m => m.GetOtpServiceAsync(It.IsAny<User>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task H3_PasswordLeg_ReadsTheClientOnce()
+        {
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
+
+            var result = await Create().ExecuteAsync(SignInLegRequest(), Req(), Res());
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _repo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task C17_TheRefusalLog_NamesTheClient_NeverTheAddress()
+        {
+            var logger = new XUnitTest.TestDoubles.CapturingLogger<OidcLoginOrchestrator>();
+            var orchestrator = new OidcLoginOrchestrator(_repo.Object, _mfaIssuer.Object, _authService.Object, _tenants.Object, _cache.Object,
+                _userRepo.Object, _passwordHasher, _auditWriter, _captchaEvaluator, _authorizationEndpoint,
+                logger, _loginPolicy, accountService: _account.Object, authenticationDomainService: _authDomain.Object);
+
+            await orchestrator.ExecuteAsync(SignInLegRequest(redirectUri: Unregistered), Req(), Res());
+            await orchestrator.ExecuteAsync(SocialRequest(redirectUri: Unregistered), Req(), Res());
+
+            logger.Entries.Should().HaveCount(2).And.AllSatisfy(e => e.Message.Should().Contain("client-1"));
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text => text.Should().NotContain("elsewhere.example.net"));
         }
     }
 }
