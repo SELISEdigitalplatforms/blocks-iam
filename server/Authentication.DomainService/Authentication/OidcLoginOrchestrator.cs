@@ -28,6 +28,8 @@ namespace Authentication.DomainService.Authentication
     public sealed class OidcLoginOrchestrator
     {
         private const string DefaultScope = "openid profile email offline_access";
+        private const string ErrorInvalidRequest = "invalid_request";
+        private const string ErrorInvalidClient = "invalid_client";
 
         /// <summary>
         /// Falls back to the default scope when the caller supplies none.
@@ -234,7 +236,7 @@ namespace Authentication.DomainService.Authentication
         {
             if (string.IsNullOrWhiteSpace(clientId))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_client", error_description = "client_id is required" }), null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = "client_id is required" }), null);
             }
 
             var oidcClient = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
@@ -244,20 +246,20 @@ namespace Authentication.DomainService.Authentication
             // unknown client without an address still gets the redirect_uri answer.
             if (string.IsNullOrWhiteSpace(redirectUri) && !(usable && oidcClient.IsDeviceFlowClient))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "redirect_uri is required" }), null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "redirect_uri is required" }), null);
             }
 
             // An inactive client gets the same answer as an unknown one.
             if (!usable)
             {
-                return (new BadRequestObjectResult(new { error = "invalid_client", error_description = $"OIDC client '{clientId}' not found or not configured" }), null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = $"OIDC client '{clientId}' not found or not configured" }), null);
             }
 
             // Every client, device flow included: a non-blank address must be registered.
             if (!string.IsNullOrWhiteSpace(redirectUri) && !RegisteredRedirectUris.IsRegistered(oidcClient, redirectUri))
             {
                 _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(clientId));
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "Invalid redirect_uri" }), null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "Invalid redirect_uri" }), null);
             }
 
             return (null, oidcClient);
@@ -273,7 +275,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "username and password are required" }), null, null, null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "username and password are required" }), null, null, null);
             }
 
             // Tenant login policy, before any user lookup or password check.
@@ -431,35 +433,13 @@ namespace Authentication.DomainService.Authentication
         {
             if (string.IsNullOrWhiteSpace(request.MfaId) || string.IsNullOrWhiteSpace(request.MfaCode))
             {
-                return new BadRequestObjectResult(new { error = "invalid_request", error_description = "mfa_id and mfa_code are required" });
+                return new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "mfa_id and mfa_code are required" });
             }
 
-            var contextRaw = await _cacheClient.GetStringValueAsync($"oidc_mfa_login:{request.MfaId}");
-            if (string.IsNullOrWhiteSpace(contextRaw))
+            var (sessionError, mfaContext) = await LoadMfaSessionAsync(request.MfaId);
+            if (sessionError != null)
             {
-                return new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is expired or invalid" });
-            }
-
-            var mfaContext = JsonSerializer.Deserialize<OidcMfaLoginContext>(contextRaw);
-            if (mfaContext == null || string.IsNullOrWhiteSpace(mfaContext.UserId))
-            {
-                return new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is invalid" });
-            }
-
-            // The cached pair is checked again: the client may have been switched off, or the address
-            // removed from its registration, since the password step. A refusal leaves the context to
-            // expire and counts no attempt.
-            var (clientError, mfaClient) = await CheckClientAsync(mfaContext.ClientId, mfaContext.RedirectUri);
-            if (clientError != null)
-            {
-                return clientError;
-            }
-
-            // A method turned off between the password step and the code step stops here.
-            var policy = await _loginPolicy.CheckAsync(LoginChannel.Oidc, LoginMethods.Password, mfaClient);
-            if (!policy.IsAllowed)
-            {
-                return LoginNotAllowed(policy);
+                return sessionError;
             }
 
             var user = await _authenticationRepository.GetUserByIdAsync(mfaContext.UserId);
@@ -545,6 +525,37 @@ namespace Authentication.DomainService.Authentication
                 loginMethod: LoginMethods.Password);
 
             return await AuditLoginSuccessUnlessRefusedAsync(authorizeResult, () => _auditWriter.WriteAsync(mfaContext.TenantId, mfaContext.ClientId, user, httpRequest, LoginAuditEvents.LoginSuccess, LoginAuditEvents.OidcLoginSuccess));
+        }
+
+        /// <summary>
+        /// The cached sign-in an MFA code completes, once its client and address pass the client check and
+        /// the login policy still allows the method. A refusal leaves the context to expire and counts no attempt.
+        /// </summary>
+        private async Task<(IActionResult? Error, OidcMfaLoginContext Context)> LoadMfaSessionAsync(string mfaId)
+        {
+            var contextRaw = await _cacheClient.GetStringValueAsync($"oidc_mfa_login:{mfaId}");
+            if (string.IsNullOrWhiteSpace(contextRaw))
+            {
+                return (new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is expired or invalid" }), null!);
+            }
+
+            var mfaContext = JsonSerializer.Deserialize<OidcMfaLoginContext>(contextRaw);
+            if (mfaContext == null || string.IsNullOrWhiteSpace(mfaContext.UserId))
+            {
+                return (new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is invalid" }), null!);
+            }
+
+            // The cached pair is checked again: the client may have been switched off, or the address
+            // removed from its registration, since the password step.
+            var (clientError, mfaClient) = await CheckClientAsync(mfaContext.ClientId, mfaContext.RedirectUri);
+            if (clientError != null)
+            {
+                return (clientError, null!);
+            }
+
+            // A method turned off between the password step and the code step stops here.
+            var policy = await _loginPolicy.CheckAsync(LoginChannel.Oidc, LoginMethods.Password, mfaClient);
+            return policy.IsAllowed ? (null, mfaContext) : (LoginNotAllowed(policy), null!);
         }
 
         // A sign-in refused for a disabled organization is not a successful login (spec #668 Q7).
