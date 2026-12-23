@@ -57,7 +57,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IIamDataAccess, IamDataAccess>();
 
             #region Authentication
-            serviceCollection.AddHttpClient(OidcDiscoveryClient.HttpClientName);
+            serviceCollection.AddGuardedOutboundHttpClients();
             serviceCollection.AddSingleton<OidcDiscoveryClient>();
             serviceCollection.AddSingleton<AuthenticationRequestValidators>();
             serviceCollection.AddSingleton<IAuthenticationDomainService, AuthenticationDomainService>();
