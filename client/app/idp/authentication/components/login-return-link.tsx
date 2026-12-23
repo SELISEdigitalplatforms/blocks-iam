@@ -34,7 +34,9 @@ export const LoginReturnLink = ({ preferOidcLogin, tenantId, ...rest }: LoginRet
 
   // Nothing to confirm: IAM's own sign-in, with no call to the server.
   if (!getReturnTargetInputs(isOidc, preferOidcLogin).needsCheck) {
-    return <ReturnLink target={resolveLoginReturnTarget(isOidc, { preferOidcLogin })} {...rest} />;
+    return (
+      <ReturnLink destination={resolveLoginReturnTarget(isOidc, { preferOidcLogin })} {...rest} />
+    );
   }
 
   return (
@@ -54,24 +56,26 @@ const ConfirmedReturnLink = ({
   tenantId,
   ...rest
 }: LoginReturnLinkProps & { isOidc: boolean }) => (
-  <ReturnLink target={useLoginReturnTarget(isOidc, { preferOidcLogin, tenantId })} {...rest} />
+  <ReturnLink destination={useLoginReturnTarget(isOidc, { preferOidcLogin, tenantId })} {...rest} />
 );
 
 const ReturnLink = ({
-  target,
+  destination,
   children,
   ...rest
-}: Omit<ComponentPropsWithRef<"a">, "href"> & { target: { href: string; external: boolean } }) => {
-  if (target.external) {
+}: Omit<ComponentPropsWithRef<"a">, "href"> & {
+  destination: { href: string; external: boolean };
+}) => {
+  if (destination.external) {
     return (
-      <a href={target.href} {...rest}>
+      <a href={destination.href} {...rest}>
         {children}
       </a>
     );
   }
 
   return (
-    <Link to={target.href} {...rest}>
+    <Link to={destination.href} {...rest}>
       {children}
     </Link>
   );
