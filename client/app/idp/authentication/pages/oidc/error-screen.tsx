@@ -2,12 +2,9 @@ import { useOIDCContext } from "@/layouts/oidc-layout";
 import { LoginReturnLink } from "@blocks-idp/authentication/components/login-return-link";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
 import { DEFAULT_OIDC_UI_TEMPLATE } from "@blocks-idp/authentication/models/oidc-ui-template";
-import {
-  readSsoReturnUri,
-  resolveLoginReturnTarget,
-} from "@blocks-idp/authentication/utils/oidc-utils";
+import { useLoginReturnTarget } from "@blocks-idp/authentication/hooks/use-return-target";
 import { AlertCircle, CheckCircle2, Clock, type LucideIcon } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { useSearchParams } from "react-router";
 import { useT, type TFunction } from "@seliseblocks/genesis-os/i18n";
 import { OidcAuthShell, OidcFooter, useOidcAuthAnimation } from "./oidc-auth-shell";
@@ -115,10 +112,11 @@ export const OIDCErrorScreen = () => {
   const tone = TONE_CLASSES[copy.tone];
   const Icon = copy.icon;
 
-  const fallbackRedirectUri = useMemo(() => readSsoReturnUri(), []);
-  const returnsToApplication = resolveLoginReturnTarget(true, {
+  const pageTenantId = tenantId || searchParams.get("tenant_id") || undefined;
+  // The same confirmed answer LoginReturnLink below reads (one shared query).
+  const returnsToApplication = useLoginReturnTarget(true, {
     preferOidcLogin: true,
-    fallbackRedirectUri,
+    tenantId: pageTenantId,
   }).external;
 
   return (
@@ -149,7 +147,7 @@ export const OIDCErrorScreen = () => {
 
         <LoginReturnLink
           preferOidcLogin
-          fallbackRedirectUri={fallbackRedirectUri}
+          tenantId={pageTenantId}
           className="oidc-sci-fi-btn flex w-full items-center justify-center"
         >
           {returnsToApplication

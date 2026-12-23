@@ -16,10 +16,8 @@ import { AUTH_ENDPOINTS } from "@blocks-idp/authentication/constants/endpoint.co
 import { LoginReturnLink } from "@blocks-idp/authentication/components/login-return-link";
 import { useOidcAuthAnimation } from "@blocks-idp/authentication/pages/oidc/oidc-auth-shell";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
-import {
-  extractOIDCParams,
-  resolveLoginReturnTarget,
-} from "@blocks-idp/authentication/utils/oidc-utils";
+import { useLoginReturnTarget } from "@blocks-idp/authentication/hooks/use-return-target";
+import { extractOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useLocation, useNavigate } from "react-router";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
@@ -98,7 +96,7 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
 
   // Both ways out lead to the sign-in of this same flow: the OS console's or the construct
   // app's client, tenant and PKCE challenge. A page without them falls back to the application.
-  const backToSignInLabel = resolveLoginReturnTarget(location.pathname.startsWith("/oidc"), {
+  const backToSignInLabel = useLoginReturnTarget(location.pathname.startsWith("/oidc"), {
     preferOidcLogin: true,
   }).external
     ? t("MFA_CHECK_FORM.BACK_TO_APPLICATION")

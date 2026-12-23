@@ -20,6 +20,19 @@ const h = vi.hoisted(() => ({
   animCtx: null as Record<string, unknown> | null,
   accountSelectorProps: null as Record<string, unknown> | null,
   startSso: vi.fn(),
+  // The server's return-target answer as the open dialog reads it, and what it was asked.
+  returnTarget: { redirectUri: null, applicationOrigin: null } as {
+    redirectUri: string | null;
+    applicationOrigin: string | null;
+  },
+  useReturnTarget: vi.fn(),
+}));
+
+vi.mock("@blocks-idp/authentication/hooks/use-return-target", () => ({
+  useReturnTarget: (request: unknown) => {
+    h.useReturnTarget(request);
+    return h.returnTarget;
+  },
 }));
 
 vi.mock("react-router", async (importOriginal) => {
@@ -138,6 +151,8 @@ const setPageOrigin = (origin: string) =>
   });
 
 beforeEach(() => {
+  h.returnTarget = { redirectUri: null, applicationOrigin: null };
+  h.useReturnTarget.mockReset();
   vi.clearAllMocks();
   h.loginOption = undefined;
   h.loginOptionLoading = false;
@@ -909,18 +924,39 @@ describe("OidcLoginForm", () => {
       expect(await screen.findByRole("button", { name: "Return to Acme" })).toBeInTheDocument();
     });
 
-    it("hands the user back to the application that sent them", async () => {
+    it("hands the user back to the address the server confirmed (H11)", async () => {
+      h.returnTarget = {
+        redirectUri: "https://app.example.com/login/callback",
+        applicationOrigin: "https://app.example.com",
+      };
       renderForm({
         initialError: SSO_ERROR,
         redirectUri: "https://app.example.com/login/callback",
+        tenantId: "tenant-1",
       });
 
       fireEvent.click(await screen.findByRole("button", { name: "Back to Login" }));
 
       expect(window.location.href).toBe("https://app.example.com/login/callback");
+      expect(h.useReturnTarget).toHaveBeenCalledWith({
+        clientId: "client-1",
+        redirectUri: "https://app.example.com/login/callback",
+        tenantId: "tenant-1",
+      });
     });
 
-    it("closes the dialog without navigating when the redirect_uri is refused (C11)", async () => {
+    it("closes the dialog and stays on IAM while the address is not confirmed (C13, C14)", async () => {
+      renderForm({ initialError: SSO_ERROR, redirectUri: "https://elsewhere.example.net/cb" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Back to Login" }));
+
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+      expect(window.location.href).toBe("");
+      expect(screen.getByPlaceholderText("name@company.com")).toBeInTheDocument();
+    });
+
+    it("closes the dialog without navigating when the confirmed address is refused (C11)", async () => {
+      h.returnTarget = { redirectUri: "javascript:alert(1)", applicationOrigin: null };
       renderForm({ initialError: SSO_ERROR, redirectUri: "javascript:alert(1)" });
 
       fireEvent.click(await screen.findByRole("button", { name: "Back to Login" }));
@@ -930,7 +966,8 @@ describe("OidcLoginForm", () => {
       expect(screen.getByPlaceholderText("name@company.com")).toBeInTheDocument();
     });
 
-    it("hands the user back to a native app's redirect_uri too", async () => {
+    it("hands the user back to a native app's confirmed redirect_uri too", async () => {
+      h.returnTarget = { redirectUri: "com.example.app:/oauth2redirect", applicationOrigin: null };
       renderForm({ initialError: SSO_ERROR, redirectUri: "com.example.app:/oauth2redirect" });
 
       fireEvent.click(await screen.findByRole("button", { name: "Back to Login" }));
@@ -954,6 +991,13 @@ describe("OidcLoginForm", () => {
 
       await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
       expect(screen.getByPlaceholderText("name@company.com")).toBeInTheDocument();
+    });
+
+    it("asks the server nothing while no dialog is open (C19)", () => {
+      renderForm();
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(h.useReturnTarget).not.toHaveBeenCalled();
     });
 
     it("leaves an ordinary sign-in failure inline", async () => {
@@ -987,10 +1031,25 @@ describe("OidcLoginForm", () => {
       const dialog = await screen.findByRole("alertdialog");
       expect(dialog).toHaveTextContent("Sign-in expired");
       expect(dialog).toHaveTextContent("Your sign-in took too long. Please start again.");
-      expect(screen.getByRole("button", { name: "Back to application" })).toBeInTheDocument();
+      // Nothing confirmed yet: the action only closes the dialog, and says so (C14).
+      expect(screen.getByRole("button", { name: "Back to Sign In" })).toBeInTheDocument();
     });
 
-    it("sends the user to the application's own address, not its callback", async () => {
+    it("closes, staying on IAM, when no application is confirmed (C13, C14)", async () => {
+      openedMinutesAgo("st-old", 9);
+      renderForm({ state: "st-old", redirectUri: "https://elsewhere.example.net/cb" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Back to Sign In" }));
+
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+      expect(window.location.href).toBe("");
+    });
+
+    it("sends the user to the confirmed application origin, not its callback (H12)", async () => {
+      h.returnTarget = {
+        redirectUri: "https://app.example.com/login/callback",
+        applicationOrigin: "https://app.example.com",
+      };
       openedMinutesAgo("st-old", 9);
       renderForm({ state: "st-old", redirectUri: "https://app.example.com/login/callback" });
 
@@ -999,7 +1058,8 @@ describe("OidcLoginForm", () => {
       expect(window.location.href).toBe("https://app.example.com");
     });
 
-    it("hands a native app's redirect_uri back as it is", async () => {
+    it("hands a confirmed native app's redirect_uri back as it is (H12)", async () => {
+      h.returnTarget = { redirectUri: "com.example.app:/oauth2redirect", applicationOrigin: null };
       openedMinutesAgo("st-old", 9);
       renderForm({ state: "st-old", redirectUri: "com.example.app:/oauth2redirect" });
 

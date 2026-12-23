@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   refetchSignUpSetting: vi.fn(),
   forgetStoredOidcTenant: vi.fn(),
   resolveLoginReturnTarget: vi.fn(() => ({ href: "https://app.example.com", external: true })),
+  // The confirmed way back (GET /api/idp/return-target), as the server answered it.
+  useLoginReturnTarget: vi.fn(() => ({ href: "https://app.example.com", external: true })),
   shellProps: null as Record<string, unknown> | null,
   formProps: null as Record<string, unknown> | null,
 }));
@@ -51,6 +53,11 @@ vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
   buildOIDCNavigationUrl: h.buildOIDCNavigationUrl,
   getCurrentOIDCParams: h.getCurrentOIDCParams,
   resolveLoginReturnTarget: h.resolveLoginReturnTarget,
+}));
+vi.mock("@blocks-idp/authentication/hooks/use-return-target", () => ({
+  getReturnTargetInputs: () => ({ needsCheck: true }),
+  useLoginReturnTarget: h.useLoginReturnTarget,
+  useReturnTarget: () => ({ redirectUri: null, applicationOrigin: null }),
 }));
 vi.mock("@blocks-idp/authentication/pages/login", () => ({
   Signin: ({ mode, ssoError }: { mode: string; ssoError?: string }) => (

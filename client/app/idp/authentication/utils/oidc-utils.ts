@@ -12,15 +12,31 @@ export const OIDC_DEVICE_RETURN_URL_STORAGE_KEY = "oidc-device-return-url";
 // always the backend's redirect_uri.
 export const OIDC_APP_HANDOFF_STORAGE_KEY = "oidc_app_handoff";
 
-// The application's redirect_uri, kept before a social provider redirect. When the server can no
-// longer find the sign-in (expired or already used), the error page has no application in its URL;
-// this lets its "Back" link still return the user to the app they came from.
+// The application's {clientId, redirectUri} pair, kept before a social provider redirect. When the
+// server can no longer find the sign-in (expired or already used), the error page has no application
+// in its URL; the pair lets the server confirm where its "Back" link may lead.
 export const OIDC_SSO_RETURN_URI_STORAGE_KEY = "oidc-sso-return-uri";
 
-/** Reads the kept application redirect_uri; never throws (storage can be blocked). */
-export const readSsoReturnUri = (): string | undefined => {
+/** An application's client id and the redirect_uri it asked for, still to be confirmed by the server. */
+export interface ReturnPair {
+  clientId: string;
+  redirectUri: string;
+}
+
+/**
+ * Reads the kept pair. Anything that does not parse to two non-empty strings, such as the plain
+ * address an earlier build stored, is ignored. Never throws (storage can be blocked).
+ */
+export const readSsoReturnPair = (): ReturnPair | undefined => {
   try {
-    return sessionStorage.getItem(OIDC_SSO_RETURN_URI_STORAGE_KEY) || undefined;
+    const raw = sessionStorage.getItem(OIDC_SSO_RETURN_URI_STORAGE_KEY);
+    if (!raw) return undefined;
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== "object" || value === null) return undefined;
+    const { clientId, redirectUri } = value as Record<string, unknown>;
+    if (typeof clientId !== "string" || typeof redirectUri !== "string") return undefined;
+    if (!clientId || !redirectUri) return undefined;
+    return { clientId, redirectUri };
   } catch {
     return undefined;
   }
@@ -284,84 +300,71 @@ export const buildOIDCNavigationUrl = (path: string): string => {
 };
 
 /**
- * The origin of the application a `redirect_uri` belongs to, or undefined if it isn't
- * a usable http(s) URL.
- *
- * Used by the activation and recovery confirmation pages. Those are reached from an
- * emailed link, which carries clientId and redirect_uri but can never carry `state`,
- * `nonce` or a PKCE verifier — those are minted per-request by the application when it
- * starts a flow. Sending the user to IAM's login from there produces an authorization
- * code for a flow the application never began, and its callback correctly rejects the
- * response as missing `state`. So we hand the user back to the application itself and
- * let it start a complete, valid OIDC request of its own.
- */
-export const getApplicationOrigin = (redirectUri?: string): string | undefined => {
-  if (!redirectUri) return undefined;
-
-  try {
-    const url = new URL(redirectUri);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return url.origin;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
  * Where a "back to login" / "log in" control should send the user.
  *
  * `external` targets are the originating application's origin and need a real document
  * navigation (`<a href>`); internal ones stay inside IAM and can use react-router.
  *
- * Every page reached from an emailed activation or recovery link can end in a state
- * whose only way out is a login link — invalid code, expired code, success. A bare
- * `/login` there drops a tenant user on IAM's own card, where their credentials do not
- * belong and, for an authorization_code-only tenant, no form renders at all. When the
- * link carried the application's `redirect_uri` we know where the user actually came
- * from, so send them back there and let the application open its own OIDC request —
- * see getApplicationOrigin for why IAM must not start one on its behalf.
+ * Every page reached from an emailed activation or recovery link can end in a state whose only
+ * way out is a login link. When the server has confirmed the application the link came from
+ * (`applicationOrigin`, from `GET /api/idp/return-target`; see useLoginReturnTarget), the user
+ * goes back there and the application opens its own OIDC request: an emailed link can never
+ * carry `state`, `nonce` or a PKCE verifier, so IAM must not start one on its behalf. An address
+ * that only the URL names is never followed: anyone can build such a link.
  *
  * Order of preference:
- *   0. `/oidc/login`, when the caller passes `preferOidcLogin` — see below;
- *   1. the originating application's origin, when `redirect_uri` told us what it is;
- *   2. `/oidc/login` with the OIDC params carried across, when we still hold a clientId;
+ *   0. `/oidc/login`, when the caller passes `preferOidcLogin` (see below);
+ *   1. the confirmed application origin;
+ *   2. `/oidc/login` with the OIDC params carried across, when we still hold a clientId. Its
+ *      `redirect_uri` is kept only when the server confirmed that exact address; otherwise it is
+ *      left out, so no rendered link carries an address the server has not confirmed;
  *   3. IAM's own `/login`.
  *
- * `preferOidcLogin` is for pages reached from inside a live flow rather than from an
- * email — today only signup. There the params came from an initiate call that cached a
- * flow context, so the state is redeemable and `/oidc/login` can complete on its own;
- * handing the user back to the application would just make them start over from its
- * landing page. Do not set it on the emailed-link pages: the reasoning above is exactly
- * what they must not do.
+ * `preferOidcLogin` is for pages reached from inside a live flow rather than from an email
+ * (signup, invitation, the MFA page's second link, the error page). There the params came from a
+ * request that cached a flow context, so `/oidc/login` can complete on its own.
  *
- * Step 3 matters because `/oidc/login` without a clientId renders "this sign-in link is
- * missing the application it belongs to" — a dead end. `/login` is a relative path, so it
- * resolves against whichever IAM host is serving this bundle (dev-iam… on dev, stg-iam… on
- * stg) with no environment lookup needed.
+ * Step 3 matters because `/oidc/login` without a clientId renders "this sign-in link is missing
+ * the application it belongs to", a dead end. `/login` is a relative path, so it resolves against
+ * whichever IAM host is serving this bundle.
  */
 export const resolveLoginReturnTarget = (
   isOidc: boolean,
-  options?: { preferOidcLogin?: boolean; fallbackRedirectUri?: string },
+  options?: {
+    preferOidcLogin?: boolean;
+    applicationOrigin?: string | null;
+    confirmedRedirectUri?: string | null;
+  },
 ): { href: string; external: boolean } => {
-  const { redirectUri, clientId } = extractOIDCParams();
-  const applicationOrigin = getApplicationOrigin(redirectUri || options?.fallbackRedirectUri);
+  const { clientId } = extractOIDCParams();
 
-  // Pages reached from inside a live flow (signup) opt out of the hand-back above.
-  // Their params came from an initiate call that cached a flow context, so the state
-  // they carry is redeemable and /oidc/login can complete on its own — bouncing to the
-  // application would only make the user start over from its landing page.
   if (options?.preferOidcLogin && isOidc && clientId) {
     return { href: buildOIDCNavigationUrl("/oidc/login"), external: false };
   }
 
-  if (applicationOrigin) {
-    return { href: applicationOrigin, external: true };
+  if (options?.applicationOrigin) {
+    return { href: options.applicationOrigin, external: true };
   }
 
   return {
-    href: isOidc && clientId ? buildOIDCNavigationUrl("/oidc/login") : "/login",
+    href:
+      isOidc && clientId
+        ? withoutUnconfirmedRedirectUri(
+            buildOIDCNavigationUrl("/oidc/login"),
+            options?.confirmedRedirectUri,
+          )
+        : "/login",
     external: false,
   };
+};
+
+/** Drops `redirect_uri` from an IAM path unless it is exactly the address the server confirmed. */
+const withoutUnconfirmedRedirectUri = (path: string, confirmed?: string | null): string => {
+  const url = new URL(path, "https://iam.invalid");
+  const redirectUri = url.searchParams.get("redirect_uri");
+  if (redirectUri === null || (confirmed && redirectUri === confirmed)) return path;
+  url.searchParams.delete("redirect_uri");
+  return `${url.pathname}${url.search}${url.hash}`;
 };
 
 /**

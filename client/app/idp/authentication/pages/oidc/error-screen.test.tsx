@@ -1,12 +1,18 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createWrapper } from "@/test-utils/test-providers/query-client";
+
+// The server's return-target answer (GET /api/idp/return-target).
+const h = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("@/lib/http-client", () => ({ serviceInstances: { idpService: { get: h.get } } }));
 
 vi.mock("@/layouts/oidc-layout", () => ({
   useOIDCContext: () => ({ themeColor: "#123456" }),
 }));
 
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
+  resolveTenantId: (override?: string) => override ?? "",
   useOidcUiConfig: () => ({
     data: {
       template: {
@@ -32,14 +38,29 @@ vi.mock("./oidc-auth-shell", () => ({
 
 import { OIDCErrorScreen } from "./error-screen";
 
-const renderAt = (path: string) =>
-  render(
-    <MemoryRouter initialEntries={[path]}>
-      <OIDCErrorScreen />
-    </MemoryRouter>,
+const renderAt = (path: string) => {
+  const Wrapper = createWrapper();
+  return render(
+    <Wrapper>
+      <MemoryRouter initialEntries={[path]}>
+        <OIDCErrorScreen />
+      </MemoryRouter>
+    </Wrapper>,
+  );
+};
+
+const keepPair = (redirectUri: string) =>
+  sessionStorage.setItem(
+    "oidc-sso-return-uri",
+    JSON.stringify({ clientId: "client-1", redirectUri }),
   );
 
 describe("OIDCErrorScreen", () => {
+  beforeEach(() => {
+    h.get.mockReset();
+    h.get.mockResolvedValue({ redirectUri: null, applicationOrigin: null });
+  });
+
   afterEach(() => {
     sessionStorage.clear();
     window.history.replaceState(null, "", "/");
@@ -97,18 +118,53 @@ describe("OIDCErrorScreen", () => {
     expect(href).toContain("clientId=client-1");
   });
 
-  it("links back to the application when only its redirect_uri is known", () => {
-    expect(
-      atUrl("/oidc/error?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb", /Back to application/),
-    ).toHaveAttribute("href", "https://app.example.com");
+  it("does not link to an application address that only the URL names (C13)", () => {
+    expect(atUrl("/oidc/error?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb")).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    expect(h.get).not.toHaveBeenCalled();
   });
 
-  it("links back to the application kept before the provider redirect when the URL lost it", () => {
-    sessionStorage.setItem("oidc-sso-return-uri", "https://app.example.com/login/callback");
-    expect(atUrl("/oidc/error?error=invalid_state", /Back to application/)).toHaveAttribute(
-      "href",
-      "https://app.example.com",
+  it("links back to the application kept before the provider redirect once the server confirms it (H13)", async () => {
+    h.get.mockResolvedValue({
+      redirectUri: "https://app.example.com/login/callback",
+      applicationOrigin: "https://app.example.com",
+    });
+    keepPair("https://app.example.com/login/callback");
+    // Pending: IAM's sign-in with the sign-in label (C14).
+    atUrl("/oidc/error?error=invalid_state&tenant_id=t1");
+    const link = await screen.findByRole("link", { name: /Back to application/ });
+    expect(link).toHaveAttribute("href", "https://app.example.com");
+    expect(h.get).toHaveBeenCalledWith(
+      "/api/idp/return-target?clientId=client-1&redirectUri=https%3A%2F%2Fapp.example.com%2Flogin%2Fcallback",
+      { "X-Blocks-Key": "t1" },
+      { absoluteUrl: true, skipBlocksKey: true },
     );
+  });
+
+  it("stays on IAM's sign-in when the server does not confirm the kept pair (C13)", async () => {
+    keepPair("https://elsewhere.example.net/cb");
+    atUrl("/oidc/error?error=invalid_state&tenant_id=t1");
+    await waitFor(() => expect(h.get).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("link", { name: /Back to Sign In/ })).toHaveAttribute("href", "/login");
+    expect(screen.queryByRole("link", { name: /Back to application/ })).not.toBeInTheDocument();
+  });
+
+  it("stays on IAM's sign-in when the check fails (C14)", async () => {
+    h.get.mockRejectedValue(Object.assign(new Error("down"), { status: 503 }));
+    keepPair("https://app.example.com/login/callback");
+    atUrl("/oidc/error?error=invalid_state&tenant_id=t1");
+    await waitFor(() => expect(h.get).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("link", { name: /Back to Sign In/ })).toHaveAttribute("href", "/login");
+  });
+
+  it("ignores a kept plain address from an earlier build (C15)", () => {
+    sessionStorage.setItem("oidc-sso-return-uri", "https://app.example.com/login/callback");
+    expect(atUrl("/oidc/error?error=invalid_state")).toHaveAttribute("href", "/login");
+    expect(h.get).not.toHaveBeenCalled();
   });
 
   it("never links to a bare /oidc/login with no application", () => {

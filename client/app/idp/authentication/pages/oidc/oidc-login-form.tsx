@@ -19,10 +19,11 @@ import { useCaptcha } from "@blocks-idp/captcha/hooks/use-captcha";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
 import { LOGIN_PAGE_QUERY_OPTIONS } from "@blocks-idp/authentication/hooks/login-page-query-options";
 import { isErrorWithErrors } from "@/lib/error";
+import { buildOIDCNavigationUrl } from "@blocks-idp/authentication/utils/oidc-utils";
 import {
-  buildOIDCNavigationUrl,
-  getApplicationOrigin,
-} from "@blocks-idp/authentication/utils/oidc-utils";
+  useReturnTarget,
+  type ReturnTarget,
+} from "@blocks-idp/authentication/hooks/use-return-target";
 import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
 import { useSignInPageExpiry } from "@blocks-idp/authentication/hooks/use-sign-in-page-expiry";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
@@ -233,6 +234,9 @@ export const OidcLoginForm = ({
 
   const isAuthenticating =
     isLoading || animCtx?.phase === "submitting" || animCtx?.phase === "succeeded";
+  // The expired dialog only closes when there is no confirmed application to go back to.
+  const [expiredDismissed, setExpiredDismissed] = useState(false);
+  const expiredDialogOpen = pageExpired && !isAuthenticating && !expiredDismissed;
 
   function shake() {
     if (!formRef.current) return;
@@ -673,27 +677,28 @@ export const OidcLoginForm = ({
   }
 
   /**
-   * Hands the user back to the application that sent them. Falls back to dismissing the modal
-   * when the request carried no redirect_uri, or one that is not safe to follow, since there is
-   * nowhere to send them and the form behind is better than a dead modal.
+   * Hands the user back to the application that sent them, through the address the server
+   * confirmed as registered (decided on click, from the answer held then). Until it is confirmed,
+   * or when it is not, the modal is dismissed: the form behind is better than a dead modal, and
+   * an address only the URL names is never followed.
    */
-  const leaveToApplication = () => {
-    if (redirectUri && navigateToUrl(redirectUri)) return;
+  const leaveToApplication = (returnTarget: ReturnTarget) => {
+    if (returnTarget.redirectUri && navigateToUrl(returnTarget.redirectUri)) return;
     setRoundTripError(null);
   };
 
   /**
-   * Leaves an expired page for the application's own address, where the application starts a new
-   * sign-in. Its redirect_uri is a callback that needs a code, so the origin is used instead; an
-   * app-scheme redirect_uri has no web origin and is handed back as leaveToApplication does.
+   * Leaves an expired page for the application's confirmed origin, where the application starts
+   * a new sign-in; its redirect_uri is a callback that needs a code. A confirmed app-scheme
+   * address has no web origin and is handed back as it is. Without either the dialog closes.
    */
-  const backToApplication = () => {
-    const applicationOrigin = getApplicationOrigin(redirectUri);
-    if (applicationOrigin) {
-      globalThis.location.href = applicationOrigin;
+  const backToApplication = (returnTarget: ReturnTarget) => {
+    if (returnTarget.applicationOrigin) {
+      globalThis.location.href = returnTarget.applicationOrigin;
       return;
     }
-    leaveToApplication();
+    if (returnTarget.redirectUri && navigateToUrl(returnTarget.redirectUri)) return;
+    setExpiredDismissed(true);
   };
 
   // Not over a sign-in already under way: one that started before the limit still has time left.
@@ -741,8 +746,9 @@ export const OidcLoginForm = ({
 
   const dialogs = (
     <OidcLoginDialogs
-      expired={pageExpired && !isAuthenticating}
+      expired={expiredDialogOpen}
       roundTripError={roundTripError}
+      returnTargetRequest={{ clientId, redirectUri, tenantId }}
       backToLoginLabel={loginCopy.backToLoginButton}
       onExpiredAction={backToApplication}
       onErrorAction={leaveToApplication}
@@ -1044,38 +1050,60 @@ const leaveStepTwo = (form: OidcLoginFormApi, showPasswordLogin: boolean): strin
 const pickOnlyProvider = <T,>(providers: readonly T[], conditions: readonly boolean[]) =>
   providers.length === 1 && conditions.every(Boolean) ? providers[0] : undefined;
 
-/** The page's dialogs: the expired sign-in, else the error the sign-in request arrived with. */
+type ReturnTargetRequest = { clientId?: string; redirectUri?: string; tenantId?: string };
+
+type OidcLoginDialogProps = {
+  expired: boolean;
+  returnTargetRequest: ReturnTargetRequest;
+  backToLoginLabel: string;
+  onExpiredAction: (target: ReturnTarget) => void;
+  onErrorAction: (target: ReturnTarget) => void;
+};
+
+/**
+ * The page's dialogs: the expired sign-in, else the error the sign-in request arrived with. The way
+ * back is asked of the server only while one of them is open, so a plain view of the page asks
+ * nothing; each action reads the answer held when it is clicked.
+ */
 const OidcLoginDialogs = ({
+  roundTripError,
+  ...props
+}: OidcLoginDialogProps & { roundTripError: string | null }) => {
+  if (!props.expired && !roundTripError) return null;
+  return <OpenOidcLoginDialog roundTripError={roundTripError ?? ""} {...props} />;
+};
+
+const OpenOidcLoginDialog = ({
   expired,
   roundTripError,
+  returnTargetRequest,
   backToLoginLabel,
   onExpiredAction,
   onErrorAction,
-}: {
-  expired: boolean;
-  roundTripError: string | null;
-  backToLoginLabel: string;
-  onExpiredAction: () => void;
-  onErrorAction: () => void;
-}) => {
+}: OidcLoginDialogProps & { roundTripError: string }) => {
   const { t } = useT("iam.oidc");
+  const returnTarget = useReturnTarget(returnTargetRequest);
   if (expired) {
+    const leavesToApplication = !!returnTarget.applicationOrigin || !!returnTarget.redirectUri;
     return (
       <OidcErrorDialog
         title={t("ERROR_SCREEN.SIGN_IN_EXPIRED_TITLE")}
         message={t("ERROR_SCREEN.FLOW_EXPIRED_MESSAGE")}
-        actionLabel={t("ERROR_SCREEN.BACK_TO_APPLICATION")}
-        onAction={onExpiredAction}
+        actionLabel={
+          leavesToApplication
+            ? t("ERROR_SCREEN.BACK_TO_APPLICATION")
+            : t("ERROR_SCREEN.BACK_TO_SIGN_IN")
+        }
+        onAction={() => onExpiredAction(returnTarget)}
       />
     );
   }
-  if (!roundTripError) return null;
   return (
     <OidcErrorDialog
       title={t("OIDC_LOGIN_FORM.SIGN_IN_UNAVAILABLE")}
       message={roundTripError}
       actionLabel={backToLoginLabel}
-      onAction={onErrorAction}
+      onAction={() => onErrorAction(returnTarget)}
     />
   );
 };

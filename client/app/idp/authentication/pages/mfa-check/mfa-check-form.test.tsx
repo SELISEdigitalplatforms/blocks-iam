@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
   returnUrl: "",
   mfaId: "mfa-1",
   pathname: "/oidc/mfa-check",
-  // What resolveLoginReturnTarget answers: the flow's own /oidc/login, or the application.
+  // What useLoginReturnTarget answers once the server has replied: the flow's own /oidc/login, or
+  // the confirmed application.
   returnTarget: { href: "/oidc/login?clientId=os-client&tenant_id=t1", external: false },
   // The onExpired the form hands the resend hook.
   onResendExpired: undefined as (() => void) | undefined,
@@ -57,12 +58,16 @@ vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
   extractOIDCParams: () => ({ tenantId: h.urlTenant, themeColor: "#124091" }),
   resolveLoginReturnTarget: vi.fn(() => h.returnTarget),
 }));
+vi.mock("@blocks-idp/authentication/hooks/use-return-target", () => ({
+  getReturnTargetInputs: () => ({ needsCheck: true }),
+  useLoginReturnTarget: vi.fn(() => h.returnTarget),
+}));
 
 import { MfaCheckFrom } from "./mfa-check-form";
 
 const SESSION_EXPIRED_MESSAGE =
   "Your sign-in took too long, so this code can no longer be used. Please sign in again.";
-import { resolveLoginReturnTarget } from "@blocks-idp/authentication/utils/oidc-utils";
+import { useLoginReturnTarget } from "@blocks-idp/authentication/hooks/use-return-target";
 import { useResendOtp } from "@blocks-idp/mfa/hooks/use-resend-otp";
 import {
   DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
@@ -488,7 +493,7 @@ describe("MfaCheckFrom", () => {
       const link = screen.getByRole("link", { name: "Back to Sign In" });
       expect(link).toHaveAttribute("href", "/oidc/login?clientId=os-client&tenant_id=t1");
       expect(container.querySelector("input")).toBeInTheDocument();
-      expect(resolveLoginReturnTarget).toHaveBeenCalledWith(true, { preferOidcLogin: true });
+      expect(useLoginReturnTarget).toHaveBeenCalledWith(true, { preferOidcLogin: true });
     });
 
     it("names the application when the way back leads there", () => {
@@ -497,7 +502,7 @@ describe("MfaCheckFrom", () => {
       render(<MfaCheckFrom />);
       const link = screen.getByRole("link", { name: "Back to application" });
       expect(link).toHaveAttribute("href", "https://construct.example.com");
-      expect(resolveLoginReturnTarget).toHaveBeenCalledWith(false, { preferOidcLogin: true });
+      expect(useLoginReturnTarget).toHaveBeenCalledWith(false, { preferOidcLogin: true });
     });
 
     it("replaces the form with the expired notice when the sign-in is gone (authenticator or email)", async () => {

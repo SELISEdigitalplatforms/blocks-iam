@@ -49,11 +49,18 @@ const updateAppHandoffMarker = (redirectUri: string | undefined) => {
   }
 };
 
-/** Kept for the error page, in case the server loses the sign-in while the user is at the provider. */
-const rememberSsoReturnUri = (redirectUri: string | undefined) => {
+/**
+ * Kept for the error page, in case the server loses the sign-in while the user is at the provider:
+ * the {clientId, redirectUri} pair the server is asked to confirm before the page offers a way back.
+ */
+const rememberSsoReturnPair = (clientId: string | undefined, redirectUri: string | undefined) => {
   try {
-    if (redirectUri) sessionStorage.setItem(OIDC_SSO_RETURN_URI_STORAGE_KEY, redirectUri);
-    else sessionStorage.removeItem(OIDC_SSO_RETURN_URI_STORAGE_KEY);
+    if (redirectUri) {
+      sessionStorage.setItem(
+        OIDC_SSO_RETURN_URI_STORAGE_KEY,
+        JSON.stringify({ clientId: clientId ?? "", redirectUri }),
+      );
+    } else sessionStorage.removeItem(OIDC_SSO_RETURN_URI_STORAGE_KEY);
   } catch {
     // Storage blocked: the error page falls back to IAM's own login.
   }
@@ -117,7 +124,7 @@ export async function startOidcSocialSignIn({
     if (oidcContext.returnUrl) {
       sessionStorage.setItem(OIDC_DEVICE_RETURN_URL_STORAGE_KEY, oidcContext.returnUrl);
     }
-    rememberSsoReturnUri(oidcContext.redirectUri);
+    rememberSsoReturnPair(oidcContext.clientId, oidcContext.redirectUri);
     updateAppHandoffMarker(oidcContext.redirectUri);
 
     const providerUrl = sanitizeProviderUrl(res.authorizationUrl);
