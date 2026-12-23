@@ -372,9 +372,9 @@ namespace XUnitTest.Auth
         public async Task ExecuteAsync_InputClientAndPolicyChecks_StayAheadOfTheCaptchaGate()
         {
             EnforceCaptcha();
-            var noPassword = SignInRequest();
-            noPassword.Password = "";
-            (await Create().ExecuteAsync(noPassword, Req(), Res())).Should().BeOfType<BadRequestObjectResult>()
+            var blankSecret = SignInRequest();
+            blankSecret.Password = "";
+            (await Create().ExecuteAsync(blankSecret, Req(), Res())).Should().BeOfType<BadRequestObjectResult>()
                 .Which.Value.Should().BeEquivalentTo(new { error = "invalid_request" }, o => o.ExcludingMissingMembers());
 
             _captcha.Verify(c => c.GetEnforcedConfigurationAsync(), Times.Never);
