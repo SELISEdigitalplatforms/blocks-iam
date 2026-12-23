@@ -221,13 +221,12 @@ test.describe("Only server-confirmed application addresses (blocks-iam#782)", ()
     );
     await answered;
     const link = page.locator("a.oidc-sci-fi-btn");
-    await expect(link).toHaveAttribute(
-      "href",
-      new RegExp(`^${real.rorigin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/?$`),
-      {
+    // RORIGIN, or RORIGIN with a trailing slash.
+    await expect
+      .poll(async () => ((await link.getAttribute("href")) ?? "").replace(/\/$/, ""), {
         timeout: 30_000,
-      },
-    );
+      })
+      .toBe(real.rorigin);
   });
 
   const loginWithError = (redirectUri: string) =>
