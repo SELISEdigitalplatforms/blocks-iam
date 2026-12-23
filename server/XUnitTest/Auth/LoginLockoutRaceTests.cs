@@ -209,7 +209,7 @@ namespace XUnitTest.Auth
         private OidcLoginOrchestrator Oidc()
         {
             var repo = new Mock<IAuthenticationRepository>();
-            repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(new OidcClientRegistration { ClientId = "client-1" });
+            repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync(new OidcClientRegistration { ClientId = "client-1", RedirectUris = ["https://app.example.com/callback"] });
             repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(_config);
             repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string?>()))
                 .Returns((string u, string? o) => _repo.GetUserByUsernameAsync(u, o));

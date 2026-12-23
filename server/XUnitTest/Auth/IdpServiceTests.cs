@@ -1122,5 +1122,129 @@ namespace XUnitTest.Auth
             obj.StatusCode.Should().Be(500);
             Prop(obj.Value, "error").Should().Be("server_error");
         }
+    
+        // ================= #782: GET /api/idp/return-target (H6, H7, C8-C11) =================
+
+        private const string Registered = "https://app.example.com/callback";
+
+        private void PortalWeb(bool isActive = true) =>
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("portal-web")).ReturnsAsync(new OidcClientRegistration
+            {
+                ClientId = "portal-web",
+                IsActive = isActive,
+                RedirectUris = [Registered, "com.example.app://callback"]
+            });
+
+        private static ReturnTargetResponse Body(IActionResult result) =>
+            (ReturnTargetResponse)result.Should().BeOfType<OkObjectResult>().Subject.Value!;
+
+        [Fact]
+        public async Task ReturnTarget_RegisteredWebAddress_AnswersTheEntryAndItsOrigin()
+        {
+            PortalWeb();
+
+            var body = Body(await Create().GetReturnTargetAsync("portal-web", Registered));
+
+            body.RedirectUri.Should().Be(Registered);
+            body.ApplicationOrigin.Should().Be("https://app.example.com");
+            JsonSerializer.Serialize(body).Should().Be("{\"redirectUri\":\"https://app.example.com/callback\",\"applicationOrigin\":\"https://app.example.com\"}");
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
+        }
+
+        // Spec §7 example 8.
+        [Theory]
+        [InlineData("https://app.example.com/other", null, "https://app.example.com")]
+        [InlineData("HTTPS://APP.EXAMPLE.COM/callback", null, "https://app.example.com")]
+        [InlineData("com.example.app://callback", "com.example.app://callback", null)]
+        [InlineData("https://elsewhere.example.net/cb", null, null)]
+        [InlineData("https://app.example.com.elsewhere.example.net/cb", null, null)]
+        [InlineData("https://x@app.example.com/callback", null, null)]
+        [InlineData("https://app.example.com:8443/callback", null, null)]
+        [InlineData("http://app.example.com/callback", null, null)]
+        [InlineData("https://app.example.com:443/x", null, "https://app.example.com")]
+        public async Task ReturnTarget_Example8(string requested, string? redirectUri, string? origin)
+        {
+            PortalWeb();
+
+            var body = Body(await Create().GetReturnTargetAsync("portal-web", requested));
+
+            body.RedirectUri.Should().Be(redirectUri);
+            body.ApplicationOrigin.Should().Be(origin);
+            if (redirectUri == null)
+            {
+                // C11: a requested value is never echoed unless it is a registered entry.
+                body.ApplicationOrigin.Should().NotBe(requested);
+                JsonSerializer.Serialize(body, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
+                    .Should().NotContain(requested);
+            }
+        }
+
+        [Fact]
+        public async Task ReturnTarget_UnknownAndInactiveClients_AnswerLikeAnUnregisteredAddress()
+        {
+            PortalWeb(isActive: false);
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("nobody")).ReturnsAsync((OidcClientRegistration)null!);
+            var service = Create();
+
+            var unknown = JsonSerializer.Serialize(Body(await service.GetReturnTargetAsync("nobody", Registered)));
+            var inactive = JsonSerializer.Serialize(Body(await service.GetReturnTargetAsync("portal-web", Registered)));
+
+            unknown.Should().Be("{\"redirectUri\":null,\"applicationOrigin\":null}");
+            inactive.Should().Be(unknown);
+        }
+
+        [Theory]
+        [InlineData(null, Registered)]
+        [InlineData("", Registered)]
+        [InlineData("  ", Registered)]
+        [InlineData("portal-web", null)]
+        [InlineData("portal-web", "")]
+        [InlineData("portal-web", " ")]
+        public async Task ReturnTarget_MissingInput_AnswersNulls_WithoutARead(string? clientId, string? redirectUri)
+        {
+            var body = Body(await Create().GetReturnTargetAsync(clientId, redirectUri));
+
+            body.RedirectUri.Should().BeNull();
+            body.ApplicationOrigin.Should().BeNull();
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_OversizeInput_AnswersNulls_WithoutARead()
+        {
+            var service = Create();
+
+            Body(await service.GetReturnTargetAsync(new string('c', 201), Registered)).ApplicationOrigin.Should().BeNull();
+            Body(await service.GetReturnTargetAsync("portal-web", Registered + "?" + new string('x', 2048))).ApplicationOrigin.Should().BeNull();
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_AtTheLengthLimits_StillReads()
+        {
+            var clientId = new string('c', 200);
+            var address = "https://app.example.com/" + new string('p', 2048 - "https://app.example.com/".Length);
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(clientId)).ReturnsAsync(new OidcClientRegistration
+            {
+                ClientId = clientId,
+                IsActive = true,
+                RedirectUris = [address]
+            });
+
+            var body = Body(await Create().GetReturnTargetAsync(clientId, address));
+
+            body.RedirectUri.Should().Be(address);
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_RepositoryFailure_IsLeftToThePipeline()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("db"));
+
+            var act = () => Create().GetReturnTargetAsync("portal-web", Registered);
+
+            await act.Should().ThrowAsync<InvalidOperationException>();
+        }
     }
 }
