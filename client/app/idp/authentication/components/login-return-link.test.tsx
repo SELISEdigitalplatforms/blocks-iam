@@ -20,8 +20,7 @@ const renderAt = (pathname: string, search = "", preferOidcLogin = false) => {
   );
 };
 
-const linkHref = () =>
-  screen.getByRole("link", { name: "Back to login" }).getAttribute("href");
+const linkHref = () => screen.getByRole("link", { name: "Back to login" }).getAttribute("href");
 
 afterEach(() => {
   window.history.replaceState({}, "", "/");

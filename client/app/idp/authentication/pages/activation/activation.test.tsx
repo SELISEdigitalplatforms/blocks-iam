@@ -38,12 +38,19 @@ vi.mock("./activation-form", () => ({
 vi.mock("../oidc/oidc-auth-shell", () => ({
   OidcAuthShell: (props: Record<string, unknown>) => {
     h.shellProps = props;
-    return <div><h1>{props.heading as string}</h1>{props.children as React.ReactNode}</div>;
+    return (
+      <div>
+        <h1>{props.heading as string}</h1>
+        {props.children as React.ReactNode}
+      </div>
+    );
   },
   OidcFooter: ({ footerText }: { footerText: string }) => <span>{footerText}</span>,
 }));
 vi.mock("../oidc/oidc-panel-config", () => ({
-  getActivatePanel: (collectPassword: boolean) => ({ panel: collectPassword ? "with-password" : "confirm-only" }),
+  getActivatePanel: (collectPassword: boolean) => ({
+    panel: collectPassword ? "with-password" : "confirm-only",
+  }),
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
   useOidcUiConfig: () => ({
@@ -116,13 +123,15 @@ describe("Activation", () => {
     };
     renderCmp({ code: "good", tenantId: "t1" });
     await waitFor(() => expect(screen.getByText("Enable Acme account")).toBeInTheDocument());
-    expect(h.shellProps).toEqual(expect.objectContaining({
-      showAnimationPanel: false,
-      successTitle: "Acme account enabled",
-      successSubtitle: "You can now continue",
-      logoUrlLight: "https://example.test/activation-light.svg",
-      logoUrlDark: "https://example.test/activation-dark.svg",
-    }));
+    expect(h.shellProps).toEqual(
+      expect.objectContaining({
+        showAnimationPanel: false,
+        successTitle: "Acme account enabled",
+        successSubtitle: "You can now continue",
+        logoUrlLight: "https://example.test/activation-light.svg",
+        logoUrlDark: "https://example.test/activation-dark.svg",
+      }),
+    );
   });
 
   it("shows the expired state and resends the activation link", async () => {
@@ -131,9 +140,7 @@ describe("Activation", () => {
     renderCmp({ code: "old", tenantId: "t1" });
     await waitFor(() => expect(screen.getByText("Link Expired")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Resend activation link" }));
-    await waitFor(() =>
-      expect(h.resend).toHaveBeenCalledWith({ userId: "u9", tenantId: "t1" }),
-    );
+    await waitFor(() => expect(h.resend).toHaveBeenCalledWith({ userId: "u9", tenantId: "t1" }));
     await waitFor(() =>
       expect(
         screen.getByText("A new activation link has been sent to your email."),
@@ -165,10 +172,9 @@ describe("Activation", () => {
     renderCmp({ code: "spent", tenantId: "t1" });
 
     await waitFor(() =>
-      expect(h.navigate).toHaveBeenCalledWith(
-        expect.stringContaining("/oidc/activate-success"),
-        { replace: true },
-      ),
+      expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining("/oidc/activate-success"), {
+        replace: true,
+      }),
     );
   });
 

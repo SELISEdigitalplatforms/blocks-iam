@@ -233,8 +233,13 @@ describe("OIDCSignin", () => {
       h.uiConfigLoading = true;
       renderAt(LOGIN_URL);
       // Same (tenant, client) as the form's own calls, so the form reads them from the cache.
-      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", true, "client-1", { retryOnMount: false });
-      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: true, retryOnMount: false });
+      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", true, "client-1", {
+        retryOnMount: false,
+      });
+      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", {
+        enabled: true,
+        retryOnMount: false,
+      });
     });
 
     it("shapes the skeleton like this tenant's last-seen layout", () => {
@@ -306,8 +311,13 @@ describe("OIDCSignin", () => {
     it("does not ask for them outside the sign-in form flow", () => {
       setPath("/oidc/callback");
       renderAt("/oidc/callback?error=denied");
-      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", false, "", { retryOnMount: false });
-      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", { enabled: false, retryOnMount: false });
+      expect(h.useGetLoginOptions).toHaveBeenCalledWith("tenant-1", false, "", {
+        retryOnMount: false,
+      });
+      expect(h.useGetSignUpSetting).toHaveBeenCalledWith("tenant-1", {
+        enabled: false,
+        retryOnMount: false,
+      });
       expect(screen.queryByTestId("oidc-login-page-skeleton")).not.toBeInTheDocument();
     });
   });
@@ -333,9 +343,7 @@ describe("OIDCSignin", () => {
       expect(screen.queryByTestId("oidc-login-page-skeleton")).not.toBeInTheDocument();
       // The form never mounts, so nothing re-reads the failed queries.
       expect(screen.queryByTestId("login-form")).not.toBeInTheDocument();
-      expect(h.shellProps).toEqual(
-        expect.objectContaining({ heading: "Sign-in page not found" }),
-      );
+      expect(h.shellProps).toEqual(expect.objectContaining({ heading: "Sign-in page not found" }));
       // A 404 is final: no "Try again", only the way back to the application.
       expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Back to application" })).toHaveAttribute(
@@ -352,9 +360,7 @@ describe("OIDCSignin", () => {
         refetch: h.refetchLoginOptions,
       }));
       renderAt(LOGIN_URL);
-      expect(h.shellProps).toEqual(
-        expect.objectContaining({ heading: "Sign-in page not found" }),
-      );
+      expect(h.shellProps).toEqual(expect.objectContaining({ heading: "Sign-in page not found" }));
       // Only an unknown tenant is forgotten; an unknown client says nothing about the tenant.
       expect(h.forgetStoredOidcTenant).not.toHaveBeenCalled();
     });
@@ -369,9 +375,7 @@ describe("OIDCSignin", () => {
       h.uiConfigError = serverError;
       renderAt(LOGIN_URL);
 
-      expect(h.shellProps).toEqual(
-        expect.objectContaining({ heading: "Sign-in is unavailable" }),
-      );
+      expect(h.shellProps).toEqual(expect.objectContaining({ heading: "Sign-in is unavailable" }));
       expect(h.forgetStoredOidcTenant).not.toHaveBeenCalled();
       act(() => screen.getByRole("button", { name: "Try again" }).click());
       expect(h.refetchUiConfig).toHaveBeenCalledTimes(1);

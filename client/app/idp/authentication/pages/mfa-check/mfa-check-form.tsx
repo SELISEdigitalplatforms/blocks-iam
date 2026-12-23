@@ -1,4 +1,3 @@
-
 import { Button } from "@/components/ui-kits/button/button";
 import {
   Form,
@@ -124,7 +123,9 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
         <div className="flex h-14 w-14 items-center justify-center rounded-full border bg-(--warn-soft) border-(--warn-border)">
           <Clock className="h-7 w-7 text-(--warn)" aria-hidden />
         </div>
-        <p className="max-w-sm text-sm leading-relaxed text-(--fg)">{t("MFA_CHECK_FORM.SESSION_EXPIRED_MESSAGE")}</p>
+        <p className="max-w-sm text-sm leading-relaxed text-(--fg)">
+          {t("MFA_CHECK_FORM.SESSION_EXPIRED_MESSAGE")}
+        </p>
         <LoginReturnLink
           preferOidcLogin
           className="oidc-sci-fi-btn flex w-full items-center justify-center gap-2 no-underline"
@@ -137,9 +138,7 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
   }
 
   const isAuthenticating =
-    isLoading ||
-    animCtx?.phase === "submitting" ||
-    animCtx?.phase === "succeeded";
+    isLoading || animCtx?.phase === "submitting" || animCtx?.phase === "succeeded";
 
   /**
    * Hands a login the server returned a redirect target for back to the client: a native app
@@ -212,13 +211,10 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
       });
 
       const contentType = response.headers.get("content-type");
-      const data = contentType?.includes("application/json")
-        ? await response.json()
-        : null;
+      const data = contentType?.includes("application/json") ? await response.json() : null;
 
       if (response.ok) {
-        const redirectUrl =
-          data?.redirect_uri || data?.redirect_url || data?.redirectUrl;
+        const redirectUrl = data?.redirect_uri || data?.redirect_url || data?.redirectUrl;
         // A portal sign-in (no redirect target) into a disabled organization stays here;
         // an OIDC or device-flow login goes on and the client app shows the status.
         if (!redirectUrl && !returnUrl && data?.org_status === "disabled") {
@@ -330,7 +326,11 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
           {isAuthenticating ? (
             <>
               <Loader size={16} className="oidc-spin-slow" />
-              <span>{mfaCopy.submitButton === "Verify" ? t("MFA_CHECK_FORM.VERIFYING") : `${mfaCopy.submitButton}...`}</span>
+              <span>
+                {mfaCopy.submitButton === "Verify"
+                  ? t("MFA_CHECK_FORM.VERIFYING")
+                  : `${mfaCopy.submitButton}...`}
+              </span>
             </>
           ) : (
             <>
@@ -342,7 +342,10 @@ export const MfaCheckFrom = ({ onSessionExpired }: MfaCheckFromProps = {}) => {
 
         {/* Always there: a lost phone, a mail that never comes or a locked account must not strand the user. */}
         <div className="flex justify-center text-sm">
-          <LoginReturnLink preferOidcLogin className="oidc-sci-fi-link text-sm font-medium no-underline!">
+          <LoginReturnLink
+            preferOidcLogin
+            className="oidc-sci-fi-link text-sm font-medium no-underline!"
+          >
             {backToSignInLabel}
           </LoginReturnLink>
         </div>

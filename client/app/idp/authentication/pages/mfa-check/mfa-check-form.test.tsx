@@ -97,7 +97,11 @@ describe("MfaCheckFrom", () => {
         ...OIDC_UI_TEMPLATE_FIXTURE,
         pages: {
           ...OIDC_UI_TEMPLATE_FIXTURE.pages,
-          mfa: { heading: "Confirm identity", submitButton: "Confirm code", resendButton: "Send again" },
+          mfa: {
+            heading: "Confirm identity",
+            submitButton: "Confirm code",
+            resendButton: "Send again",
+          },
         },
       },
     };
@@ -177,14 +181,19 @@ describe("MfaCheckFrom", () => {
     h.returnUrl = "/device/t1?user_code=ABCD-1234";
     const location = { href: "", origin: "https://iam.example.com" };
     Object.defineProperty(globalThis, "location", { value: location, configurable: true });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      headers: { get: () => "application/json" },
-      json: async () => ({ success: true }),
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => "application/json" },
+        json: async () => ({ success: true }),
+      }),
+    );
     const { container } = render(<MfaCheckFrom />);
     await submitCode(container);
-    await waitFor(() => expect(location.href).toBe("https://iam.example.com/device/t1?user_code=ABCD-1234"));
+    await waitFor(() =>
+      expect(location.href).toBe("https://iam.example.com/device/t1?user_code=ABCD-1234"),
+    );
     expect(h.navigateMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -194,11 +203,14 @@ describe("MfaCheckFrom", () => {
     h.returnUrl = "http://iam.example.com/device/t1?user_code=ABCD-1234";
     const location = { href: "", origin: "https://iam.example.com" };
     Object.defineProperty(globalThis, "location", { value: location, configurable: true });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      headers: { get: () => "application/json" },
-      json: async () => ({ success: true }),
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => "application/json" },
+        json: async () => ({ success: true }),
+      }),
+    );
     const { container } = render(<MfaCheckFrom />);
     await submitCode(container);
     expect(await screen.findByText(/return address is not valid/)).toBeInTheDocument();
@@ -337,18 +349,26 @@ describe("MfaCheckFrom", () => {
       "Your organization is disabled. Please contact your administrator or support.";
 
     const respondWith = (ok: boolean, body: unknown) =>
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-        ok,
-        headers: { get: () => "application/json" },
-        json: async () => body,
-      }));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok,
+          headers: { get: () => "application/json" },
+          json: async () => body,
+        }),
+      );
 
     afterEach(() => {
       vi.unstubAllGlobals();
     });
 
     it("shows the message in the alert slot with the fail animation for organization_disabled", async () => {
-      h.animCtx = { startAnimation: vi.fn(), failAnimation: vi.fn(), succeedAnimation: vi.fn(), resetAnimation: vi.fn() };
+      h.animCtx = {
+        startAnimation: vi.fn(),
+        failAnimation: vi.fn(),
+        succeedAnimation: vi.fn(),
+        resetAnimation: vi.fn(),
+      };
       respondWith(false, { error: "organization_disabled", error_description: "Server text" });
       const { container } = render(<MfaCheckFrom />);
       await submitCode(container);

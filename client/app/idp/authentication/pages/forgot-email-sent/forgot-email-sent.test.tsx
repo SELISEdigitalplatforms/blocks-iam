@@ -42,10 +42,7 @@ describe("ForgotEmailSent", () => {
   it("builds a plain resend link with the email appended", () => {
     renderAt("/forgot-email-sent", "user@example.com");
     const resend = screen.getByRole("link", { name: /Resend password reset email/ });
-    expect(resend).toHaveAttribute(
-      "href",
-      "/forgot-password?email=user%40example.com",
-    );
+    expect(resend).toHaveAttribute("href", "/forgot-password?email=user%40example.com");
   });
 
   it("builds an OIDC resend link with the correct separator", () => {

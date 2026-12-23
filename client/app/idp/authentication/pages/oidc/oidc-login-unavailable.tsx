@@ -62,7 +62,9 @@ export const OidcLoginUnavailable = ({ reason, onRetry }: OidcLoginUnavailablePr
         data-testid="oidc-login-unavailable"
         className="flex flex-col items-center gap-6 text-center oidc-animate-fade-up"
       >
-        <div className={`flex h-16 w-16 items-center justify-center rounded-full border ${tone.ring}`}>
+        <div
+          className={`flex h-16 w-16 items-center justify-center rounded-full border ${tone.ring}`}
+        >
           <Icon className={`h-8 w-8 ${tone.icon}`} aria-hidden />
         </div>
 

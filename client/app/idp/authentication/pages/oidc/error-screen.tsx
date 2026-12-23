@@ -29,9 +29,7 @@ export const TONE_CLASSES: Record<Tone, { icon: string; ring: string }> = {
 };
 
 const formatErrorCode = (code: string): string =>
-  code
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+  code.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 // Plain words for the codes a user can actually hit. Anything else shows the server's own text.
 const resolveCopy = (
@@ -106,7 +104,9 @@ export const OIDCErrorScreen = () => {
   const { tenantId } = useOIDCContext();
   const [searchParams] = useSearchParams();
   // Falls back to the default template when the config call fails, so the error page always renders.
-  const { data: oidcUiConfig } = useOidcUiConfig(tenantId || searchParams.get("tenant_id") || undefined);
+  const { data: oidcUiConfig } = useOidcUiConfig(
+    tenantId || searchParams.get("tenant_id") || undefined,
+  );
   const template = oidcUiConfig.template ?? DEFAULT_OIDC_UI_TEMPLATE;
 
   const errorCode = searchParams.get("error");
@@ -152,14 +152,17 @@ export const OIDCErrorScreen = () => {
           fallbackRedirectUri={fallbackRedirectUri}
           className="oidc-sci-fi-btn flex w-full items-center justify-center"
         >
-          {returnsToApplication ? t("ERROR_SCREEN.BACK_TO_APPLICATION") : t("ERROR_SCREEN.BACK_TO_SIGN_IN")}
+          {returnsToApplication
+            ? t("ERROR_SCREEN.BACK_TO_APPLICATION")
+            : t("ERROR_SCREEN.BACK_TO_SIGN_IN")}
         </LoginReturnLink>
 
         <div className="flex flex-col items-center gap-1 text-xs text-(--muted)">
           <p>{t("ERROR_SCREEN.CONTACT_ADMIN")}</p>
           {errorCode && (
             <p>
-              {t("ERROR_SCREEN.ERROR_CODE_LABEL")} <span className="font-mono">{formatErrorCode(errorCode)}</span>
+              {t("ERROR_SCREEN.ERROR_CODE_LABEL")}{" "}
+              <span className="font-mono">{formatErrorCode(errorCode)}</span>
             </p>
           )}
         </div>

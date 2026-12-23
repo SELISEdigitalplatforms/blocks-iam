@@ -7,12 +7,24 @@ vi.mock("@/layouts/oidc-layout", () => ({
 }));
 
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
-  useOidcUiConfig: () => ({ data: { template: { layout: { showAnimationPanel: true }, theme: {}, branding: { brandName: "Blocks" }, pages: { shared: { footerText: "" } } } } }),
+  useOidcUiConfig: () => ({
+    data: {
+      template: {
+        layout: { showAnimationPanel: true },
+        theme: {},
+        branding: { brandName: "Blocks" },
+        pages: { shared: { footerText: "" } },
+      },
+    },
+  }),
 }));
 
 vi.mock("./oidc-auth-shell", () => ({
   OidcAuthShell: ({ children, heading }: { children?: React.ReactNode; heading?: string }) => (
-    <div data-testid="shell"><h1>{heading}</h1>{children}</div>
+    <div data-testid="shell">
+      <h1>{heading}</h1>
+      {children}
+    </div>
   ),
   OidcFooter: () => null,
   useOidcAuthAnimation: () => null,
@@ -48,7 +60,9 @@ describe("OIDCErrorScreen", () => {
   });
 
   it("explains an expired sign-in in plain words instead of the server text", () => {
-    renderAt("/oidc/error?error=invalid_state&error_description=Invalid%20or%20expired%20OIDC%20state");
+    renderAt(
+      "/oidc/error?error=invalid_state&error_description=Invalid%20or%20expired%20OIDC%20state",
+    );
     expect(screen.getByRole("heading", { name: "Sign-in expired" })).toBeInTheDocument();
     expect(screen.queryByText("Invalid or expired OIDC state")).not.toBeInTheDocument();
   });
@@ -62,7 +76,9 @@ describe("OIDCErrorScreen", () => {
     renderAt("/oidc/error?error=organization_disabled&error_description=Server%20text");
     expect(screen.getByRole("heading", { name: "Organization disabled" })).toBeInTheDocument();
     expect(
-      screen.getByText("Your organization is disabled. Please contact your administrator or support."),
+      screen.getByText(
+        "Your organization is disabled. Please contact your administrator or support.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Server text")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Back to Sign In/ })).toBeInTheDocument();

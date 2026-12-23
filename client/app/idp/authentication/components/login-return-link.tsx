@@ -31,10 +31,10 @@ export const LoginReturnLink = ({
   ...rest
 }: LoginReturnLinkProps) => {
   const location = useLocation();
-  const { href, external } = resolveLoginReturnTarget(
-    location.pathname.startsWith("/oidc"),
-    { preferOidcLogin, fallbackRedirectUri },
-  );
+  const { href, external } = resolveLoginReturnTarget(location.pathname.startsWith("/oidc"), {
+    preferOidcLogin,
+    fallbackRedirectUri,
+  });
 
   if (external) {
     return (
