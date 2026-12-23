@@ -140,9 +140,12 @@ namespace Iam.DomainService.Resources
 
                 if (!string.IsNullOrWhiteSpace(query.Filter.Search))
                 {
-                    filter &= Builders<Permission>.Filter.Regex(x => x.Name, query.Filter.Search)
-                        | Builders<Permission>.Filter.Regex(x => x.Resource, query.Filter.Search)
-                        | Builders<Permission>.Filter.Regex(x => x.Description, query.Filter.Search);
+                    // Two arguments: the one-argument form reads text that starts with "/" as "/pattern/options".
+                    // No "i" option: this search is case-sensitive.
+                    var regex = new BsonRegularExpression(Regex.Escape(query.Filter.Search), string.Empty);
+                    filter &= Builders<Permission>.Filter.Regex(x => x.Name, regex)
+                        | Builders<Permission>.Filter.Regex(x => x.Resource, regex)
+                        | Builders<Permission>.Filter.Regex(x => x.Description, regex);
                 }
 
                 if (!string.IsNullOrWhiteSpace(query.Filter.IsBuiltIn))
@@ -225,7 +228,7 @@ namespace Iam.DomainService.Resources
             {
                 if (!string.IsNullOrWhiteSpace(query.Filter.Search))
                 {
-                    var regex = new BsonRegularExpression(query.Filter.Search, "i");
+                    var regex = new BsonRegularExpression(Regex.Escape(query.Filter.Search), "i");
                     filter &= Builders<Role>.Filter.Regex(x => x.Name, regex)
                         | Builders<Role>.Filter.Regex(x => x.Description, regex);
                 }
@@ -1021,7 +1024,7 @@ var filter = Builders<Permission>.Filter.Eq(x => x.OrganizationId, resolvedOrgId
 
             if (!string.IsNullOrWhiteSpace(search))
             {
-                var regex = new BsonRegularExpression(search, "i");
+                var regex = new BsonRegularExpression(Regex.Escape(search), "i");
                 var searchFilter = Builders<Permission>.Filter.Regex(x => x.Resource, regex)
                     | Builders<Permission>.Filter.Regex(x => x.Name, regex)
                     | Builders<Permission>.Filter.Regex(x => x.Description, regex);
