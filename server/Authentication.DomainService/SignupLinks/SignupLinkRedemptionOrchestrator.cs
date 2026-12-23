@@ -67,10 +67,15 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
     private readonly IPasswordCredentialVerifier? _passwordVerifier;
     private readonly ILogger<SignupLinkRedemptionCollaborators> _logger;
 
+    private readonly IMfaAttemptGate _mfaAttemptGate;
+
     public SignupLinkRedemptionOrchestrator(
         SignupLinkRedemptionStores stores,
-        SignupLinkRedemptionCollaborators collaborators)
+        SignupLinkRedemptionCollaborators collaborators,
+        IMfaAttemptGate? mfaAttemptGate = null)
     {
+        // The registered gate announces the locks it applies; the fallback keeps older call sites working.
+        _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(collaborators.Authentication);
         _links = stores.Links;
         _redemptions = stores.Redemptions;
         _linkSessions = stores.LinkSessions;
@@ -717,7 +722,7 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
         // Counted toward the account's lockout before it is checked, with the same settings the
         // login mfa step uses, so parallel codes get no more checks than the lock threshold.
         var authConfiguration = await _authentication.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
-        var attempt = await new MfaAttemptGate(_authentication).CheckAsync(user.ItemId, authConfiguration, async () =>
+        var attempt = await _mfaAttemptGate.CheckAsync(user.ItemId, authConfiguration, async () =>
             (await otpService.VerifyAsync(new VerifyOtpRequest
             {
                 AuthType = user.UserMfaType,

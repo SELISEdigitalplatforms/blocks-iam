@@ -33,7 +33,6 @@ namespace Authentication.DomainService.Authentication
         private readonly ILogger<AuthenticationFlowService> _logger;
         private readonly IRefreshTokenRepository _refreshTokenRepository;
         private readonly IRefreshSessionResolver _refreshSessionResolver;
-        private readonly IUnknownUserLoginGuard _unknownUserLoginGuard;
         private readonly ILoginPolicyService _loginPolicy;
         private readonly IAccessStampWriter? _accessStampWriter;
 
@@ -47,7 +46,6 @@ namespace Authentication.DomainService.Authentication
             ILogger<AuthenticationFlowService> logger,
             IRefreshTokenRepository refreshTokenRepository,
             IRefreshSessionResolver refreshSessionResolver,
-            IUnknownUserLoginGuard unknownUserLoginGuard,
             ILoginPolicyService loginPolicy,
             // Trailing and optional so existing fixtures keep compiling; DI always supplies it.
             IAccessStampWriter? accessStampWriter = null)
@@ -61,7 +59,6 @@ namespace Authentication.DomainService.Authentication
             _logger = logger;
             _refreshTokenRepository = refreshTokenRepository;
             _refreshSessionResolver = refreshSessionResolver;
-            _unknownUserLoginGuard = unknownUserLoginGuard;
             _loginPolicy = loginPolicy;
             _accessStampWriter = accessStampWriter;
         }
@@ -101,36 +98,23 @@ namespace Authentication.DomainService.Authentication
                     configuration);
             }
 
-            var user = await _authenticationRepository.GetUserByUsernameAsync(request.Username);
-
-            // Only an account that can sign in keeps its lock and failure count on the user. Any
-            // other name (unknown, pending, disabled) reads them from the unknown-user guard, so
-            // the lock and captcha answers come at the same thresholds whether it exists or not.
-            var (usable, failedLoginCount, locked) = await ResolveEmbeddedLoginLockStateAsync(user, request.Username);
-            if (locked)
-            {
-                if (usable)
-                {
-                    await _auditWriter.WriteAsync(null, null, user, httpRequest, LoginAuditEvents.LoginFailureAccountLocked, "embedded_login_account_locked");
-                }
-
-                return new AuthenticationFlowResult
-                {
-                    StatusCode = StatusCodes.Status423Locked,
-                    Error = OAuthError.AccountLocked,
-                    ErrorDescription = "Account is temporarily locked due to failed authentication attempts"
-                };
-            }
-
-            var captchaValidationResult = await ValidateCaptchaIfRequiredAsync(failedLoginCount, request.CaptchaCode);
+            // Captcha on every attempt when the tenant enforces it, before the user is read, so the
+            // answer cannot depend on the account.
+            var captchaValidationResult = await ValidateCaptchaAsync(request.CaptchaCode);
             if (captchaValidationResult != null)
             {
-                if (user != null
-                    && string.Equals(captchaValidationResult.Error, OAuthError.CaptchaInvalid, StringComparison.OrdinalIgnoreCase))
-                {
-                    await _auditWriter.WriteAsync(null, null, user, httpRequest, LoginAuditEvents.CaptchaValidationFailure, captchaValidationResult.ErrorDescription);
-                }
                 return captchaValidationResult;
+            }
+
+            var user = await _authenticationRepository.GetUserByUsernameAsync(request.Username);
+
+            // Hidden lock: a locked account goes through the same password step and gets the same 401 as
+            // a wrong password; only the audit records the lock.
+            var lockedAtStart = user is { Active: true, IsVerified: true }
+                && user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow;
+            if (lockedAtStart)
+            {
+                await _auditWriter.WriteAsync(null, null, user, httpRequest, LoginAuditEvents.LoginFailureAccountLocked, "embedded_login_account_locked");
             }
 
             var resolvedOrganizationId = ResolveOrgIdFromUser(user);
@@ -146,24 +130,15 @@ namespace Authentication.DomainService.Authentication
 
             var tokenResponse = await _authStrategy.AuthenticatePasswordAsync(tokenRequest, configuration);
 
-            await WriteEmbeddedLoginOutcomeAuditAsync(user, tokenResponse, httpRequest);
+            if (!lockedAtStart)
+            {
+                await WriteEmbeddedLoginOutcomeAuditAsync(user, tokenResponse, httpRequest);
+            }
 
             return new AuthenticationFlowResult
             {
                 TokenResponse = tokenResponse
             };
-        }
-
-        private async Task<(bool Usable, int FailedLoginCount, bool Locked)> ResolveEmbeddedLoginLockStateAsync(User? user, string username)
-        {
-            var usable = user is { Active: true, IsVerified: true };
-            if (usable)
-            {
-                return (true, user!.FailedLoginCount, user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow);
-            }
-
-            var state = await _unknownUserLoginGuard.GetStateAsync(username);
-            return (false, state.FailedCount, state.Locked);
         }
 
         private async Task WriteEmbeddedLoginOutcomeAuditAsync(User? user, TokenResponse tokenResponse, HttpRequest httpRequest)
@@ -308,15 +283,10 @@ namespace Authentication.DomainService.Authentication
             };
         }
 
-        private async Task<AuthenticationFlowResult?> ValidateCaptchaIfRequiredAsync(int failedLoginCount, string? captchaCode)
+        private async Task<AuthenticationFlowResult?> ValidateCaptchaAsync(string? captchaCode)
         {
-            if (!CaptchaGate.IsCaptchaRequired(failedLoginCount))
-            {
-                return null;
-            }
-
-            var captchaConfiguration = await _captchaEvaluator.GetConfigurationAsync();
-            if (captchaConfiguration == null || !captchaConfiguration.IsEnable)
+            var captchaConfiguration = await _captchaEvaluator.GetEnforcedConfigurationAsync();
+            if (captchaConfiguration == null)
             {
                 return null;
             }
@@ -328,7 +298,7 @@ namespace Authentication.DomainService.Authentication
 
             var verifyCaptchaResponse = await _captchaEvaluator.VerifyAsync(captchaCode, captchaConfiguration.Provider);
 
-            return (bool)verifyCaptchaResponse.GetType().GetProperty("Verified")!.GetValue(verifyCaptchaResponse)!
+            return verifyCaptchaResponse.GetType().GetProperty("Verified")?.GetValue(verifyCaptchaResponse) is true
                 ? null
                 : BuildCaptchaInvalidResult(captchaConfiguration.CaptchaKey);
         }
@@ -339,7 +309,7 @@ namespace Authentication.DomainService.Authentication
             {
                 StatusCode = StatusCodes.Status400BadRequest,
                 Error = OAuthError.CaptchaEnabled,
-                ErrorDescription = "Captcha verification is required",
+                ErrorDescription = OidcCaptchaEvaluator.CaptchaRequiredDescription,
                 CaptchaRequired = true,
                 CaptchaSiteKey = siteKey
             };
@@ -351,7 +321,7 @@ namespace Authentication.DomainService.Authentication
             {
                 StatusCode = StatusCodes.Status400BadRequest,
                 Error = OAuthError.CaptchaInvalid,
-                ErrorDescription = "Captcha answer is invalid. Please try again.",
+                ErrorDescription = OidcCaptchaEvaluator.CaptchaInvalidDescription,
                 CaptchaRequired = true,
                 CaptchaSiteKey = siteKey
             };

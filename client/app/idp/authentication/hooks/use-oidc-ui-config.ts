@@ -22,6 +22,32 @@ export interface IOidcUiCaptchaConfig {
   generator: string;
 }
 
+/** The widget types the login pages can render (see components/captcha). */
+export type LoginCaptchaType = "reCaptcha-v2-checkbox" | "hCaptcha";
+
+/** A captcha the login pages can show before the first submit: its site key and widget type. */
+export interface IUsableCaptcha {
+  siteKey: string;
+  type: LoginCaptchaType;
+}
+
+/** The widget for a provider name: hCaptcha for `hcaptcha` (any case), otherwise the reCAPTCHA checkbox. */
+export const captchaTypeForProvider = (provider?: string | null): LoginCaptchaType =>
+  provider?.trim().toLowerCase() === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
+
+/**
+ * The captcha a login page shows before the first submit, or null when there is none to show:
+ * a config is present, its provider is reCAPTCHA or hCaptcha (any case) and it has a site key.
+ * Shared by the hosted, embedded and signup-link password pages so they agree with the server,
+ * which enforces the captcha on every attempt for exactly these configurations.
+ */
+export const getUsableCaptcha = (captcha?: IOidcUiCaptchaConfig | null): IUsableCaptcha | null => {
+  const provider = captcha?.provider?.trim().toLowerCase();
+  const siteKey = captcha?.key?.trim();
+  if (!siteKey || (provider !== "recaptcha" && provider !== "hcaptcha")) return null;
+  return { siteKey, type: captchaTypeForProvider(provider) };
+};
+
 export interface IOidcUiConfig {
   captcha: IOidcUiCaptchaConfig | null;
   template: IOidcUiTemplate | null;
@@ -60,10 +86,7 @@ export const resolveTenantId = (override?: string): string => {
   return getRuntimeEnv("BLOCKS_X_BLOCKS_KEY") || "";
 };
 
-export const useOidcUiConfig = (
-  tenantIdOverride?: string,
-  options?: LoginPageQueryOptions,
-) => {
+export const useOidcUiConfig = (tenantIdOverride?: string, options?: LoginPageQueryOptions) => {
   const tenantId = resolveTenantId(tenantIdOverride);
   const url = tenantId
     ? `${OIDC_UI_CONFIG_ENDPOINT}?tenantId=${encodeURIComponent(tenantId)}`
@@ -97,6 +120,8 @@ export const useOidcUiConfig = (
     ...query,
     data,
     captchaEnabled: data.captcha != null,
+    usableCaptcha: getUsableCaptcha(data.captcha),
+    captchaType: captchaTypeForProvider(data.captcha?.provider),
     collectPasswordOnActivation: data.collectPasswordOnActivation !== false,
     passwordPolicy,
   };

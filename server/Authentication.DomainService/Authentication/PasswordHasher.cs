@@ -34,10 +34,11 @@ namespace Authentication.DomainService.Authentication
             {
                 return BCryptNet.Verify(BuildPasswordMaterial(password, optionalSalt), passwordHash);
             }
-            catch (BCrypt.Net.SaltParseException ex)
+            catch (Exception ex) when (ex is BCrypt.Net.SaltParseException or ArgumentException)
             {
+                // An unreadable stored hash costs one dummy check too, so it answers as slowly as a wrong password.
                 _logger.LogWarning(ex, "Password hash is not a valid BCrypt hash format.");
-                return false;
+                return UnknownUserLoginGuard.VerifyAgainstDummy(password, optionalSalt);
             }
         }
 

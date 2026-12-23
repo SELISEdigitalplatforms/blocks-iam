@@ -16,6 +16,7 @@ using Mfa.DomainService.Services;
 using Mfa.DomainService.Shared;
 using System.Text.Json;
 using Blocks.Genesis.Entities.Iam;
+using Iam.DomainService.Accounts;
 
 namespace Authentication.DomainService.Authentication
 {
@@ -51,12 +52,13 @@ namespace Authentication.DomainService.Authentication
         private readonly OidcCaptchaEvaluator _captchaEvaluator;
         private readonly OidcAuthorizationEndpoint _authorizationEndpoint;
         private readonly ILogger<OidcLoginOrchestrator> _logger;
-        private readonly IUnknownUserLoginGuard _unknownUserLoginGuard;
+        private readonly IAccountService? _accountService;
+        private readonly IAuthenticationDomainService? _authenticationDomainService;
 
         private readonly IMfaAttemptGate _mfaAttemptGate;
         private readonly ILoginPolicyService _loginPolicy;
 
-        public OidcLoginOrchestrator(
+        public OidcLoginOrchestrator( // NOSONAR S107 — already 14 dependencies on dev; #781 adds the optional lock-notice pair (account service, device detector) its spec requires
             IAuthenticationRepository authenticationRepository,
             IMfaChallengeIssuer mfaChallengeIssuer,
             IAuthenticationService authenticationService,
@@ -68,13 +70,16 @@ namespace Authentication.DomainService.Authentication
             OidcCaptchaEvaluator captchaEvaluator,
             OidcAuthorizationEndpoint authorizationEndpoint,
             ILogger<OidcLoginOrchestrator> logger,
-            IUnknownUserLoginGuard unknownUserLoginGuard,
             ILoginPolicyService loginPolicy,
-            IMfaAttemptGate? mfaAttemptGate = null)
+            IMfaAttemptGate? mfaAttemptGate = null,
+            IAccountService? accountService = null,
+            IAuthenticationDomainService? authenticationDomainService = null)
         {
+            _accountService = accountService;
+            _authenticationDomainService = authenticationDomainService;
             _loginPolicy = loginPolicy;
             _authenticationRepository = authenticationRepository;
-            _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(authenticationRepository);
+            _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(authenticationRepository, accountService);
             _mfaChallengeIssuer = mfaChallengeIssuer;
             _authenticationService = authenticationService;
             _tenants = tenants;
@@ -85,7 +90,6 @@ namespace Authentication.DomainService.Authentication
             _captchaEvaluator = captchaEvaluator;
             _authorizationEndpoint = authorizationEndpoint;
             _logger = logger;
-            _unknownUserLoginGuard = unknownUserLoginGuard;
         }
 
         public async Task<IActionResult> ExecuteAsync(OidcLoginRequest request, HttpRequest httpRequest, HttpResponse httpResponse)
@@ -146,31 +150,30 @@ namespace Authentication.DomainService.Authentication
                 return inputError;
             }
 
+            // No usable account (unknown, pending, disabled, unverified): one dummy-hash check and the
+            // wrong-password answer. No state is read or written for the name.
             if (user == null)
             {
-                return await ExecuteUnknownUserPasswordLoginAsync(request, tenant);
+                UnknownUserLoginGuard.VerifyAgainstDummy(request.Password, tenant?.TenantSalt);
+                return InvalidCredentials();
             }
 
-            var captchaResult = await _captchaEvaluator.EvaluateAsync(user!, request.CaptchaCode);
-            if (captchaResult.Required)
+            // Hidden lock: one hash check against the stored hash (result ignored), nothing reserved or
+            // counted, the locked audit, and the wrong-password answer, even for the right password.
+            if (user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow)
             {
-                await _auditWriter.WriteAsync(request, user!, httpRequest, captchaResult.Outcome switch
-                {
-                    OidcCaptchaEvaluator.CaptchaOutcome.Missing => LoginAuditEvents.CaptchaValidationFailure,
-                    OidcCaptchaEvaluator.CaptchaOutcome.Invalid => LoginAuditEvents.CaptchaValidationFailure,
-                    _ => LoginAuditEvents.LoginFailure
-                }, LoginAuditEvents.OidcLoginCaptchaInvalid);
-
-                return OidcCaptchaEvaluator.BuildResult(captchaResult);
+                VerifyPassword(request, user, tenant);
+                return await AccountLockedAsync(request, user, httpRequest);
             }
 
             // Reserve the password check atomically before BCrypt (see PasswordCredentialVerifier):
             // parallel requests share the stale user read above.
             var authConfiguration = await _authenticationRepository.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
             var reserved = await _authenticationRepository.TryReserveLoginAttemptAsync(
-                user!.ItemId, authConfiguration.GetNumberOfWrongAttemptsToLockTheAccount, DateTime.UtcNow);
+                user.ItemId, authConfiguration.GetNumberOfWrongAttemptsToLockTheAccount, DateTime.UtcNow);
             if (reserved == null)
             {
+                VerifyPassword(request, user, tenant);
                 return await AccountLockedAsync(request, user, httpRequest);
             }
 
@@ -250,6 +253,13 @@ namespace Authentication.DomainService.Authentication
                 return (LoginNotAllowed(policy), null, null, null);
             }
 
+            // Captcha on every attempt when the tenant enforces it. The user is not read before it passes.
+            var captchaResult = await _captchaEvaluator.EvaluateAsync(request.CaptchaCode);
+            if (captchaResult.Required)
+            {
+                return (OidcCaptchaEvaluator.BuildResult(captchaResult), null, null, null);
+            }
+
             var user = await _authenticationRepository.GetUserByUsernameAsync(request.Username);
             var tenant = _tenants.GetTenantByID(request.TenantId);
 
@@ -260,42 +270,12 @@ namespace Authentication.DomainService.Authentication
                 return (null, null, tenant, request.TenantId);
             }
 
-            if (user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow)
-            {
-                return (LockedResult(), null, null, null);
-            }
-
             return (null, user, tenant, request.TenantId);
         }
 
-        /// <summary>
-        /// The password leg for a name with no usable account, step for step like a real account
-        /// with a wrong password: lock check, captcha gate, a counted attempt with a BCrypt check,
-        /// then 423 when this attempt locked it (or found no free slot), otherwise 401.
-        /// </summary>
-        private async Task<IActionResult> ExecuteUnknownUserPasswordLoginAsync(OidcLoginRequest request, Tenant? tenant)
-        {
-            var state = await _unknownUserLoginGuard.GetStateAsync(request.Username);
-            if (state.Locked)
-            {
-                return LockedResult();
-            }
-
-            var captchaResult = await _captchaEvaluator.EvaluateAsync(state.FailedCount, request.CaptchaCode);
-            if (captchaResult.Required)
-            {
-                return OidcCaptchaEvaluator.BuildResult(captchaResult);
-            }
-
-            var authConfiguration = await _authenticationRepository.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
-            var attempt = await _unknownUserLoginGuard.FailAsync(request.Username, request.Password, tenant?.TenantSalt, authConfiguration);
-            return !attempt.Reserved || attempt.LockedNow
-                ? LockedResult()
-                : new UnauthorizedObjectResult(new { error = "invalid_credentials" });
-        }
-
-        private static IActionResult LockedResult() =>
-            new ObjectResult(new { error = "account_locked" }) { StatusCode = StatusCodes.Status423Locked };
+        /// <summary>The one answer of every failed password sign-in on this endpoint.</summary>
+        private static IActionResult InvalidCredentials() =>
+            new UnauthorizedObjectResult(new { error = "invalid_credentials" });
 
         private bool VerifyPassword(OidcLoginRequest request, User user, Tenant? tenant)
         {
@@ -324,17 +304,40 @@ namespace Authentication.DomainService.Authentication
 
             if (lockedUser != null)
             {
+                // Only the request whose update wrote the lock gets here, so the lock is announced once.
+                await NotifyLockedAsync(lockedUser, httpRequest);
                 return await AccountLockedAsync(request, user, httpRequest);
             }
 
             await _auditWriter.WriteAsync(request, user, httpRequest, LoginAuditEvents.LoginFailure, LoginAuditEvents.OidcLoginFailure);
-            return new UnauthorizedObjectResult(new { error = "invalid_credentials" });
+            return InvalidCredentials();
         }
 
+        /// <summary>The locked audit, then the same answer as a wrong password: the lock is never shown.</summary>
         private async Task<IActionResult> AccountLockedAsync(OidcLoginRequest request, User user, HttpRequest httpRequest)
         {
             await _auditWriter.WriteAsync(request, user, httpRequest, LoginAuditEvents.LoginFailureAccountLocked, LoginAuditEvents.OidcLoginAccountLocked);
-            return LockedResult();
+            return InvalidCredentials();
+        }
+
+        private async Task NotifyLockedAsync(User lockedUser, HttpRequest httpRequest)
+        {
+            if (_accountService == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var client = RequestClientInfoProvider.From(httpRequest, _authenticationDomainService);
+                await _accountService.NotifyAccountLockedAsync(
+                    lockedUser,
+                    new AccountLockNotice(AccountLockNotice.FailedLogins, client.DeviceInformation, client.IpAddress));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to announce the account lock after failed sign-in for user: {UserId}", lockedUser.ItemId);
+            }
         }
 
         private async Task<IActionResult> StartMfaChallengeAsync(User user, OidcLoginRequest request, string? tenantId)

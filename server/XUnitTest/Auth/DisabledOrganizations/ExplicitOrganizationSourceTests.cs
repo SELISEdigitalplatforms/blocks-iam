@@ -98,7 +98,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
             new(_repo.Object, _strategy.Object, _refresher.Object, _authService.Object, new Mock<ICaptchaEvaluator>().Object,
                 new OidcLoginAuditWriter(_authDomain.Object, _activity.Object, NullLogger<OidcLoginAuditWriter>.Instance),
                 NullLogger<AuthenticationFlowService>.Instance, _refreshRepo.Object, _sessionResolver.Object,
-                UnknownLoginGuardStub.Create().Object, new FakeLoginPolicy());
+                new FakeLoginPolicy());
 
         private static ClaimsPrincipal Principal() => new(new ClaimsIdentity(new[]
         {
@@ -303,8 +303,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
         private static PasswordAuthenticationService Password(Mock<IAuthenticationRepository> repo, Mock<IOAuthJwtAccessTokenManager> tokenManager) =>
             new(NullLogger<PasswordAuthenticationService>.Instance, tokenManager.Object, new Mock<ICryptoService>().Object, repo.Object,
                 new PasswordCredentialVerifier(NullLogger<PasswordCredentialVerifier>.Instance, new Mock<ITenants>().Object, repo.Object,
-                    new Mock<IAccountService>().Object, new Mock<IUserActivityDispatcher>().Object, new Mock<IAuthenticationDomainService>().Object),
-                UnknownLoginGuardStub.Create().Object);
+                    new Mock<IAccountService>().Object, new Mock<IUserActivityDispatcher>().Object, new Mock<IAuthenticationDomainService>().Object));
 
         private static Mock<IAuthenticationRepository> PasswordRepo(User user)
         {

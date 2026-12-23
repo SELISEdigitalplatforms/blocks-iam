@@ -91,7 +91,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
                 _userRepo.Object, new PasswordHasher(NullLogger<PasswordHasher>.Instance),
                 new OidcLoginAuditWriter(_authDomain.Object, _activity.Object, NullLogger<OidcLoginAuditWriter>.Instance),
                 new OidcCaptchaEvaluator(new Mock<ICaptchaEvaluator>().Object), endpoint,
-                NullLogger<OidcLoginOrchestrator>.Instance, UnknownLoginGuardStub.Create().Object, _loginPolicy);
+                NullLogger<OidcLoginOrchestrator>.Instance, _loginPolicy);
         }
 
         private void UserWith(params string[] organizationIds)
