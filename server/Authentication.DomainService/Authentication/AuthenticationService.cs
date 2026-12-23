@@ -35,7 +35,6 @@ namespace Authentication.DomainService.Authentication
 {
     public sealed class AuthenticationService : IAuthenticationService
     {
-        private static readonly HttpClient BackchannelHttpClient = new();
         private readonly ILogger<AuthenticationService> _logger;
         private readonly ICacheClient _cacheClient;
         private readonly IAuthenticationRepository _authenticationRepository;
@@ -45,6 +44,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IUserActivityDispatcher _userActivityDispatcher;
         private readonly IRefreshTokenRepository _refreshTokenRepository;
         private readonly ILoginPolicyService _loginPolicy;
+        private readonly IHttpClientFactory _httpClientFactory;
 
         private const string PublicCertCachePrefix = "tetocertpublic::";
 
@@ -57,7 +57,8 @@ namespace Authentication.DomainService.Authentication
             ITenants tenants,
             IUserActivityDispatcher userActivityDispatcher,
             IRefreshTokenRepository refreshTokenRepository,
-            ILoginPolicyService loginPolicy
+            ILoginPolicyService loginPolicy,
+            IHttpClientFactory httpClientFactory
         )
         {
             _logger = logger;
@@ -69,6 +70,7 @@ namespace Authentication.DomainService.Authentication
             _userActivityDispatcher = userActivityDispatcher;
             _refreshTokenRepository = refreshTokenRepository;
             _loginPolicy = loginPolicy;
+            _httpClientFactory = httpClientFactory;
         }
 
         public async Task<IActionResult> BuildFlowResultAsync(AuthenticationFlowResult result, HttpContext httpContext)
@@ -1095,10 +1097,13 @@ namespace Authentication.DomainService.Authentication
                 user_id = bc?.UserId,
                 tenant_id = bc?.TenantId,
                 event_name = "logout_all",
-                session_id = httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)],
+                // Never the session id itself: it is the sign-in cookie. A receiver that holds the
+                // token's sid can compute the same fingerprint (first 12 hex characters of its SHA-256).
+                session_id = SecretLogMask.Fingerprint(httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)]),
                 occurred_at_utc = DateTime.UtcNow
             };
 
+            using var httpClient = _httpClientFactory.CreateClient(OutboundHttpClients.BackchannelLogout);
             const int maxAttempts = 3;
             var allSucceeded = true;
             foreach (var uri in backchannelUris)
@@ -1110,7 +1115,7 @@ namespace Authentication.DomainService.Authentication
 
                     try
                     {
-                        var response = await BackchannelHttpClient.PostAsJsonAsync(uri!, requestPayload);
+                        using var response = await httpClient.PostAsJsonAsync(uri!, requestPayload);
                         if (response.IsSuccessStatusCode)
                         {
                             delivered = true;

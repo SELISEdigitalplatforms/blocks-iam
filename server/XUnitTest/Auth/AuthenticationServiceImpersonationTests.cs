@@ -47,6 +47,7 @@ namespace XUnitTest.Auth
         private readonly Mock<ITenants> _tenants = new();
         private readonly Mock<IUserActivityDispatcher> _activity = new();
         private readonly Mock<IRefreshTokenRepository> _refresh = new();
+        private readonly Mock<IHttpClientFactory> _httpFactory = new();
 
         private const string TenantId = "tenant-1";
         private const string ActorId = "actor-1";
@@ -74,7 +75,7 @@ namespace XUnitTest.Auth
 
         private AuthenticationService Create() =>
             new(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, new FakeLoginPolicy());
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, new FakeLoginPolicy(), _httpFactory.Object);
 
         // ---------------- helpers ----------------
 
@@ -1116,6 +1117,8 @@ namespace XUnitTest.Auth
             });
             _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string> { "1.2.3.4" });
             _domain.Setup(d => d.GetDeviceInfo(It.IsAny<string>())).Returns((DeviceInformation)null!);
+
+            _httpFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient());
 
             var result = await Create().TriggerBackchannelLogoutAllAsync(new DefaultHttpContext().Request);
 
