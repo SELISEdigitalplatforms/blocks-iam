@@ -26,7 +26,7 @@ export const TONE_CLASSES: Record<Tone, { icon: string; ring: string }> = {
 };
 
 const formatErrorCode = (code: string): string =>
-  code.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  code.replaceAll("_", " ").replaceAll(/\b\w/g, (c) => c.toUpperCase());
 
 // Plain words for the codes a user can actually hit. Anything else shows the server's own text.
 const resolveCopy = (

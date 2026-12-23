@@ -33,12 +33,12 @@ namespace Authentication.DomainService.Services
                 }
 
                 // The address is never logged: it is the caller's value, not a registered one.
-                _logger.LogInformation("Email return pair for OIDC client {ClientId} is not registered; using the default client", clientId);
+                _logger.LogInformation("Email return pair for OIDC client {ClientId} is not registered; using the default client", RegisteredRedirectUris.ForLog(clientId));
             }
             catch (Exception ex)
             {
                 // Treated as not registered, so the email still goes out with the default pair.
-                _logger.LogError(ex, "Failed to check the email return pair for OIDC client {ClientId}", clientId);
+                _logger.LogError(ex, "Failed to check the email return pair for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(clientId));
             }
 
             return await GetDefaultClientAsync();

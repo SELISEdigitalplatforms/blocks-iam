@@ -256,7 +256,7 @@ namespace Authentication.DomainService.Authentication
             // Every client, device flow included: a non-blank address must be registered.
             if (!string.IsNullOrWhiteSpace(redirectUri) && !RegisteredRedirectUris.IsRegistered(oidcClient, redirectUri))
             {
-                _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", clientId);
+                _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(clientId));
                 return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "Invalid redirect_uri" }), null);
             }
 

@@ -185,7 +185,7 @@ namespace Authentication.DomainService.Authentication
                 if (!earlyClient.IsDeviceFlowClient
                     && !RegisteredRedirectUris.IsRegistered(earlyClient, redirect_uri))
                 {
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", client_id);
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 
@@ -352,7 +352,7 @@ namespace Authentication.DomainService.Authentication
                     // The registration changed since the first check: the address is no longer
                     // verified, so the standalone error page, never the login page with it.
                     addressVerified = false;
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", client_id);
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 

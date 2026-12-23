@@ -823,7 +823,7 @@ namespace XUnitTest.Auth
 
         private const string Unregistered = "https://elsewhere.example.net/cb";
 
-        private OidcLoginRequest PasswordRequest(string? clientId = "client-1", string? redirectUri = RegisteredRedirectUri) => new()
+        private OidcLoginRequest SignInLegRequest(string? clientId = "client-1", string? redirectUri = RegisteredRedirectUri) => new()
         {
             Username = "u@example.com",
             Password = Plaintext,
@@ -893,7 +893,7 @@ namespace XUnitTest.Auth
                 return Create().ExecuteAsync(MfaRequest(), Req(), Res());
             }
 
-            return Create().ExecuteAsync(branch == "social" ? SocialRequest(clientId, redirectUri) : PasswordRequest(clientId, redirectUri), Req(), Res());
+            return Create().ExecuteAsync(branch == "social" ? SocialRequest(clientId, redirectUri) : SignInLegRequest(clientId, redirectUri), Req(), Res());
         }
 
         [Theory]
@@ -960,7 +960,7 @@ namespace XUnitTest.Auth
         [InlineData("https://app.example.com/callback?x=1")]
         public async Task C8_TheAddressIsComparedExactly(string requested)
         {
-            var result = await Create().ExecuteAsync(PasswordRequest(redirectUri: requested), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInLegRequest(redirectUri: requested), Req(), Res());
 
             ShouldAnswer(result, "invalid_request", "Invalid redirect_uri");
         }
@@ -999,7 +999,7 @@ namespace XUnitTest.Auth
         {
             ClientIs(new OidcClientRegistration { ClientId = "device-1", IsActive = false, IsDeviceFlowClient = true, RedirectUris = [] });
 
-            var result = await Create().ExecuteAsync(PasswordRequest("device-1", ""), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInLegRequest("device-1", ""), Req(), Res());
 
             ShouldAnswer(result, "invalid_request", "redirect_uri is required");
         }
@@ -1051,7 +1051,7 @@ namespace XUnitTest.Auth
         {
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
 
-            var result = await Create().ExecuteAsync(PasswordRequest(), Req(), Res());
+            var result = await Create().ExecuteAsync(SignInLegRequest(), Req(), Res());
 
             result.Should().BeOfType<UnauthorizedObjectResult>();
             _repo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
@@ -1065,7 +1065,7 @@ namespace XUnitTest.Auth
                 _userRepo.Object, _passwordHasher, _auditWriter, _captchaEvaluator, _authorizationEndpoint,
                 logger, _loginPolicy, accountService: _account.Object, authenticationDomainService: _authDomain.Object);
 
-            await orchestrator.ExecuteAsync(PasswordRequest(redirectUri: Unregistered), Req(), Res());
+            await orchestrator.ExecuteAsync(SignInLegRequest(redirectUri: Unregistered), Req(), Res());
             await orchestrator.ExecuteAsync(SocialRequest(redirectUri: Unregistered), Req(), Res());
 
             logger.Entries.Should().HaveCount(2).And.AllSatisfy(e => e.Message.Should().Contain("client-1"));

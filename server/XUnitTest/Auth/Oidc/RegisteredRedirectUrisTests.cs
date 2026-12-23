@@ -106,5 +106,12 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public void TrustedOrigin_IsNull_WithoutAClient() =>
             RegisteredRedirectUris.TrustedOrigin(null, "https://app.example.com/callback").Should().BeNull();
+    
+        [Fact]
+        public void ForLog_RemovesLineBreaks()
+        {
+            RegisteredRedirectUris.ForLog("client-1\r\nforged entry").Should().Be("client-1forged entry");
+            RegisteredRedirectUris.ForLog(null).Should().BeEmpty();
+        }
     }
 }

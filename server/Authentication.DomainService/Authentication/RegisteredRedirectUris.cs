@@ -15,6 +15,13 @@ namespace Authentication.DomainService.Authentication
     /// </summary>
     public static class RegisteredRedirectUris
     {
+        /// <summary>
+        /// A client id as it may appear in a log line: line breaks removed, so a crafted id cannot
+        /// forge entries. The requested address itself is never logged.
+        /// </summary>
+        public static string ForLog(string? clientId) =>
+            (clientId ?? string.Empty).Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+
         /// <summary>Found in the request's tenant and active.</summary>
         public static bool IsUsable([NotNullWhen(true)] OidcClientRegistration? client) =>
             client != null && client.IsActive;
