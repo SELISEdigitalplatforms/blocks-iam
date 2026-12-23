@@ -88,14 +88,18 @@ namespace Authentication.DomainService.Authentication
         {
             var canRedirectToClient = false;
 
+            // Set once this request's redirect_uri has matched the registration of a usable client
+            // that is not a device-flow client. Until then the address is the caller's word only.
+            var addressVerified = false;
+
             // Every refusal below reaches a browser, not a fetch: the relying party redirects here
             // to start the flow, and the consent screen navigates here on Allow. A body would
-            // render as raw JSON in the address bar, so send the browser to the login page with
-            // the error attached -- the SPA raises its blocking dialog over the card, whose single
-            // action hands the user back to the application. The target is same-origin, which is
-            // what makes it usable for the invalid_client and unregistered-redirect_uri refusals
-            // that RFC 6749 section 4.1.2.1 forbids bouncing to the client. API callers
-            // (returnRedirectResponse: false) keep the body they already parse.
+            // render as raw JSON in the address bar. Before the address is verified the browser
+            // goes to IAM's standalone error page, which carries no client or address, so a crafted
+            // link cannot make an IAM page offer an unregistered address as the way back
+            // (RFC 6749 section 4.1.2.1). After it is verified the login page shows the error over
+            // its card, with that verified address. API callers (returnRedirectResponse: false)
+            // keep the body they already parse.
             IActionResult BuildBrowserError(string error, string errorDescription, int statusCode = StatusCodes.Status400BadRequest)
             {
                 if (!returnRedirectResponse)
@@ -103,6 +107,11 @@ namespace Authentication.DomainService.Authentication
                     return statusCode == StatusCodes.Status400BadRequest
                         ? new BadRequestObjectResult(new { error, error_description = errorDescription })
                         : new OrganizationRefusalResult(error, errorDescription, statusCode);
+                }
+
+                if (!addressVerified)
+                {
+                    return new RedirectResult(OidcRedirectUrlBuilder.BuildErrorPageUrl(error, errorDescription, tenant_id));
                 }
 
                 return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
@@ -156,7 +165,7 @@ namespace Authentication.DomainService.Authentication
 
                     // Never bounce to redirect_uri until it has been matched to a registered
                     // client (RFC 6749 §4.1.2.1 / CWE-601). An unvalidated URI here is exactly
-                    // how an attacker-controlled Location is produced. Same-origin login error
+                    // how an attacker-controlled Location is produced. The standalone error
                     // page (or 400 for API callers) instead.
                     return BuildBrowserError(ErrorInvalidRequest, string.Join("; ", validationResult.Errors));
                 }
@@ -171,6 +180,17 @@ namespace Authentication.DomainService.Authentication
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
 
+                // Reject an unregistered redirect_uri before the login policy, the login hop or any
+                // later client callback, so the policy refusal never carries an unchecked address.
+                if (!earlyClient.IsDeviceFlowClient
+                    && !RegisteredRedirectUris.IsRegistered(earlyClient, redirect_uri))
+                {
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
+                    return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
+                }
+
+                addressVerified = !earlyClient.IsDeviceFlowClient;
+
                 // Tenant login policy: the IAM login page must be on, and a just-verified sign-in must
                 // use a method this client allows. Silent sign-in is filtered further below.
                 var policyDecision = await _loginPolicy.CheckChannelAsync(LoginChannel.Oidc);
@@ -183,14 +203,6 @@ namespace Authentication.DomainService.Authentication
                 {
                     _logger.LogInformation("Sign-in refused by the login policy for client {ClientId}", client_id);
                     return BuildBrowserError(LoginPolicyRules.Error, policyDecision.Message!);
-                }
-
-                // Reject unregistered redirect_uri before the login hop or any later client callback.
-                if (!earlyClient.IsDeviceFlowClient
-                    && !earlyClient.RedirectUris.Contains(redirect_uri))
-                {
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client registration check");
-                    return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 
                 // RequirePkce is stored per client (on by default) and was never read, so a login could
@@ -335,9 +347,12 @@ namespace Authentication.DomainService.Authentication
                     return new OkObjectResult(new { success = true });
                 }
 
-                if (!client.RedirectUris.Contains(redirect_uri))
+                if (!RegisteredRedirectUris.IsRegistered(client, redirect_uri))
                 {
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client registration check");
+                    // The registration changed since the first check: the address is no longer
+                    // verified, so the standalone error page, never the login page with it.
+                    addressVerified = false;
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 

@@ -16,6 +16,7 @@ using Mfa.DomainService.Services;
 using Mfa.DomainService.Shared;
 using System.Text.Json;
 using Blocks.Genesis.Entities.Iam;
+using Iam.DomainService.Accounts;
 
 namespace Authentication.DomainService.Authentication
 {
@@ -27,6 +28,8 @@ namespace Authentication.DomainService.Authentication
     public sealed class OidcLoginOrchestrator
     {
         private const string DefaultScope = "openid profile email offline_access";
+        private const string ErrorInvalidRequest = "invalid_request";
+        private const string ErrorInvalidClient = "invalid_client";
 
         /// <summary>
         /// Falls back to the default scope when the caller supplies none.
@@ -51,12 +54,13 @@ namespace Authentication.DomainService.Authentication
         private readonly OidcCaptchaEvaluator _captchaEvaluator;
         private readonly OidcAuthorizationEndpoint _authorizationEndpoint;
         private readonly ILogger<OidcLoginOrchestrator> _logger;
-        private readonly IUnknownUserLoginGuard _unknownUserLoginGuard;
+        private readonly IAccountService? _accountService;
+        private readonly IAuthenticationDomainService? _authenticationDomainService;
 
         private readonly IMfaAttemptGate _mfaAttemptGate;
         private readonly ILoginPolicyService _loginPolicy;
 
-        public OidcLoginOrchestrator(
+        public OidcLoginOrchestrator( // NOSONAR S107 — already 14 dependencies on dev; #781 adds the optional lock-notice pair (account service, device detector) its spec requires
             IAuthenticationRepository authenticationRepository,
             IMfaChallengeIssuer mfaChallengeIssuer,
             IAuthenticationService authenticationService,
@@ -68,13 +72,16 @@ namespace Authentication.DomainService.Authentication
             OidcCaptchaEvaluator captchaEvaluator,
             OidcAuthorizationEndpoint authorizationEndpoint,
             ILogger<OidcLoginOrchestrator> logger,
-            IUnknownUserLoginGuard unknownUserLoginGuard,
             ILoginPolicyService loginPolicy,
-            IMfaAttemptGate? mfaAttemptGate = null)
+            IMfaAttemptGate? mfaAttemptGate = null,
+            IAccountService? accountService = null,
+            IAuthenticationDomainService? authenticationDomainService = null)
         {
+            _accountService = accountService;
+            _authenticationDomainService = authenticationDomainService;
             _loginPolicy = loginPolicy;
             _authenticationRepository = authenticationRepository;
-            _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(authenticationRepository);
+            _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(authenticationRepository, accountService);
             _mfaChallengeIssuer = mfaChallengeIssuer;
             _authenticationService = authenticationService;
             _tenants = tenants;
@@ -85,7 +92,6 @@ namespace Authentication.DomainService.Authentication
             _captchaEvaluator = captchaEvaluator;
             _authorizationEndpoint = authorizationEndpoint;
             _logger = logger;
-            _unknownUserLoginGuard = unknownUserLoginGuard;
         }
 
         public async Task<IActionResult> ExecuteAsync(OidcLoginRequest request, HttpRequest httpRequest, HttpResponse httpResponse)
@@ -113,6 +119,14 @@ namespace Authentication.DomainService.Authentication
                     error = LoginHintRules.InvalidRequest,
                     error_description = LoginHintRules.InvalidOidcLoginHintMessage
                 });
+            }
+
+            // The cached pair later drives the social callback's routing, so it is checked before
+            // anything is cached or any provider is asked.
+            var (clientError, _) = await CheckClientAsync(request.ClientId, request.RedirectUri);
+            if (clientError != null)
+            {
+                return clientError;
             }
 
             var oidcState = Guid.NewGuid().ToString("n");
@@ -146,31 +160,30 @@ namespace Authentication.DomainService.Authentication
                 return inputError;
             }
 
+            // No usable account (unknown, pending, disabled, unverified): one dummy-hash check and the
+            // wrong-password answer. No state is read or written for the name.
             if (user == null)
             {
-                return await ExecuteUnknownUserPasswordLoginAsync(request, tenant);
+                UnknownUserLoginGuard.VerifyAgainstDummy(request.Password, tenant?.TenantSalt);
+                return InvalidCredentials();
             }
 
-            var captchaResult = await _captchaEvaluator.EvaluateAsync(user!, request.CaptchaCode);
-            if (captchaResult.Required)
+            // Hidden lock: one hash check against the stored hash (result ignored), nothing reserved or
+            // counted, the locked audit, and the wrong-password answer, even for the right password.
+            if (user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow)
             {
-                await _auditWriter.WriteAsync(request, user!, httpRequest, captchaResult.Outcome switch
-                {
-                    OidcCaptchaEvaluator.CaptchaOutcome.Missing => LoginAuditEvents.CaptchaValidationFailure,
-                    OidcCaptchaEvaluator.CaptchaOutcome.Invalid => LoginAuditEvents.CaptchaValidationFailure,
-                    _ => LoginAuditEvents.LoginFailure
-                }, LoginAuditEvents.OidcLoginCaptchaInvalid);
-
-                return OidcCaptchaEvaluator.BuildResult(captchaResult);
+                VerifyPassword(request, user, tenant);
+                return await AccountLockedAsync(request, user, httpRequest);
             }
 
             // Reserve the password check atomically before BCrypt (see PasswordCredentialVerifier):
             // parallel requests share the stale user read above.
             var authConfiguration = await _authenticationRepository.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
             var reserved = await _authenticationRepository.TryReserveLoginAttemptAsync(
-                user!.ItemId, authConfiguration.GetNumberOfWrongAttemptsToLockTheAccount, DateTime.UtcNow);
+                user.ItemId, authConfiguration.GetNumberOfWrongAttemptsToLockTheAccount, DateTime.UtcNow);
             if (reserved == null)
             {
+                VerifyPassword(request, user, tenant);
                 return await AccountLockedAsync(request, user, httpRequest);
             }
 
@@ -212,35 +225,57 @@ namespace Authentication.DomainService.Authentication
             return await AuditLoginSuccessUnlessRefusedAsync(authorizeResult, () => _auditWriter.WriteAsync(request, user!, httpRequest, LoginAuditEvents.LoginSuccess, LoginAuditEvents.OidcLoginSuccess));
         }
 
+        /// <summary>
+        /// The client check every branch of this endpoint runs before it reads a user, checks a
+        /// captcha, password or code, counts an attempt, writes an audit event or the cache, or asks a
+        /// provider: a client id, a redirect_uri unless the client is a usable device-flow client
+        /// (RFC 8628 clients have none), a usable client, and a non-blank redirect_uri that is
+        /// registered for it exactly. Returns the client when every check passes.
+        /// </summary>
+        private async Task<(IActionResult? Error, OidcClientRegistration? Client)> CheckClientAsync(string? clientId, string? redirectUri)
+        {
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = "client_id is required" }), null);
+            }
+
+            var oidcClient = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
+            var usable = RegisteredRedirectUris.IsUsable(oidcClient);
+
+            // Checked ahead of "client not found" (the precedence this endpoint has always had), so an
+            // unknown client without an address still gets the redirect_uri answer.
+            if (string.IsNullOrWhiteSpace(redirectUri) && !(usable && oidcClient.IsDeviceFlowClient))
+            {
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "redirect_uri is required" }), null);
+            }
+
+            // An inactive client gets the same answer as an unknown one.
+            if (!usable)
+            {
+                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = $"OIDC client '{clientId}' not found or not configured" }), null);
+            }
+
+            // Every client, device flow included: a non-blank address must be registered.
+            if (!string.IsNullOrWhiteSpace(redirectUri) && !RegisteredRedirectUris.IsRegistered(oidcClient, redirectUri))
+            {
+                _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(clientId));
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "Invalid redirect_uri" }), null);
+            }
+
+            return (null, oidcClient);
+        }
+
         private async Task<(IActionResult? Error, User? User, Tenant? Tenant, string? RequestedTenantId)> ValidateInputsAsync(OidcLoginRequest request)
         {
+            var (clientError, oidcClient) = await CheckClientAsync(request.ClientId, request.RedirectUri);
+            if (clientError != null)
+            {
+                return (clientError, null, null, null);
+            }
+
             if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "username and password are required" }), null, null, null);
-            }
-
-            if (string.IsNullOrWhiteSpace(request.ClientId))
-            {
-                return (new BadRequestObjectResult(new { error = "invalid_client", error_description = "client_id is required" }), null, null, null);
-            }
-
-            var oidcClient = await _authenticationRepository.GetOidcClientRegistrationAsync(request.ClientId);
-
-            // Device-flow clients (RFC 8628) have no redirect_uri — this call only needs to
-            // authenticate the user and establish the IdP session; the SPA already knows to
-            // return to the device verification page (returnUrl) afterward. Checked ahead of the
-            // "client not found" error below (same precedence as before this exemption existed)
-            // so an unrelated bad client_id still surfaces as a redirect_uri error, unchanged.
-            if (!(oidcClient?.IsDeviceFlowClient ?? false) && string.IsNullOrWhiteSpace(request.RedirectUri))
-            {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "redirect_uri is required" }), null, null, null);
-            }
-
-            // An inactive client gets the same answer as an unknown one, before any user lookup,
-            // password check or session cookie.
-            if (oidcClient == null || !oidcClient.IsActive)
-            {
-                return (new BadRequestObjectResult(new { error = "invalid_client", error_description = $"OIDC client '{request.ClientId}' not found or not configured" }), null, null, null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "username and password are required" }), null, null, null);
             }
 
             // Tenant login policy, before any user lookup or password check.
@@ -248,6 +283,13 @@ namespace Authentication.DomainService.Authentication
             if (!policy.IsAllowed)
             {
                 return (LoginNotAllowed(policy), null, null, null);
+            }
+
+            // Captcha on every attempt when the tenant enforces it. The user is not read before it passes.
+            var captchaResult = await _captchaEvaluator.EvaluateAsync(request.CaptchaCode);
+            if (captchaResult.Required)
+            {
+                return (OidcCaptchaEvaluator.BuildResult(captchaResult), null, null, null);
             }
 
             var user = await _authenticationRepository.GetUserByUsernameAsync(request.Username);
@@ -260,42 +302,12 @@ namespace Authentication.DomainService.Authentication
                 return (null, null, tenant, request.TenantId);
             }
 
-            if (user.LockoutUntilUtc.HasValue && user.LockoutUntilUtc.Value > DateTime.UtcNow)
-            {
-                return (LockedResult(), null, null, null);
-            }
-
             return (null, user, tenant, request.TenantId);
         }
 
-        /// <summary>
-        /// The password leg for a name with no usable account, step for step like a real account
-        /// with a wrong password: lock check, captcha gate, a counted attempt with a BCrypt check,
-        /// then 423 when this attempt locked it (or found no free slot), otherwise 401.
-        /// </summary>
-        private async Task<IActionResult> ExecuteUnknownUserPasswordLoginAsync(OidcLoginRequest request, Tenant? tenant)
-        {
-            var state = await _unknownUserLoginGuard.GetStateAsync(request.Username);
-            if (state.Locked)
-            {
-                return LockedResult();
-            }
-
-            var captchaResult = await _captchaEvaluator.EvaluateAsync(state.FailedCount, request.CaptchaCode);
-            if (captchaResult.Required)
-            {
-                return OidcCaptchaEvaluator.BuildResult(captchaResult);
-            }
-
-            var authConfiguration = await _authenticationRepository.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
-            var attempt = await _unknownUserLoginGuard.FailAsync(request.Username, request.Password, tenant?.TenantSalt, authConfiguration);
-            return !attempt.Reserved || attempt.LockedNow
-                ? LockedResult()
-                : new UnauthorizedObjectResult(new { error = "invalid_credentials" });
-        }
-
-        private static IActionResult LockedResult() =>
-            new ObjectResult(new { error = "account_locked" }) { StatusCode = StatusCodes.Status423Locked };
+        /// <summary>The one answer of every failed password sign-in on this endpoint.</summary>
+        private static IActionResult InvalidCredentials() =>
+            new UnauthorizedObjectResult(new { error = "invalid_credentials" });
 
         private bool VerifyPassword(OidcLoginRequest request, User user, Tenant? tenant)
         {
@@ -324,17 +336,40 @@ namespace Authentication.DomainService.Authentication
 
             if (lockedUser != null)
             {
+                // Only the request whose update wrote the lock gets here, so the lock is announced once.
+                await NotifyLockedAsync(lockedUser, httpRequest);
                 return await AccountLockedAsync(request, user, httpRequest);
             }
 
             await _auditWriter.WriteAsync(request, user, httpRequest, LoginAuditEvents.LoginFailure, LoginAuditEvents.OidcLoginFailure);
-            return new UnauthorizedObjectResult(new { error = "invalid_credentials" });
+            return InvalidCredentials();
         }
 
+        /// <summary>The locked audit, then the same answer as a wrong password: the lock is never shown.</summary>
         private async Task<IActionResult> AccountLockedAsync(OidcLoginRequest request, User user, HttpRequest httpRequest)
         {
             await _auditWriter.WriteAsync(request, user, httpRequest, LoginAuditEvents.LoginFailureAccountLocked, LoginAuditEvents.OidcLoginAccountLocked);
-            return LockedResult();
+            return InvalidCredentials();
+        }
+
+        private async Task NotifyLockedAsync(User lockedUser, HttpRequest httpRequest)
+        {
+            if (_accountService == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var client = RequestClientInfoProvider.From(httpRequest, _authenticationDomainService);
+                await _accountService.NotifyAccountLockedAsync(
+                    lockedUser,
+                    new AccountLockNotice(AccountLockNotice.FailedLogins, client.DeviceInformation, client.IpAddress));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to announce the account lock after failed sign-in for user: {UserId}", lockedUser.ItemId);
+            }
         }
 
         private async Task<IActionResult> StartMfaChallengeAsync(User user, OidcLoginRequest request, string? tenantId)
@@ -398,29 +433,13 @@ namespace Authentication.DomainService.Authentication
         {
             if (string.IsNullOrWhiteSpace(request.MfaId) || string.IsNullOrWhiteSpace(request.MfaCode))
             {
-                return new BadRequestObjectResult(new { error = "invalid_request", error_description = "mfa_id and mfa_code are required" });
+                return new BadRequestObjectResult(new { error = ErrorInvalidRequest, error_description = "mfa_id and mfa_code are required" });
             }
 
-            var contextRaw = await _cacheClient.GetStringValueAsync($"oidc_mfa_login:{request.MfaId}");
-            if (string.IsNullOrWhiteSpace(contextRaw))
+            var (sessionError, mfaContext) = await LoadMfaSessionAsync(request.MfaId);
+            if (sessionError != null)
             {
-                return new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is expired or invalid" });
-            }
-
-            var mfaContext = JsonSerializer.Deserialize<OidcMfaLoginContext>(contextRaw);
-            if (mfaContext == null || string.IsNullOrWhiteSpace(mfaContext.UserId))
-            {
-                return new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is invalid" });
-            }
-
-            // A method turned off between the password step and the code step stops here.
-            var mfaClient = string.IsNullOrWhiteSpace(mfaContext.ClientId)
-                ? null
-                : await _authenticationRepository.GetOidcClientRegistrationAsync(mfaContext.ClientId);
-            var policy = await _loginPolicy.CheckAsync(LoginChannel.Oidc, LoginMethods.Password, mfaClient);
-            if (!policy.IsAllowed)
-            {
-                return LoginNotAllowed(policy);
+                return sessionError;
             }
 
             var user = await _authenticationRepository.GetUserByIdAsync(mfaContext.UserId);
@@ -506,6 +525,37 @@ namespace Authentication.DomainService.Authentication
                 loginMethod: LoginMethods.Password);
 
             return await AuditLoginSuccessUnlessRefusedAsync(authorizeResult, () => _auditWriter.WriteAsync(mfaContext.TenantId, mfaContext.ClientId, user, httpRequest, LoginAuditEvents.LoginSuccess, LoginAuditEvents.OidcLoginSuccess));
+        }
+
+        /// <summary>
+        /// The cached sign-in an MFA code completes, once its client and address pass the client check and
+        /// the login policy still allows the method. A refusal leaves the context to expire and counts no attempt.
+        /// </summary>
+        private async Task<(IActionResult? Error, OidcMfaLoginContext Context)> LoadMfaSessionAsync(string mfaId)
+        {
+            var contextRaw = await _cacheClient.GetStringValueAsync($"oidc_mfa_login:{mfaId}");
+            if (string.IsNullOrWhiteSpace(contextRaw))
+            {
+                return (new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is expired or invalid" }), null!);
+            }
+
+            var mfaContext = JsonSerializer.Deserialize<OidcMfaLoginContext>(contextRaw);
+            if (mfaContext == null || string.IsNullOrWhiteSpace(mfaContext.UserId))
+            {
+                return (new BadRequestObjectResult(new { error = "invalid_mfa_session", error_description = "Mfa login session is invalid" }), null!);
+            }
+
+            // The cached pair is checked again: the client may have been switched off, or the address
+            // removed from its registration, since the password step.
+            var (clientError, mfaClient) = await CheckClientAsync(mfaContext.ClientId, mfaContext.RedirectUri);
+            if (clientError != null)
+            {
+                return (clientError, null!);
+            }
+
+            // A method turned off between the password step and the code step stops here.
+            var policy = await _loginPolicy.CheckAsync(LoginChannel.Oidc, LoginMethods.Password, mfaClient);
+            return policy.IsAllowed ? (null, mfaContext) : (LoginNotAllowed(policy), null!);
         }
 
         // A sign-in refused for a disabled organization is not a successful login (spec #668 Q7).

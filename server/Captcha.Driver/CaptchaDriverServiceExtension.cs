@@ -22,6 +22,8 @@ public static class CaptchaDriverServiceExtension
             .BindConfiguration(CaptchaOptions.SectionName);
 
         services.AddHttpClient();
+        // Same cap on the named client the verification services use (see HttpClientService).
+        services.AddHttpClient(HttpClientService.ClientName, client => client.Timeout = HttpClientService.VerificationTimeout);
         services.AddSingleton<IHttpClientService, HttpClientService>();
 
         services.AddTransient<IValidator<SubmitCaptchaRequest>, SubmitCaptchaCommandValidator>();

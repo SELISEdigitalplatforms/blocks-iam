@@ -144,6 +144,27 @@ namespace XUnitTest.Auth.Oidc
                     RequirePkce = requirePkce
                 });
 
+        /// <summary>
+        /// IAM's standalone error page (spec #782 C1): only error, error_description and tenant_id; no
+        /// client, address or other request value that a crafted link could have supplied.
+        /// </summary>
+        private static void ShouldBeErrorPage(IActionResult result, string error, string? tenantId = null)
+        {
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/error?");
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri("https://iam.test" + url).Query);
+            query["error"].ToString().Should().Be(error);
+            query.Keys.Should().BeSubsetOf(new[] { "error", "error_description", "tenant_id" });
+            if (tenantId == null)
+            {
+                query.Should().NotContainKey("tenant_id");
+            }
+            else
+            {
+                query["tenant_id"].ToString().Should().Be(tenantId);
+            }
+        }
+
         private static User ValidUser(string id = "user-1") => new()
         {
             ItemId = id,
@@ -344,16 +365,13 @@ namespace XUnitTest.Auth.Oidc
         }
 
         [Fact]
-        public async Task AuthorizeAsync_RedirectsToSameOriginLogin_WhenValidationFails_AndRedirectUriPresent()
+        public async Task AuthorizeAsync_RedirectsToErrorPage_WhenValidationFails_AndRedirectUriPresent()
         {
             // Must NOT bounce to redirect_uri before it is matched to a registered client
-            // (CWE-601 / RFC 6749 §4.1.2.1). Same-origin login error page instead.
-            var result = await Authorize(scope: "profile", returnRedirectResponse: true);
+            // (CWE-601 / RFC 6749 §4.1.2.1), nor carry it: the standalone error page (spec #782 C1).
+            var result = await Authorize(scope: "profile", returnRedirectResponse: true, tenant_id: "t1");
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_request");
-            redirect.Url.Should().NotStartWith("https://");
+            ShouldBeErrorPage(result, "invalid_request", tenantId: "t1");
         }
 
         [Fact]
@@ -367,11 +385,8 @@ namespace XUnitTest.Auth.Oidc
                 scope: "scope",
                 returnRedirectResponse: true);
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_request");
-            redirect.Url.Should().NotStartWith(attacker);
-            redirect.Url.Should().NotContain("://2369250200165828074.owasp.org?");
+            ShouldBeErrorPage(result, "invalid_request");
+            ((RedirectResult)result).Url.Should().NotContain("owasp.org");
         }
 
         [Fact]
@@ -382,11 +397,10 @@ namespace XUnitTest.Auth.Oidc
 
             var result = await Authorize(redirect_uri: attacker, returnRedirectResponse: true);
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_request");
+            ShouldBeErrorPage(result, "invalid_request");
+            var redirect = (RedirectResult)result;
             redirect.Url.Should().Contain("error_description=Invalid%20redirect_uri");
-            redirect.Url.Should().NotStartWith(attacker);
+            redirect.Url.Should().NotContain("evil.example");
         }
 
         // ================= session / auth resolution =================
@@ -394,6 +408,9 @@ namespace XUnitTest.Auth.Oidc
         [Fact]
         public async Task AuthorizeAsync_RedirectsToLogin_WhenNoSessionAndNoUser()
         {
+            // A registered client with this address (H1): the login page carries the verified address.
+            ClientExists();
+
             var result = await Authorize();
 
             var redirect = result.Should().BeOfType<RedirectResult>().Subject;
@@ -726,10 +743,8 @@ namespace XUnitTest.Auth.Oidc
             var result = await Authorize(blocksUserId: "user-1");
 
             // Same-origin on purpose: RFC 6749 section 4.1.2.1 forbids bouncing an unrecognised
-            // client back to the redirect_uri it supplied.
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_client");
+            // client back to the redirect_uri it supplied, and the error page never carries it.
+            ShouldBeErrorPage(result, "invalid_client");
         }
 
         [Fact]
@@ -776,9 +791,8 @@ namespace XUnitTest.Auth.Oidc
 
             var result = await Authorize(client_id: "random-client", redirect_uri: "https://attacker.example/cb", scope: "openid admin");
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_client");
+            ShouldBeErrorPage(result, "invalid_client");
+            ((RedirectResult)result).Url.Should().NotContain("attacker.example");
             _userRepo.Verify(u => u.GetUserByIdAsync(It.IsAny<string>()), Times.Never);
             _sessionRepo.Verify(s => s.GetBySessionIdAsync(It.IsAny<string>()), Times.Never);
         }
@@ -824,11 +838,9 @@ namespace XUnitTest.Auth.Oidc
             var result = await Authorize(blocksUserId: "user-1");
 
             // Also same-origin: an unregistered redirect_uri is precisely what must not be
-            // redirected to.
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
-            redirect.Url.Should().StartWith("/oidc/login?");
-            redirect.Url.Should().Contain("error=invalid_request");
-            redirect.Url.Should().Contain("error_description=Invalid%20redirect_uri");
+            // redirected to, or offered as the way back.
+            ShouldBeErrorPage(result, "invalid_request");
+            ((RedirectResult)result).Url.Should().Contain("error_description=Invalid%20redirect_uri");
         }
 
         [Fact]
@@ -1225,6 +1237,165 @@ namespace XUnitTest.Auth.Oidc
             logger.Entries.Should().Contain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Debug
                 && e.Message == "Authorization request for client-1 carries a login hint ***@selisegroup.com");
             logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text => text.Should().NotContain("jdoe.private"));
+        }
+    
+        // ================= #782: unverified refusals never carry the address (C1-C4, C17, C18, H1, H2) =================
+
+        private const string Unregistered = "https://elsewhere.example.net/cb";
+
+        private void DeviceFlowClientExists() =>
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync(new OidcClientRegistration
+                {
+                    ClientId = "client-1",
+                    RedirectUris = new List<string>(),
+                    RequirePkce = false,
+                    IsDeviceFlowClient = true
+                });
+
+        [Fact]
+        public async Task C2_UnregisteredAddress_IsRefusedBeforeTheLoginPolicy_OnTheErrorPage()
+        {
+            ClientExists();
+            _loginPolicy.ChannelDecision = LoginPolicyDecision.Denied("IAM login page is off");
+
+            var result = await Authorize(redirect_uri: Unregistered, tenant_id: "t1");
+
+            ShouldBeErrorPage(result, "invalid_request", tenantId: "t1");
+            ((RedirectResult)result).Url.Should().Be("/oidc/error?error=invalid_request&error_description=Invalid%20redirect_uri&tenant_id=t1");
+        }
+
+        [Fact]
+        public async Task C1_ValidationFailure_UnknownClient_UnregisteredAddress_CarryNoRequestValue()
+        {
+            ClientExists();
+            var validation = await Authorize(response_type: "token", redirect_uri: Unregistered);
+            ShouldBeErrorPage(validation, "invalid_request");
+
+            var unregistered = await Authorize(redirect_uri: Unregistered, state: "s1", nonce: "n1", code_challenge: "cc", code_challenge_method: "S256");
+            ShouldBeErrorPage(unregistered, "invalid_request");
+
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ReturnsAsync((OidcClientRegistration)null!);
+            var unknown = await Authorize(client_id: "nobody", redirect_uri: Unregistered);
+            ShouldBeErrorPage(unknown, "invalid_client");
+            ((RedirectResult)unknown).Url.Should().Contain("error_description=The%20application%20that%20sent%20you%20here%20is%20not%20recognised.");
+        }
+
+        [Fact]
+        public async Task H2_VerifiedRequest_RefusedByThePolicy_KeepsTheLoginPageWithTheVerifiedAddress()
+        {
+            ClientExists();
+            _loginPolicy.ChannelDecision = LoginPolicyDecision.Denied("IAM login page is off");
+
+            var result = await Authorize(tenant_id: "t1");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/login?");
+            url.Should().Contain("error=" + LoginPolicyRules.Error);
+            url.Should().Contain("redirect_uri=" + Uri.EscapeDataString(RedirectUri));
+        }
+
+        [Fact]
+        public async Task H2_VerifiedRequest_WithoutRequiredPkce_KeepsTheLoginPageWithTheVerifiedAddress()
+        {
+            ClientExists(requirePkce: true);
+
+            var result = await Authorize();
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/login?");
+            url.Should().Contain("error_description=PKCE%20code_challenge%20is%20required");
+            url.Should().Contain("redirect_uri=" + Uri.EscapeDataString(RedirectUri));
+        }
+
+        [Fact]
+        public async Task C3_ExceptionBeforeTheAddressIsVerified_GoesToTheErrorPage()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("db down"));
+
+            var result = await Authorize(redirect_uri: Unregistered, tenant_id: "t1");
+
+            ShouldBeErrorPage(result, "server_error", tenantId: "t1");
+            ((RedirectResult)result).Url.Should().Contain("error_description=Internal%20server%20error");
+        }
+
+        [Fact]
+        public async Task ExceptionAfterVerification_BeforeTheClientRedirect_KeepsTheLoginPage()
+        {
+            ClientExists();
+            _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("db down"));
+
+            var result = await Authorize(blocksUserId: "user-1");
+
+            var url = result.Should().BeOfType<RedirectResult>().Subject.Url;
+            url.Should().StartWith("/oidc/login?");
+            url.Should().Contain("error=server_error");
+        }
+
+        [Fact]
+        public async Task C4_DeviceFlowClient_BrowserRefusals_GoToTheErrorPage()
+        {
+            DeviceFlowClientExists();
+            _loginPolicy.ChannelDecision = LoginPolicyDecision.Denied("IAM login page is off");
+
+            var result = await Authorize(redirect_uri: "", tenant_id: "t1");
+
+            ShouldBeErrorPage(result, LoginPolicyRules.Error, tenantId: "t1");
+        }
+
+        [Fact]
+        public async Task SecondRegistrationCheck_Failing_GoesToTheErrorPage()
+        {
+            _authRepo.SetupSequence(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()))
+                .ReturnsAsync(new OidcClientRegistration { ClientId = "client-1", RedirectUris = new List<string> { RedirectUri }, RequirePkce = false })
+                .ReturnsAsync(new OidcClientRegistration { ClientId = "client-1", RedirectUris = new List<string> { "https://app.example.com/other" }, RequirePkce = false });
+            _userRepo.Setup(u => u.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync(ValidUser());
+
+            var result = await Authorize(blocksUserId: "user-1");
+
+            ShouldBeErrorPage(result, "invalid_request");
+        }
+
+        [Theory]
+        [InlineData("https://app.example.com/callback/")]
+        [InlineData("https://APP.example.com/callback")]
+        [InlineData("https://app.example.com:443/callback")]
+        [InlineData("https://app.example.com/Callback")]
+        public async Task C8_TheAddressMustMatchTheRegistrationExactly(string requested)
+        {
+            ClientExists();
+
+            var result = await Authorize(redirect_uri: requested);
+
+            ShouldBeErrorPage(result, "invalid_request");
+        }
+
+        [Fact]
+        public async Task C18_ApiCallers_KeepTodaysBodies()
+        {
+            ClientExists();
+            var unregistered = await Authorize(redirect_uri: Unregistered, returnRedirectResponse: false);
+            var bad = unregistered.Should().BeOfType<BadRequestObjectResult>().Subject;
+            Prop(bad.Value, "error").Should().Be("invalid_request");
+            Prop(bad.Value, "error_description").Should().Be("Invalid redirect_uri");
+
+            _loginPolicy.ChannelDecision = LoginPolicyDecision.Denied("IAM login page is off");
+            var policy = await Authorize(returnRedirectResponse: false);
+            var refused = policy.Should().BeOfType<BadRequestObjectResult>().Subject;
+            Prop(refused.Value, "error").Should().Be(LoginPolicyRules.Error);
+        }
+
+        [Fact]
+        public async Task C17_TheRefusalLog_NamesTheClient_NeverTheAddress()
+        {
+            ClientExists();
+            var (endpoint, logger) = EndpointWithCapturedLog();
+            var ctx = new DefaultHttpContext();
+
+            await endpoint.AuthorizeAsync("client-1", "code", Unregistered, "openid", "st", "n", "", "", null, "t1", ctx.Request, ctx.Response);
+
+            logger.Entries.Should().Contain(e => e.Message.Contains("client-1"));
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text => text.Should().NotContain("elsewhere.example.net"));
         }
     }
 }

@@ -370,7 +370,7 @@ namespace XUnitTest.Auth.Oidc
         {
             StorePending(p => { p.CodeMfaId = "code-1"; p.CodeSends = 1; p.CodeAttempts = 3; });
             _store["code-1"] = "live";
-            _emailCodes.Setup(o => o.ResendAsync("code-1", It.IsAny<UserInfo>(), null)).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "code-1" });
+            _emailCodes.Setup(o => o.ResendAsync("code-1", It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "code-1" });
 
             var outcome = await Create().SendCodeAsync(LinkId, Http().Request);
 
@@ -379,7 +379,7 @@ namespace XUnitTest.Auth.Oidc
             Stored().CodeAttempts.Should().Be(0, "a new code gets its own attempts");
             Stored().CodeSentAtUtc.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromSeconds(5), "the wait restarts");
             _codeSender.Verify(o => o.SendAsync(It.IsAny<UserInfo>(), It.IsAny<int?>()), Times.Never);
-            _emailCodes.Verify(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string?>()), Times.Never);
+            _emailCodes.Verify(o => o.GenerateAsync(It.IsAny<UserInfo>()), Times.Never);
         }
 
         [Fact]
@@ -387,7 +387,7 @@ namespace XUnitTest.Auth.Oidc
         {
             StorePending(p => { p.CodeMfaId = "code-1"; p.CodeSends = 1; });
             _store["code-1"] = "live";
-            _emailCodes.Setup(o => o.ResendAsync("code-1", It.IsAny<UserInfo>(), null)).ReturnsAsync(new OtpGenerationResponse
+            _emailCodes.Setup(o => o.ResendAsync("code-1", It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse
             {
                 IsSuccess = false,
                 Errors = new Dictionary<string, string> { { "message", "resend_too_soon" }, { "retry_after_seconds", "42" } }
@@ -451,7 +451,7 @@ namespace XUnitTest.Auth.Oidc
             _account.UserMfaType = UserMfaType.TOTP;
             _mfa.Setup(m => m.IsRequiredAsync(It.IsAny<User>())).ReturnsAsync(true);
             _emailCodes.Setup(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>())).ReturnsAsync(new OtpVerificationResponse { IsSuccess = true, IsValid = true });
-            _secondFactor.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), null)).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
+            _secondFactor.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
 
             var outcome = await Create().VerifyCodeAsync(LinkId, "246810", Http().Request, Http().Response);
 
@@ -639,7 +639,7 @@ namespace XUnitTest.Auth.Oidc
             _account.IsVerified = false;
             _account.UserMfaType = UserMfaType.TOTP;
             _mfa.Setup(m => m.IsRequiredAsync(It.IsAny<User>())).ReturnsAsync(true);
-            _secondFactor.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), null)).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
+            _secondFactor.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
             StorePending(p => p.CodeMfaId = "code-1");
             _store["code-1"] = "live";
             _emailCodes.Setup(o => o.VerifyAsync(It.IsAny<VerifyOtpRequest>())).ReturnsAsync(new OtpVerificationResponse { IsSuccess = true, IsValid = true });

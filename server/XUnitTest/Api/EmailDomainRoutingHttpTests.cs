@@ -301,7 +301,8 @@ public sealed class EmailDomainRoutingHttpTests : IAsyncDisposable
         Mock.Of<ITenants>(),
         Mock.Of<IUserActivityDispatcher>(),
         Mock.Of<IRefreshTokenRepository>(),
-        Mock.Of<ILoginPolicyService>());
+        Mock.Of<ILoginPolicyService>(),
+        Mock.Of<IHttpClientFactory>());
 
     private async Task<HttpClient> StartAsync(IAuthenticationService? authenticationService = null)
     {

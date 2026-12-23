@@ -54,7 +54,7 @@ namespace Mfa.DomainService.TOTP
             _secrets = secrets;
         }
 
-        public async Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
+        public async Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo)
         {
             var mfaId = Guid.NewGuid().ToString();
             await _cacheClient.AddStringValueAsync(mfaId, userInfo.ItemId ?? string.Empty, DefaultTotpLoginSession);
@@ -176,7 +176,7 @@ namespace Mfa.DomainService.TOTP
             };
         }
 
-        public Task<OtpGenerationResponse> ResendAsync(string mfaId, UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
+        public Task<OtpGenerationResponse> ResendAsync(string mfaId, UserInfo userInfo)
         {
             // TOTP codes are produced by the user's authenticator app; there is nothing for the
             // server to re-deliver, so resend is not applicable to this method.

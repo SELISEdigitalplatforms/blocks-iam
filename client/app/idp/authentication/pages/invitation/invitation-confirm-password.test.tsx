@@ -6,6 +6,10 @@ import { MemoryRouter } from "react-router";
 const authenticate = vi.fn();
 const resetCaptcha = vi.fn();
 const captchaState = { code: "" };
+const uiState: { usableCaptcha: { siteKey: string; type: string } | null; captchaType?: string } = {
+  usableCaptcha: null,
+};
+const useCaptchaArgs: unknown[] = [];
 
 vi.mock("@blocks-idp/authentication/services/signup-link.service", () => ({
   signupLinkService: {
@@ -14,26 +18,32 @@ vi.mock("@blocks-idp/authentication/services/signup-link.service", () => ({
 }));
 
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
-  useOidcUiConfig: () => ({ data: { captcha: { key: "cfg-key", provider: "recaptcha" } } }),
+  useOidcUiConfig: () => ({
+    data: { captcha: { key: "cfg-key", provider: "recaptcha" } },
+    usableCaptcha: uiState.usableCaptcha,
+    captchaType: uiState.captchaType,
+  }),
 }));
 
 vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
-  useCaptcha: () => ({ captcha: {}, code: captchaState.code, reset: resetCaptcha }),
+  useCaptcha: (args: unknown) => {
+    useCaptchaArgs.push(args);
+    return { captcha: {}, code: captchaState.code, reset: resetCaptcha };
+  },
 }));
 
 vi.mock("@/components/captcha", () => ({
   Captcha: () => <div data-testid="captcha" />,
 }));
 
-import {
-  CONFIRM_PASSWORD_COPY,
-  InvitationConfirmPassword,
-} from "./invitation-confirm-password";
+import { CONFIRM_PASSWORD_COPY, InvitationConfirmPassword } from "./invitation-confirm-password";
 
 function renderStep(overrides: Partial<{ onSuccess: () => void; onExit: () => void }> = {}) {
   const onSuccess = overrides.onSuccess ?? vi.fn();
   const onExit = overrides.onExit ?? vi.fn();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/oidc/invitation/t1"]}>
@@ -63,6 +73,9 @@ describe("InvitationConfirmPassword", () => {
     authenticate.mockReset();
     resetCaptcha.mockReset();
     captchaState.code = "";
+    uiState.usableCaptcha = null;
+    uiState.captchaType = undefined;
+    useCaptchaArgs.length = 0;
   });
 
   it("shows the masked email, focuses the password and links to forgot password", () => {
@@ -98,7 +111,12 @@ describe("InvitationConfirmPassword", () => {
       { redemptionId: "rid-1", password: "Correct#1", captchaCode: undefined },
       "t1",
     );
-    const keys = JSON.stringify(client.getMutationCache().getAll().map((m) => m.options.mutationKey));
+    const keys = JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.options.mutationKey),
+    );
     expect(keys).not.toContain("Correct#1");
     expect(window.location.href).not.toContain("Correct#1");
   });
@@ -172,7 +190,9 @@ describe("InvitationConfirmPassword", () => {
     authenticate.mockRejectedValue({ errors: { error: "captcha_invalid" } });
     renderStep();
     typeAndSubmit("Correct#1");
-    await waitFor(() => expect(screen.getByText(CONFIRM_PASSWORD_COPY.captchaInvalid)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(CONFIRM_PASSWORD_COPY.captchaInvalid)).toBeInTheDocument(),
+    );
   });
 
   it.each(["invalid_redemption", "invalid_link"])("%s ends the step", async (code) => {
@@ -186,6 +206,60 @@ describe("InvitationConfirmPassword", () => {
     authenticate.mockRejectedValue(new Error("network"));
     renderStep();
     typeAndSubmit("Correct#1");
-    await waitFor(() => expect(screen.getByText(CONFIRM_PASSWORD_COPY.generic)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(CONFIRM_PASSWORD_COPY.generic)).toBeInTheDocument(),
+    );
+  });
+});
+
+describe("InvitationConfirmPassword captcha before the first submit (SPEC36 H13, C16)", () => {
+  beforeEach(() => {
+    authenticate.mockReset();
+    resetCaptcha.mockReset();
+    captchaState.code = "";
+    useCaptchaArgs.length = 0;
+  });
+
+  it.each([
+    ["reCAPTCHA", "reCaptcha-v2-checkbox"],
+    ["hCaptcha", "hCaptcha"],
+  ])(
+    "a usable %s config shows the widget before any submit, with Continue disabled",
+    (_name, type) => {
+      uiState.usableCaptcha = { siteKey: "cfg-key", type };
+      uiState.captchaType = type;
+
+      renderStep();
+
+      expect(screen.getByTestId("captcha")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /continue/i })).toBeDisabled();
+      expect(useCaptchaArgs.at(-1)).toMatchObject({ siteKey: "cfg-key", type });
+      expect(authenticate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the solved code with the first attempt", async () => {
+    uiState.usableCaptcha = { siteKey: "cfg-key", type: "reCaptcha-v2-checkbox" };
+    captchaState.code = "solved-token";
+    authenticate.mockResolvedValue({ isSuccess: true });
+
+    renderStep();
+    typeAndSubmit("Correct#1");
+
+    await waitFor(() => expect(authenticate).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(authenticate.mock.calls[0])).toContain("solved-token");
+  });
+
+  it("an unusable config shows no widget and submits without a code", async () => {
+    uiState.usableCaptcha = null;
+    captchaState.code = "stale";
+    authenticate.mockResolvedValue({ isSuccess: true });
+
+    renderStep();
+    expect(screen.queryByTestId("captcha")).not.toBeInTheDocument();
+    typeAndSubmit("Correct#1");
+
+    await waitFor(() => expect(authenticate).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(authenticate.mock.calls[0])).not.toContain("stale");
   });
 });

@@ -26,7 +26,6 @@ namespace XUnitTest.Auth.OAuth
         private readonly Mock<IAuthenticationDomainService> _authDomain = new();
         private readonly Mock<IAccountService> _account = new();
         private readonly Mock<IUserActivityDispatcher> _activity = new();
-        private readonly Mock<IUnknownUserLoginGuard> _guard = XUnitTest.TestSupport.UnknownLoginGuardStub.Create();
 
         public PasswordAuthenticationServiceTests()
         {
@@ -38,7 +37,7 @@ namespace XUnitTest.Auth.OAuth
         private PasswordAuthenticationService Create() =>
             new(NullLogger<PasswordAuthenticationService>.Instance, _tokenManager.Object, _crypto.Object, _repo.Object,
                 new PasswordCredentialVerifier(NullLogger<PasswordCredentialVerifier>.Instance, _tenants.Object,
-                    _repo.Object, _account.Object, _activity.Object, _authDomain.Object), _guard.Object);
+                    _repo.Object, _account.Object, _activity.Object, _authDomain.Object));
 
         private static TokenRequest Request(string user = "jane", string pass = "secret", string? org = null) => new()
         {
@@ -93,7 +92,7 @@ namespace XUnitTest.Auth.OAuth
         }
 
         [Fact]
-        public async Task Authenticate_LockedUser_Returns423()
+        public async Task Authenticate_LockedUser_AnswersLikeAWrongPassword_NeverLocked()
         {
             _repo.Setup(r => r.GetUserByUsernameAsync("jane", It.IsAny<string?>()))
                 .ReturnsAsync(new User
@@ -104,8 +103,12 @@ namespace XUnitTest.Auth.OAuth
 
             var result = await Create().AuthenticateAsync(Request(), Config());
 
-            result.Error.Should().Be(OAuthError.AccountLocked);
-            result.StatusCode.Should().Be(423);
+            // SPEC36 C1/H2: the hidden lock.
+            result.Error.Should().Be(OAuthError.InValidUseNamePassword);
+            result.ErrorDescription.Should().Be(OAuthError.InvalidUsernamePasswordDescription);
+            result.StatusCode.Should().Be(401);
+            _repo.Verify(r => r.TryReserveLoginAttemptAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never,
+                "a locked account is neither reserved nor counted");
         }
 
         private static TokenRequest RequestWithHttp(string user = "jane", string pass = "secret")
@@ -127,7 +130,7 @@ namespace XUnitTest.Auth.OAuth
 
             var result = await Create().AuthenticateAsync(RequestWithHttp(), Config());
 
-            result.StatusCode.Should().Be(423);
+            result.StatusCode.Should().Be(401);
             _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(
                 e => e.Event == "failed_login_account_locked" && e.UserId == "u1")), Times.Once);
         }
@@ -143,7 +146,7 @@ namespace XUnitTest.Auth.OAuth
                 .ReturnsAsync(new User { ItemId = "u1", FailedLoginCount = 5 });
             _repo.Setup(r => r.LockAccountIfLoginThresholdReachedAsync("u1", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<DateTime>()))
                 .ReturnsAsync(lockedUser);
-            _account.Setup(a => a.SendAccountLockedNotificationAsync(lockedUser, It.IsAny<DateTime>())).Returns(Task.CompletedTask);
+            _account.Setup(a => a.NotifyAccountLockedAsync(lockedUser, It.IsAny<AccountLockNotice>())).Returns(Task.CompletedTask);
 
             var result = await service.AuthenticateAsync(RequestWithHttp(pass: "wrong"), Config());
 
@@ -192,12 +195,13 @@ namespace XUnitTest.Auth.OAuth
                 .ReturnsAsync(new User { ItemId = "u1", FailedLoginCount = 5 });
             _repo.Setup(r => r.LockAccountIfLoginThresholdReachedAsync("u1", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<DateTime>()))
                 .ReturnsAsync(lockedUser);
-            _account.Setup(a => a.SendAccountLockedNotificationAsync(lockedUser, It.IsAny<DateTime>())).Returns(Task.CompletedTask);
+            _account.Setup(a => a.NotifyAccountLockedAsync(lockedUser, It.IsAny<AccountLockNotice>())).Returns(Task.CompletedTask);
 
             var result = await service.AuthenticateAsync(Request(pass: "wrong"), Config());
 
             result.Error.Should().Be(OAuthError.InValidUseNamePassword);
-            _account.Verify(a => a.SendAccountLockedNotificationAsync(lockedUser, It.IsAny<DateTime>()), Times.Once);
+            result.StatusCode.Should().Be(401);
+            _account.Verify(a => a.NotifyAccountLockedAsync(lockedUser, It.Is<AccountLockNotice>(n => n.Reason == "failed_logins")), Times.Once);
         }
 
         [Fact]
@@ -276,22 +280,23 @@ namespace XUnitTest.Auth.OAuth
             (noAccount.StatusCode, noAccount.Error, noAccount.ErrorDescription)
                 .Should().Be((wrongPassword.StatusCode, wrongPassword.Error, wrongPassword.ErrorDescription));
             noAccount.ErrorDescription.Should().Be("Invalid username or password");
-            _guard.Verify(g => g.FailAsync("jane", "guess", null, It.IsAny<IdentityConfiguration>()), Times.Once,
-                "the BCrypt-equivalent check and the failure count run for a name with no usable account");
+            _repo.Verify(r => r.TryReserveLoginAttemptAsync("x", It.IsAny<int>(), It.IsAny<DateTime>()), Times.Never,
+                "no state is kept for a name with no usable account");
         }
 
         [Fact]
-        public async Task Authenticate_NoUsableAccount_NoSlotLeft_AnswersLockedLikeARealAccount()
+        public async Task Authenticate_NoUsableAccount_RunsOneDummyBcryptCheck()
         {
             _repo.Setup(r => r.GetUserByUsernameAsync("jane", It.IsAny<string?>())).ReturnsAsync((User)null!);
-            _guard.Setup(g => g.FailAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IdentityConfiguration>()))
-                .ReturnsAsync(new UnknownUserLoginAttempt(false, false));
+            UnknownUserLoginGuard.VerifyAgainstDummy("warm-up", null);
 
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var result = await Create().AuthenticateAsync(Request(), Config());
+            sw.Stop();
 
-            result.StatusCode.Should().Be(StatusCodes.Status423Locked);
-            result.Error.Should().Be(OAuthError.AccountLocked);
-            result.ErrorDescription.Should().Be(PasswordCredentialVerifier.LockedDescription);
+            result.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            result.Error.Should().Be(OAuthError.InValidUseNamePassword);
+            sw.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(5), "a BCrypt check at the default cost ran");
         }
 
         [Fact]

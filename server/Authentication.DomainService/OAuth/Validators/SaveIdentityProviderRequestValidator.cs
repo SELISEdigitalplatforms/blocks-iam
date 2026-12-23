@@ -1,6 +1,7 @@
 using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Services;
 using Authentication.DomainService.Shared.RequestModel;
+using Authentication.DomainService.Shared.Services;
 using FluentValidation;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -120,7 +121,7 @@ namespace Authentication.DomainService.OAuth
         {
             try
             {
-                using var httpClient = _httpClientFactory.CreateClient(nameof(SaveIdentityProviderRequestValidator));
+                using var httpClient = _httpClientFactory.CreateClient(OidcDiscoveryClient.HttpClientName);
 
                 var response = await httpClient.GetAsync(wellKnownUrl, cancellationToken);
                 if (!response.IsSuccessStatusCode) return false;

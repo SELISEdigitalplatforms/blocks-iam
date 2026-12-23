@@ -85,9 +85,12 @@ namespace Iam.DomainService.Utilities
         /// path, so the confirmation page can hand the user back to that application
         /// instead of the IAM root login.
         ///
-        /// Falls back to the tenant's default client when the caller had no context of its
-        /// own (portal invites). Returns the path unchanged when neither is available —
-        /// a context-free link is still a working link, just one that lands on IAM.
+        /// The caller's pair is kept only when it is registered for a usable client of the
+        /// tenant; otherwise, and when the caller had no context of its own (portal invites),
+        /// the tenant's default client is used. Returns the path unchanged when neither is
+        /// available, including when no resolver is supplied -- a context-free link is still a
+        /// working link, just one that lands on IAM, and an email never carries an address the
+        /// server has not confirmed.
         /// </summary>
         public static async Task<string> AppendOidcReturnContextAsync(
             string path,
@@ -95,20 +98,22 @@ namespace Iam.DomainService.Utilities
             string? redirectUri,
             IDefaultOidcClientResolver? defaultClientResolver)
         {
-            if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(redirectUri))
+            if (defaultClientResolver == null)
             {
-                var fallback = defaultClientResolver == null
-                    ? null
-                    : await defaultClientResolver.GetDefaultClientAsync();
-
-                if (fallback == null)
-                {
-                    return path;
-                }
-
-                clientId = fallback.ClientId;
-                redirectUri = fallback.RedirectUri;
+                return path;
             }
+
+            var pair = string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(redirectUri)
+                ? await defaultClientResolver.GetDefaultClientAsync()
+                : await defaultClientResolver.ResolveReturnContextAsync(clientId, redirectUri);
+
+            if (pair == null)
+            {
+                return path;
+            }
+
+            clientId = pair.ClientId;
+            redirectUri = pair.RedirectUri;
 
             var separator = path.Contains('?', StringComparison.Ordinal) ? "&" : "?";
             return $"{path}{separator}clientId={Uri.EscapeDataString(clientId)}"

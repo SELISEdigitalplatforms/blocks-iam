@@ -3,7 +3,6 @@ using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Services;
 using Blocks.Genesis;
 using Iam.DomainService.Accounts;
-using Iam.DomainService.Actions;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
 using Iam.DomainService.Services;
@@ -33,7 +32,6 @@ namespace Authentication.DomainService.Authentication
         private readonly IUserActivityDispatcher _userActivityDispatcher;
         private readonly IAuthenticationDomainService _authenticationDomainService;
         private readonly ICaptchaEvaluator? _captchaEvaluator;
-        private readonly IActionPublisher? _actionPublisher;
 
         public PasswordCredentialVerifier(
             ILogger<PasswordCredentialVerifier> logger,
@@ -42,10 +40,8 @@ namespace Authentication.DomainService.Authentication
             IAccountService accountService,
             IUserActivityDispatcher userActivityDispatcher,
             IAuthenticationDomainService authenticationDomainService,
-            ICaptchaEvaluator? captchaEvaluator = null,
-            IActionPublisher? actionPublisher = null)
+            ICaptchaEvaluator? captchaEvaluator = null)
         {
-            _actionPublisher = actionPublisher;
             _logger = logger;
             _tenants = tenants;
             _repository = repository;
@@ -72,13 +68,15 @@ namespace Authentication.DomainService.Authentication
                 };
             }
 
+            // The signup-link step is bound to one email, so it keeps answering 423 for a locked account,
+            // checked before the captcha as before.
             if (IsLocked(user))
             {
                 await SendTimelineEventAsync(request, user.ItemId, FailedLoginAccountLockedEvent, PasswordAuthAccountLockedEvent);
                 return Locked();
             }
 
-            var captcha = await EvaluateCaptchaAsync(user, captchaCode);
+            var captcha = await EvaluateCaptchaAsync(captchaCode);
             if (captcha != null)
             {
                 return captcha;
@@ -86,7 +84,8 @@ namespace Authentication.DomainService.Authentication
 
             // No counter reset here: a correct password is not yet a sign-in. The caller resets
             // once it has issued a session, after any second factor, as login does.
-            return await VerifyPasswordAsync(user, password, configuration, request, tenantId);
+            var verification = await VerifyPasswordAsync(user, password, configuration, request, tenantId);
+            return verification.AccountLocked && !verification.AccountLockedNow ? Locked() : verification;
         }
 
         public async Task<PasswordVerificationResult> VerifyPasswordAsync(
@@ -96,10 +95,15 @@ namespace Authentication.DomainService.Authentication
             HttpRequest? request,
             string? tenantId)
         {
+            var tenant = !string.IsNullOrWhiteSpace(tenantId) ? _tenants.GetTenantByID(tenantId) : null;
+
+            // Hidden lock: a locked account costs one hash check and answers like a wrong password.
+            // Nothing is reserved or counted while it is locked.
             if (IsLocked(user))
             {
+                VerifyPassword(password, user.Password ?? string.Empty, tenant?.TenantSalt);
                 await SendTimelineEventAsync(request, user.ItemId, FailedLoginAccountLockedEvent, PasswordAuthAccountLockedEvent);
-                return Locked();
+                return InvalidCredentials(accountLocked: true);
             }
 
             // The user above was read before this request; parallel requests all see the same copy.
@@ -109,11 +113,12 @@ namespace Authentication.DomainService.Authentication
             var reserved = await _repository.TryReserveLoginAttemptAsync(user.ItemId, threshold, DateTime.UtcNow);
             if (reserved == null)
             {
+                // No free slot (locked meanwhile, or the last slot is taken): the same one hash check, no count.
+                VerifyPassword(password, user.Password ?? string.Empty, tenant?.TenantSalt);
                 await SendTimelineEventAsync(request, user.ItemId, FailedLoginAccountLockedEvent, PasswordAuthAccountLockedEvent);
-                return Locked();
+                return InvalidCredentials(accountLocked: true);
             }
 
-            var tenant = !string.IsNullOrWhiteSpace(tenantId) ? _tenants.GetTenantByID(tenantId) : null;
             if (VerifyPassword(password, user.Password ?? string.Empty, tenant?.TenantSalt))
             {
                 if (await _repository.ReleaseLoginAttemptAsync(user.ItemId, DateTime.UtcNow))
@@ -121,8 +126,9 @@ namespace Authentication.DomainService.Authentication
                     return PasswordVerificationResult.Success();
                 }
 
+                // A concurrent request locked the account: the right password answers like a wrong one.
                 await SendTimelineEventAsync(request, user.ItemId, FailedLoginAccountLockedEvent, PasswordAuthAccountLockedEvent);
-                return Locked();
+                return InvalidCredentials(accountLocked: true);
             }
 
             // The attempt is already counted; only the one that took the last slot can lock.
@@ -147,20 +153,8 @@ namespace Authentication.DomainService.Authentication
 
             if (lockoutUntilUtc.HasValue && updatedUser != null)
             {
-                // Only the attempt that took the last slot gets here, so the lock is announced once.
-                if (_actionPublisher is not null)
-                {
-                    await _actionPublisher.PublishAsync(IamActionNames.UserLocked, new { userId = user.ItemId, reason = "failed_logins" });
-                }
-
-                try
-                {
-                    await _accountService.SendAccountLockedNotificationAsync(updatedUser, lockoutUntilUtc.Value);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to send account locked notification after failed login for user: {UserId}", user.ItemId);
-                }
+                // Only the attempt whose update wrote the lock gets here, so the lock is announced once.
+                await NotifyLockedAsync(updatedUser, request);
             }
 
             return new PasswordVerificationResult
@@ -168,9 +162,33 @@ namespace Authentication.DomainService.Authentication
                 Error = OAuthError.InValidUseNamePassword,
                 ErrorDescription = InvalidPasswordDescription,
                 StatusCode = StatusCodes.Status401Unauthorized,
+                AccountLocked = lockoutUntilUtc.HasValue,
                 AccountLockedNow = lockoutUntilUtc.HasValue
             };
         }
+
+        private async Task NotifyLockedAsync(User lockedUser, HttpRequest? request)
+        {
+            try
+            {
+                var client = RequestClientInfoProvider.From(request, _authenticationDomainService);
+                await _accountService.NotifyAccountLockedAsync(
+                    lockedUser,
+                    new AccountLockNotice(AccountLockNotice.FailedLogins, client.DeviceInformation, client.IpAddress));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to announce the account lock after failed login for user: {UserId}", lockedUser.ItemId);
+            }
+        }
+
+        private static PasswordVerificationResult InvalidCredentials(bool accountLocked) => new()
+        {
+            Error = OAuthError.InValidUseNamePassword,
+            ErrorDescription = InvalidPasswordDescription,
+            StatusCode = StatusCodes.Status401Unauthorized,
+            AccountLocked = accountLocked
+        };
 
         public async Task ResetFailureCountersAsync(User user)
         {
@@ -196,10 +214,11 @@ namespace Authentication.DomainService.Authentication
             {
                 return BCryptNet.Verify(BuildPasswordMaterial(password, optionalSalt), passwordHash);
             }
-            catch (BCrypt.Net.SaltParseException ex)
+            catch (Exception ex) when (ex is BCrypt.Net.SaltParseException or ArgumentException)
             {
+                // An unreadable stored hash costs one dummy check too, so it answers as slowly as a wrong password.
                 _logger.LogWarning(ex, "Password hash is not a valid BCrypt hash format.");
-                return false;
+                return UnknownUserLoginGuard.VerifyAgainstDummy(password, optionalSalt);
             }
         }
 
@@ -217,32 +236,32 @@ namespace Authentication.DomainService.Authentication
         };
 
         /// <summary>
-        /// The CAPTCHA gate embedded login applies, keyed on the same
-        /// <see cref="CaptchaGate"/> threshold and the tenant's captcha configuration.
+        /// The captcha gate of the signup-link password step: every attempt, when the tenant's captcha is
+        /// enforced (<see cref="ICaptchaEvaluator.GetEnforcedConfigurationAsync"/>).
         /// </summary>
-        private async Task<PasswordVerificationResult?> EvaluateCaptchaAsync(User user, string? captchaCode)
+        private async Task<PasswordVerificationResult?> EvaluateCaptchaAsync(string? captchaCode)
         {
-            if (_captchaEvaluator == null || !CaptchaGate.IsCaptchaRequired(user))
+            if (_captchaEvaluator == null)
             {
                 return null;
             }
 
-            var configuration = await _captchaEvaluator.GetConfigurationAsync();
-            if (configuration == null || !configuration.IsEnable)
+            var configuration = await _captchaEvaluator.GetEnforcedConfigurationAsync();
+            if (configuration == null)
             {
                 return null;
             }
 
             if (string.IsNullOrWhiteSpace(captchaCode))
             {
-                return CaptchaFailure(OAuthError.CaptchaEnabled, "Captcha verification is required", configuration.CaptchaKey);
+                return CaptchaFailure(OAuthError.CaptchaEnabled, OidcCaptchaEvaluator.CaptchaRequiredDescription, configuration.CaptchaKey);
             }
 
             var response = await _captchaEvaluator.VerifyAsync(captchaCode, configuration.Provider);
             var verified = response.GetType().GetProperty("Verified")?.GetValue(response) is true;
             return verified
                 ? null
-                : CaptchaFailure(OAuthError.CaptchaInvalid, "Captcha answer is invalid. Please try again.", configuration.CaptchaKey);
+                : CaptchaFailure(OAuthError.CaptchaInvalid, OidcCaptchaEvaluator.CaptchaInvalidDescription, configuration.CaptchaKey);
         }
 
         private static PasswordVerificationResult CaptchaFailure(string error, string description, string? siteKey) => new()

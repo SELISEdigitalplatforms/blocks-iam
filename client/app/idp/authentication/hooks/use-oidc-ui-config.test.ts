@@ -3,7 +3,12 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockHttpClientFactory } from "@/test-utils/__mocks__";
 import { getRuntimeEnv } from "@/lib/runtime-env";
-import { DEFAULT_OIDC_UI_TEMPLATE, useOidcUiConfig } from "./use-oidc-ui-config";
+import {
+  captchaTypeForProvider,
+  DEFAULT_OIDC_UI_TEMPLATE,
+  getUsableCaptcha,
+  useOidcUiConfig,
+} from "./use-oidc-ui-config";
 import { OIDC_UI_TEMPLATE_FIXTURE } from "@blocks-idp/authentication/test-utils/oidc-ui-template-fixture";
 
 vi.mock("@/lib/http-client", () => mockHttpClientFactory());
@@ -219,5 +224,34 @@ describe("useOidcUiConfig", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data.template).toMatchObject(customTemplate);
+  });
+});
+
+describe("getUsableCaptcha (SPEC36: captcha usable on the login pages)", () => {
+  it.each([
+    ["recaptcha", "reCaptcha-v2-checkbox"],
+    ["ReCaptcha", "reCaptcha-v2-checkbox"],
+    ["hcaptcha", "hCaptcha"],
+    ["HCAPTCHA", "hCaptcha"],
+  ])("%s with a key is usable as %s", (provider, type) => {
+    expect(getUsableCaptcha({ key: "site-key", provider, generator: "" })).toEqual({
+      siteKey: "site-key",
+      type,
+    });
+  });
+
+  it.each([
+    ["no config", null],
+    ["an unknown provider", { key: "site-key", provider: "bcaptcha", generator: "" }],
+    ["an empty provider", { key: "site-key", provider: "", generator: "" }],
+    ["an empty key", { key: " ", provider: "recaptcha", generator: "" }],
+  ])("%s is not usable", (_name, captcha) => {
+    expect(getUsableCaptcha(captcha)).toBeNull();
+  });
+
+  it("maps a provider to its widget type, reCAPTCHA by default", () => {
+    expect(captchaTypeForProvider("hcaptcha")).toBe("hCaptcha");
+    expect(captchaTypeForProvider("recaptcha")).toBe("reCaptcha-v2-checkbox");
+    expect(captchaTypeForProvider(undefined)).toBe("reCaptcha-v2-checkbox");
   });
 });
