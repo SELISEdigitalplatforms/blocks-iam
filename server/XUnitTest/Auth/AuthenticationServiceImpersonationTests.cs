@@ -970,6 +970,103 @@ namespace XUnitTest.Auth
             _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once);
         }
 
+        // ============ ExecuteLogoutAsync — which tokens it revokes ============
+
+        /// <summary>Live tokens map to an IdP session holding only this user; anything else is unknown.</summary>
+        private void SetupLogout(bool root, params string[] liveTokens)
+        {
+            _tenants.Setup(t => t.GetTenantByID(TenantId)).Returns(RootTenant(root));
+            _cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>()))
+                .ReturnsAsync((string key) => liveTokens.Contains(key)
+                    ? JsonSerializer.Serialize(new RefreshTokenCache { RefreshToken = key, TenantId = TenantId, SessionId = $"sess-{key}", ClientId = "client-1" })
+                    : null!);
+            _session.Setup(s => s.RevokeTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new TokenRevocationResult { Success = true });
+            _session.Setup(s => s.GetSessionAsync(It.IsAny<string>()))
+                .ReturnsAsync((string id) => new IdpSessionModel
+                {
+                    SessionId = id,
+                    IdleExpiry = DateTime.UtcNow.AddHours(1),
+                    AbsoluteExpiry = DateTime.UtcNow.AddDays(1),
+                    Accounts = new List<IdpSessionAccount> { new() { UserId = ActorId, TenantId = TenantId } }
+                });
+            _session.Setup(s => s.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(true);
+            _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string> { "1.2.3.4" });
+        }
+
+        private void VerifyLoggedOut(string token)
+        {
+            _refresh.Verify(r => r.RevokeByTokenIdAsync(token, "logout"), Times.Once);
+            _cache.Verify(c => c.RemoveKeyAsync(token), Times.Once);
+            _session.Verify(s => s.RevokeSessionAsync($"sess-{token}", "logout"), Times.Once);
+        }
+
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        public async Task ExecuteLogout_BodyTokenWithoutCookies_RevokesTheTokenAndItsSession(bool root, bool oauthName)
+        {
+            SetupLogout(root, "body");
+            var request = oauthName
+                ? new LogoutRequest { OAuthRefreshToken = "body" }
+                : new LogoutRequest { RefreshToken = "body" };
+
+            var result = await Create().ExecuteLogoutAsync(request, HttpContext());
+
+            result.StatusCode.Should().Be(StatusCodes.Status200OK);
+            VerifyLoggedOut("body");
+        }
+
+        [Fact]
+        public async Task ExecuteLogout_Root_BodyTokenAndCookies_RevokesAllOfThem()
+        {
+            SetupLogout(root: true, "body", "cookie");
+
+            var result = await Create().ExecuteLogoutAsync(
+                new LogoutRequest { RefreshToken = "body" }, HttpContext(cookieHeader: "rt_a.com=cookie"));
+
+            result.StatusCode.Should().Be(StatusCodes.Status200OK);
+            VerifyLoggedOut("body");
+            VerifyLoggedOut("cookie");
+        }
+
+        [Fact]
+        public async Task ExecuteLogout_Root_BodyTokenAlsoInACookie_IsRevokedOnce()
+        {
+            SetupLogout(root: true, "same");
+
+            var result = await Create().ExecuteLogoutAsync(
+                new LogoutRequest { RefreshToken = "same" }, HttpContext(cookieHeader: "rt_a.com=same"));
+
+            result.StatusCode.Should().Be(StatusCodes.Status200OK);
+            VerifyLoggedOut("same");
+        }
+
+        [Fact]
+        public async Task ExecuteLogout_Root_UnknownBodyTokenWithoutCookies_DoesNotReportSuccess()
+        {
+            SetupLogout(root: true);
+
+            var result = await Create().ExecuteLogoutAsync(new LogoutRequest { RefreshToken = "gone" }, HttpContext());
+
+            result.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            result.LogoutResponse!.IsSuccess.Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task ExecuteLogout_Root_UnknownBodyToken_StillLogsOutTheCookieToken()
+        {
+            SetupLogout(root: true, "cookie");
+
+            var result = await Create().ExecuteLogoutAsync(
+                new LogoutRequest { RefreshToken = "gone" }, HttpContext(cookieHeader: "rt_a.com=cookie"));
+
+            result.StatusCode.Should().Be(StatusCodes.Status200OK);
+            VerifyLoggedOut("cookie");
+        }
+
         // ============ EnsureIdpSessionForOidcCallbackAsync — happy paths ============
 
         private static string IdpCookieKey => IdpConstants.BuildIdpSessionCookieKey(TenantId);
