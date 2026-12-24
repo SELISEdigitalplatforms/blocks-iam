@@ -2,7 +2,9 @@ using Authentication.DomainService.Entities;
 using Iam.DomainService.Utilities;
 using Authentication.DomainService.Services;
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Newtonsoft.Json;
@@ -24,7 +26,7 @@ namespace Authentication.DomainService.OAuth.SocialServices
             ILogger<AppleLogInService> logger,
             IAuthenticationRepository authenticationRepository,
             ICacheClient cacheClient,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver
         )
         {

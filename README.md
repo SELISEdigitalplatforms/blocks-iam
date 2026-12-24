@@ -113,9 +113,9 @@ Controller route templates omit the `api` segment in code; `GlobalApiRoutePrefix
 
 ### Outbound calls to configured URLs
 
-OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`) and back-channel logout call URLs that a tenant user configured. Both connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
+OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
 
-- When a deployment's own discovery document is on an internal address (local development, or a host name that resolves privately inside the cluster), list the exact `host:port` in `OidcDiscovery:AllowedInternalHosts`, for example `OidcDiscovery__AllowedInternalHosts__0=localhost:5000`. The list is empty by default. It opens every path on that host and port, and it does not apply to back-channel logout.
+- When a deployment's own OIDC endpoints are on an internal address (local development, or a host name that resolves privately inside the cluster), list the exact `host:port` in `OidcDiscovery:AllowedInternalHosts`, for example `OidcDiscovery__AllowedInternalHosts__0=localhost:5000`. The list is empty by default. It opens every path on that host and port to discovery and sign-in providers, and it does not apply to back-channel logout.
 - The back-channel logout body's `session_id` is a fingerprint, not the session id: the first 12 hex characters (lowercase) of its SHA-256. A receiver that holds a token's `sid` can compute the same value from it.
 
 ### Email-domain SSO routing
