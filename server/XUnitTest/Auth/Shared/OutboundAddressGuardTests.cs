@@ -1,10 +1,13 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Shared.RequestModel;
 using Authentication.DomainService.Shared.Services;
 using Authentication.DomainService.Utilities;
+using Blocks.Genesis;
 using FluentAssertions;
 using FluentValidation;
 using Microsoft.Extensions.Configuration;
@@ -86,6 +89,7 @@ namespace XUnitTest.Auth.Shared
         [Theory]
         [InlineData(OutboundHttpClients.BackchannelLogout)]
         [InlineData(OidcDiscoveryClient.HttpClientName)]
+        [InlineData(OutboundHttpClients.IdentityProvider)]
         public async Task RegisteredClients_DoNotReachLoopback(string clientName)
         {
             using var server = new LoopbackServer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -140,18 +144,81 @@ namespace XUnitTest.Auth.Shared
             server.Connections.Should().Be(exempt ? 1 : 0);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ProviderHttpService_CallsInternalTokenAndUserInfoUrls_OnlyWhenExempt(bool exempt)
+        {
+            const string json = "{\"access_token\":\"t\"}";
+            using var server = new LoopbackServer(
+                $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {json.Length}\r\nConnection: close\r\n\r\n{json}");
+            using var provider = exempt ? Provider($"127.0.0.1:{server.Port}") : Provider();
+            var http = provider.GetRequiredKeyedService<IHttpService>(OutboundHttpClients.IdentityProvider);
+
+            // The two ways HttpService sends: its own time limit, and one given by the caller.
+            var (token, tokenError) = await http.SendFormUrlEncoded<SocialOauthAccessToken>(
+                HttpMethod.Post, new Dictionary<string, string> { ["code"] = "c" }, $"http://127.0.0.1:{server.Port}/token", timeoutSeconds: 10);
+            var (user, userError) = await http.Get<SocialOauthAccessToken>($"http://127.0.0.1:{server.Port}/userinfo");
+
+            (token != null).Should().Be(exempt);
+            (user != null).Should().Be(exempt);
+            string.IsNullOrEmpty(tokenError).Should().Be(exempt);
+            string.IsNullOrEmpty(userError).Should().Be(exempt);
+            server.Connections.Should().Be(exempt ? 2 : 0);
+        }
+
+        [Fact]
+        public async Task ProviderHttpService_DoesNotFollowRedirects()
+        {
+            using var target = new LoopbackServer("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            using var server = new LoopbackServer($"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target.Port}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            using var provider = Provider($"127.0.0.1:{server.Port}", $"127.0.0.1:{target.Port}");
+            var http = provider.GetRequiredKeyedService<IHttpService>(OutboundHttpClients.IdentityProvider);
+
+            var (user, _) = await http.Get<SocialOauthAccessToken>($"http://127.0.0.1:{server.Port}/userinfo");
+
+            user.Should().BeNull();
+            server.Connections.Should().Be(1);
+            target.Connections.Should().Be(0);
+        }
+
+        [Fact]
+        public void EveryClassThatTakesIHttpService_TakesTheGuardedOne()
+        {
+            // Calls only the fixed Microsoft login host, never a configured URL.
+            Type[] fixedHost = [typeof(MicrosoftOpenIdMetadataProvider)];
+
+            var parameters = typeof(OutboundHttpClients).Assembly.GetTypes()
+                .Where(type => type is { IsClass: true, IsAbstract: false } && !fixedHost.Contains(type))
+                .SelectMany(type => type.GetConstructors())
+                .SelectMany(constructor => constructor.GetParameters())
+                .Where(parameter => parameter.ParameterType == typeof(IHttpService))
+                .ToList();
+
+            parameters.Should().NotBeEmpty();
+            parameters
+                .Where(p => p.GetCustomAttribute<FromKeyedServicesAttribute>()?.Key as string != OutboundHttpClients.IdentityProvider)
+                .Select(p => p.Member.DeclaringType!.Name)
+                .Should().BeEmpty();
+        }
+
         private static Func<string, CancellationToken, Task<IPAddress[]>> Resolver(params string[] addresses) =>
             (_, _) => Task.FromResult(addresses.Select(IPAddress.Parse).ToArray());
 
-        private static IHttpClientFactory Factory(params string[] allowedInternalHosts)
+        private static IHttpClientFactory Factory(params string[] allowedInternalHosts) =>
+            Provider(allowedInternalHosts).GetRequiredService<IHttpClientFactory>();
+
+        private static ServiceProvider Provider(params string[] allowedInternalHosts)
         {
             var settings = allowedInternalHosts
                 .Select((host, i) => new KeyValuePair<string, string?>($"{OutboundHttpClients.AllowedInternalHostsKey}:{i}", host));
             return new ServiceCollection()
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build())
+                .AddLogging()
+                .AddSingleton(new ActivitySource("test"))
+                .Configure<HttpServiceOptions>(o => o.RetryDelaySeconds = 0)
                 .AddGuardedOutboundHttpClients()
-                .BuildServiceProvider()
-                .GetRequiredService<IHttpClientFactory>();
+                .BuildServiceProvider();
         }
 
         private sealed class LoopbackServer : IDisposable
