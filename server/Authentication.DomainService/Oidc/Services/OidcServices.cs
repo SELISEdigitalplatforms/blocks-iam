@@ -462,7 +462,8 @@ public sealed class DiscoveryService : IDiscoveryService
             return null;
         }
 
-        var cacheKey = $"{DiscoveryCachePrefix}{tenantId}";
+        var apiBase = ResolveApiBase();
+        var cacheKey = $"{DiscoveryCachePrefix}{tenantId}::{apiBase}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -470,7 +471,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.DiscoveryMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId!, tenant);
+        var endpoints = ResolveEndpoints(tenantId!, tenant, apiBase);
         var metadata = new Contracts.DiscoveryMetadata
         {
             Issuer = endpoints.Issuer,
@@ -496,7 +497,8 @@ public sealed class DiscoveryService : IDiscoveryService
             return null;
         }
 
-        var cacheKey = $"{OAuthCachePrefix}{tenantId}";
+        var apiBase = ResolveApiBase();
+        var cacheKey = $"{OAuthCachePrefix}{tenantId}::{apiBase}";
 
         var cached = await _cacheClient.CacheDatabase().StringGetAsync(cacheKey);
         if (cached.HasValue)
@@ -504,7 +506,7 @@ public sealed class DiscoveryService : IDiscoveryService
             return JsonSerializer.Deserialize<Contracts.OAuthAuthorizationServerMetadata>((string)cached!)!;
         }
 
-        var endpoints = ResolveEndpoints(tenantId!, tenant);
+        var endpoints = ResolveEndpoints(tenantId!, tenant, apiBase);
         var metadata = new Contracts.OAuthAuthorizationServerMetadata
         {
             Issuer = endpoints.Issuer,
@@ -520,14 +522,13 @@ public sealed class DiscoveryService : IDiscoveryService
         return metadata;
     }
 
-    private ResolvedOidcEndpoints ResolveEndpoints(string tenantId, Tenant tenant)
+    private ResolvedOidcEndpoints ResolveEndpoints(string tenantId, Tenant tenant, string apiBase)
     {
         var apiPrefix = ApplicationConfigurations.NormalizeApiRoutePrefixValue(_configuration["ApiRouting:Prefix"]);
 
         // The issuer the tokens carry (OIDC Discovery 4.3: it must match their iss exactly). It used
         // to be read from the tenant alone, so a tenant without a configured issuer published null.
         var issuer = DomainResolver.GetIssuer(tenant);
-        var apiBase = GetIssuerFromRequest() ?? GetConfiguredIssuerFallback();
 
         var jwksUri = BuildUrl(apiBase, tenantId, ".well-known", "jwks.json");
 
@@ -583,25 +584,21 @@ public sealed class DiscoveryService : IDiscoveryService
         return BlocksContext.GetContext()?.TenantId;
     }
 
-    private string? GetIssuerFromRequest()
+    /// <summary>
+    /// The base of every published endpoint: this deployment's configured URL. The caller chooses the
+    /// request's host, so it is used only when no URL is configured. The cached document is shared, so
+    /// its key carries this base: a document built from one host is never served to another.
+    /// </summary>
+    private string ResolveApiBase()
     {
-        var request = _httpContextAccessor.HttpContext?.Request;
-        if (request != null)
-        {
-            return $"https://{request.Host.Value}";   // was: $"{request.Scheme}://{request.Host.Value}"
-        }
-        return null;
-    }
-
-
-    private string GetConfiguredIssuerFallback()
-    {
-
         var configuredBaseUrl = IamHelper.GetConfiguredIamBaseUrl(_configuration);
+        if (!string.IsNullOrWhiteSpace(configuredBaseUrl))
+        {
+            return configuredBaseUrl;
+        }
 
-        return string.IsNullOrWhiteSpace(configuredBaseUrl)
-            ? IdpConstants.FallbackIssuer
-            : configuredBaseUrl;
+        var requestBaseUrl = IamHelper.GetOidcRequestBaseUrl(_httpContextAccessor);
+        return string.IsNullOrWhiteSpace(requestBaseUrl) ? IdpConstants.FallbackIssuer : requestBaseUrl;
     }
 
     private static string BuildUrl(string issuer, params string[] segments)
