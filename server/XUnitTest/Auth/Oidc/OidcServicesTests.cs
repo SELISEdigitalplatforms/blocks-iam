@@ -269,6 +269,47 @@ namespace XUnitTest.Auth.Oidc
                 .Should().BeEquivalentTo("client_secret_basic", "client_secret_post", "none");
         }
 
+        // The document is cached for every reader, so the caller's Host must not decide its URLs.
+        [Theory]
+        [InlineData("https://iam.example.com", "https://iam.example.com/")]
+        [InlineData(null, "https://iam.example.com/")]
+        public async Task Discovery_AnotherRequestHost_NeverReachesOtherReaders(string? configuredBaseUrl, string expectedBase)
+        {
+            var stored = new Dictionary<string, RedisValue>();
+            var db = new Mock<IDatabase>();
+            db.Setup(d => d.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
+                .ReturnsAsync((RedisKey key, CommandFlags _) => stored.GetValueOrDefault(key!, RedisValue.Null));
+            db.SetReturnsDefault(Task.FromResult(true));
+            var cache = new Mock<ICacheClient>();
+            cache.Setup(c => c.CacheDatabase()).Returns(db.Object);
+            var tenants = new Mock<ITenants>();
+            tenants.Setup(t => t.GetTenantByID("tenant-1")).Returns(KnownTenant());
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["BLOCKS_IAM_BASE_URL"] = configuredBaseUrl })
+                .Build();
+
+            async Task<string[]> ReadAsync(string host)
+            {
+                var context = new DefaultHttpContext();
+                context.Request.Host = new HostString(host);
+                var service = new DiscoveryService(new HttpContextAccessor { HttpContext = context }, configuration, tenants.Object, cache.Object);
+                var openId = (await service.GetMetadataAsync())!;
+                var oauth = (await service.GetAuthorizationServerMetadataAsync())!;
+                foreach (var write in db.Invocations.Where(i => i.Method.Name == nameof(IDatabase.StringSetAsync)))
+                {
+                    stored[((RedisKey)write.Arguments[0])!] = (RedisValue)write.Arguments[1];
+                }
+
+                return [openId.AuthorizationEndpoint, openId.TokenEndpoint, openId.JwksUri, oauth.TokenEndpoint, oauth.JwksUri];
+            }
+
+            await ReadAsync("attacker.example");
+            var urls = await ReadAsync("iam.example.com");
+
+            stored.Should().NotBeEmpty();
+            urls.Should().OnlyContain(url => url.StartsWith(expectedBase));
+        }
+
         [Fact]
         public async Task Discovery_GetMetadata_BuildsEndpoints()
         {
