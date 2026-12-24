@@ -37,6 +37,9 @@ var apiRoutePrefix = builder.Configuration["ApiRouting:Prefix"];
 
 services.AddHealthChecks();
 
+// Request logs never carry a query string (authorization codes, state, emails).
+RequestLogSetup.Configure(services);
+
 // A system schema's validation rules refusing a save: 400 with the failed properties.
 services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options => options.Filters.Add<DataValidationExceptionFilter>());
 
@@ -67,6 +70,9 @@ var app = builder.Build();
 // Connection.RemoteIpAddress (sessions, refresh tokens, audits) sees the client address
 // supplied by a trusted gateway. Not registered at all when no network is configured.
 Blocks.Api.ForwardedHeadersSetup.Apply(app, forwardedHeadersOptions);
+
+// Before the rest of the pipeline so that every response, short-circuited ones included, gets its request line.
+app.UseHttpLogging();
 
 // Configure DomainResolver with IHttpContextAccessor instance
 DomainResolver.Configure(app.Services.GetRequiredService<IHttpContextAccessor>());
