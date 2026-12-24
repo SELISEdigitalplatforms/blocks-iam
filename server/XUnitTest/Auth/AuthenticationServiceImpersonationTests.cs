@@ -970,6 +970,75 @@ namespace XUnitTest.Auth
             _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once);
         }
 
+        [Fact]
+        public async Task LogoutUserFromAllSites_NoCookies_RevokesExplicitBodyRefreshToken()
+        {
+            // A CLI/API logout sends the refresh token in the body with no rt_* cookies. The root
+            // tenant must still revoke it, not report success while leaving the session alive.
+            _cache.Setup(c => c.GetStringValueAsync("body-token"))
+                .ReturnsAsync(JsonSerializer.Serialize(new RefreshTokenCache
+                {
+                    RefreshToken = "body-token",
+                    TenantId = TenantId,
+                    SessionId = "idp-sess-body",
+                    ClientId = "client-1"
+                }));
+            _session.Setup(s => s.RevokeTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new TokenRevocationResult { Success = true });
+            _domain.Setup(d => d.GetDeviceInfo(It.IsAny<string>())).Returns((DeviceInformation)null!);
+            _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string> { "1.2.3.4" });
+
+            var ctx = HttpContext(cookieHeader: "other=skip");
+
+            var result = await Create().LogoutUserFromAllSites(ctx.Request, "body-token");
+
+            _session.Verify(s => s.RevokeTokenAsync("body-token", It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+            _refresh.Verify(r => r.RevokeByTokenIdAsync("body-token", "logout"), Times.Once);
+            result.IsSuccess.Should().BeTrue();
+            result.IdpSessionIds.Should().BeEquivalentTo(new[] { "idp-sess-body" });
+        }
+
+        [Fact]
+        public async Task LogoutUserFromAllSites_BodyTokenMatchingCookie_RevokedOnce()
+        {
+            _cache.Setup(c => c.GetStringValueAsync("dup-token"))
+                .ReturnsAsync(JsonSerializer.Serialize(new RefreshTokenCache
+                {
+                    RefreshToken = "dup-token",
+                    TenantId = TenantId,
+                    SessionId = "idp-sess-dup",
+                    ClientId = "client-1"
+                }));
+            _session.Setup(s => s.RevokeTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new TokenRevocationResult { Success = true });
+            _domain.Setup(d => d.GetDeviceInfo(It.IsAny<string>())).Returns((DeviceInformation)null!);
+            _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string> { "1.2.3.4" });
+
+            var ctx = HttpContext(cookieHeader: "rt_a.com=dup-token");
+
+            // Same token as a cookie and in the body: revoked exactly once, not twice.
+            var result = await Create().LogoutUserFromAllSites(ctx.Request, "dup-token");
+
+            _session.Verify(s => s.RevokeTokenAsync("dup-token", It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+            result.IsSuccess.Should().BeTrue();
+            result.IdpSessionIds.Should().BeEquivalentTo(new[] { "idp-sess-dup" });
+        }
+
+        [Fact]
+        public async Task LogoutUserFromAllSites_NoCookies_NoBodyToken_RevokesNothing()
+        {
+            _domain.Setup(d => d.GetDeviceInfo(It.IsAny<string>())).Returns((DeviceInformation)null!);
+            _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string> { "1.2.3.4" });
+
+            var ctx = HttpContext(cookieHeader: "other=skip");
+
+            var result = await Create().LogoutUserFromAllSites(ctx.Request, null);
+
+            _session.Verify(s => s.RevokeTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            result.IsSuccess.Should().BeTrue();
+            result.IdpSessionIds.Should().BeEmpty();
+        }
+
         // ============ EnsureIdpSessionForOidcCallbackAsync — happy paths ============
 
         private static string IdpCookieKey => IdpConstants.BuildIdpSessionCookieKey(TenantId);

@@ -274,27 +274,28 @@ namespace Authentication.DomainService.Authentication
 
         }
 
-        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest)
+        public Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest)
+        {
+            return LogoutUserFromAllSites(httpRequest, null);
+        }
+
+        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest, string? explicitRefreshToken)
         {
             _logger.LogInformation("Logout from all sites process start");
 
             var refreshTokenCookiePrefix = $"{IdpConstants.RefreshTokenCookieName}_";
             var idpSessionIds = new List<string>();
+            var processedTokens = new HashSet<string>(StringComparer.Ordinal);
             var processedAny = false;
             var anySuccess = false;
 
-            foreach (var cookie in httpRequest.Cookies)
+            // One revocation per distinct refresh token. A browser can present the same token both
+            // as an rt_* cookie and in the request body; revocation is idempotent, so skip the repeat.
+            async Task ProcessTokenAsync(string? refreshToken, string source)
             {
-                if (string.IsNullOrWhiteSpace(cookie.Key) ||
-                    !cookie.Key.StartsWith(refreshTokenCookiePrefix, StringComparison.Ordinal))
+                if (string.IsNullOrWhiteSpace(refreshToken) || !processedTokens.Add(refreshToken))
                 {
-                    continue;
-                }
-
-                var refreshToken = cookie.Value;
-                if (string.IsNullOrWhiteSpace(refreshToken))
-                {
-                    continue;
+                    return;
                 }
 
                 processedAny = true;
@@ -310,10 +311,26 @@ namespace Authentication.DomainService.Authentication
                 anySuccess |= result;
 
                 _logger.LogInformation(
-                    "Logout from all sites processed cookie {CookieKey} (success={Success})",
-                    cookie.Key,
+                    "Logout from all sites processed {Source} (success={Success})",
+                    source,
                     result);
             }
+
+            foreach (var cookie in httpRequest.Cookies)
+            {
+                if (string.IsNullOrWhiteSpace(cookie.Key) ||
+                    !cookie.Key.StartsWith(refreshTokenCookiePrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                await ProcessTokenAsync(cookie.Value, $"cookie {cookie.Key}");
+            }
+
+            // A CLI/API logout carries the refresh token in the request body and sends no cookies.
+            // Revoke it too, so the documented "revoke refresh token / invalidate session" contract
+            // holds on the root tenant instead of reporting success while the session stays alive.
+            await ProcessTokenAsync(explicitRefreshToken, "request body refresh token");
 
             await ProcessTimeline(httpRequest, false);
 
@@ -343,7 +360,7 @@ namespace Authentication.DomainService.Authentication
 
             var tenant = _tenants.GetTenantByID(BlocksContext.GetContext()?.TenantId ?? "");
             var logoutResult = tenant.IsRootTenant?
-                               await LogoutUserFromAllSites(httpContext.Request):
+                               await LogoutUserFromAllSites(httpContext.Request, request?.RefreshToken):
                                await LogoutUser(refreshToken, httpContext.Request);
 
             if (!logoutResult.IsSuccess)
