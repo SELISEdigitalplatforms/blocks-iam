@@ -691,6 +691,29 @@
         <member name="M:Api.Security.ContentSecurityPolicy.Split(System.String)">
             <summary>Space- or comma-separated list, for origins no runtime key describes.</summary>
         </member>
+        <member name="T:Api.Security.RequestLogSetup">
+            <summary>
+            Keeps query strings out of the request logs. IAM's URLs carry authorization codes, state values and email
+            addresses, and ASP.NET Core logs full URLs at Information level: the target of every redirect, and the URL of
+            every request when it starts and when it finishes. Those lines are switched off, and one line per request with
+            the method, path, status code and duration takes their place.
+            </summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.RedirectCategory">
+            <summary>Logs the full target of a redirect, including the authorization code sent to the application.</summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.HostingCategory">
+            <summary>Logs "Request starting" and "Request finished" with the full request URL.</summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.HttpLoggingCategory">
+            <summary>Logs the replacement line.</summary>
+        </member>
+        <member name="M:Api.Security.RequestLogSetup.Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection)">
+            <summary>
+            Registers the filters and the replacement line. The filters are added in code, after the ones from
+            configuration, so a log level setting cannot bring the URLs back.
+            </summary>
+        </member>
         <member name="T:Api.Security.RootTenantGuardModeSetting">
             <summary>
             Lets configuration set the Genesis root tenant guard mode (<c>Off</c>, <c>Audit</c> or <c>Enforce</c>).
