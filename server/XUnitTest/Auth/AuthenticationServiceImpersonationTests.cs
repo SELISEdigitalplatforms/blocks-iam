@@ -21,8 +21,10 @@ using Iam.DomainService.Shared.Dtos;
 using Iam.DomainService.Utilities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Moq;
 using System.Text.Json;
@@ -73,8 +75,8 @@ namespace XUnitTest.Auth
             BlocksContext.IsTestMode = false;
         }
 
-        private AuthenticationService Create() =>
-            new(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
+        private AuthenticationService Create(ILogger<AuthenticationService>? logger = null) =>
+            new(logger ?? NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
                 _session.Object, _tenants.Object, _activity.Object, _refresh.Object, new FakeLoginPolicy(), _httpFactory.Object);
 
         // ---------------- helpers ----------------
@@ -106,7 +108,11 @@ namespace XUnitTest.Auth
             return ctx;
         }
 
-        private static Mock<IMongoCollection<BsonDocument>> MockProjectPeoples(bool shared)
+        /// <summary>
+        /// A ProjectPeoples collection that answers with one row (or none) whatever the filter says.
+        /// Pass <paramref name="captured"/> to collect each filter so a test can assert the rule itself.
+        /// </summary>
+        private static Mock<IMongoCollection<BsonDocument>> MockProjectPeoples(bool shared, List<FilterDefinition<BsonDocument>>? captured = null)
         {
             var list = shared ? new List<BsonDocument> { new() } : new List<BsonDocument>();
             var cursor = new Mock<IAsyncCursor<BsonDocument>>();
@@ -119,17 +125,18 @@ namespace XUnitTest.Auth
                     It.IsAny<FilterDefinition<BsonDocument>>(),
                     It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
                     It.IsAny<CancellationToken>()))
+                .Callback<FilterDefinition<BsonDocument>, FindOptions<BsonDocument, BsonDocument>, CancellationToken>((filter, _, _) => captured?.Add(filter))
                 .ReturnsAsync(cursor.Object);
             return collection;
         }
 
         /// <summary>Sets up the mocks so ValidateImpersonationRequestAsync passes for actor-1 -> target-1.</summary>
-        private void SetupValidationPasses(Tenant rootTenant, bool shared = true)
+        private void SetupValidationPasses(Tenant rootTenant, bool shared = true, List<FilterDefinition<BsonDocument>>? captured = null)
         {
             _tenants.Setup(t => t.GetTenantByID(TenantId)).Returns(rootTenant);
             _tenants.Setup(t => t.GetTenantByID(TargetTenantId)).Returns(PlainTenant(TargetTenantId));
             _repo.Setup(r => r.GetUserByIdAsync(ActorId)).ReturnsAsync(new User { ItemId = ActorId, Email = "a@b.com" });
-            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(MockProjectPeoples(shared).Object);
+            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(MockProjectPeoples(shared, captured).Object);
         }
 
         private static RefreshTokenCache ValidRootCache(string clientId = "c1") => new()
@@ -1125,6 +1132,205 @@ namespace XUnitTest.Auth
             result.Should().BeFalse();
             // Each failed attempt persists a delivery audit + a security event via the dispatcher.
             _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.AtLeastOnce);
+        }
+
+        // ============ IsTenantSharedWithUserAsync — the membership rule (SPEC38) ============
+        // A person belongs to an environment when their ProjectPeoples row for it has IsCreator = true
+        // or IsInvitationConfirmed = true. The mocked collection cannot evaluate a filter, so the filter
+        // itself is rendered and asserted; the real-Mongo cases below prove what it admits and refuses.
+
+        private static readonly BsonDocument ExpectedMembershipFilter = new()
+        {
+            { "UserId", ActorId },
+            { "TenantId", TargetTenantId },
+            { "$or", new BsonArray { new BsonDocument("IsCreator", true), new BsonDocument("IsInvitationConfirmed", true) } }
+        };
+
+        /// <summary>The filter as the driver sends it, as JSON, so a mismatch reads as a diff.</summary>
+        private static string Render(FilterDefinition<BsonDocument> filter) =>
+            filter.Render(new RenderArgs<BsonDocument>(BsonSerializer.LookupSerializer<BsonDocument>(), BsonSerializer.SerializerRegistry)).ToJson();
+
+        private static readonly object ForbiddenBody = new
+        {
+            error = "forbidden",
+            error_description = "Target tenant is not shared with the requesting user"
+        };
+
+        [Fact]
+        public async Task IsTenantShared_FilterAsksForTheUserTheTenantAndAnAcceptedOrOwnerRow_InOneRead()
+        {
+            var captured = new List<FilterDefinition<BsonDocument>>();
+            var collection = MockProjectPeoples(shared: true, captured);
+            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(collection.Object);
+
+            var shared = await Create().IsTenantSharedWithUserAsync(ActorId, TargetTenantId);
+
+            shared.Should().BeTrue();
+            captured.Should().ContainSingle();
+            Render(captured[0]).Should().Be(ExpectedMembershipFilter.ToJson());
+            collection.Verify(c => c.FindAsync(
+                It.IsAny<FilterDefinition<BsonDocument>>(),
+                It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task IsTenantShared_NoRowMeetsTheRule_ReturnsFalse()
+        {
+            var captured = new List<FilterDefinition<BsonDocument>>();
+            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(MockProjectPeoples(shared: false, captured).Object);
+
+            var shared = await Create().IsTenantSharedWithUserAsync(ActorId, TargetTenantId);
+
+            shared.Should().BeFalse();
+            Render(captured.Should().ContainSingle().Subject).Should().Be(ExpectedMembershipFilter.ToJson());
+        }
+
+        [Fact]
+        public async Task IsTenantShared_ReadThrows_ReturnsFalse_AndLogsOneError()
+        {
+            var collection = new Mock<IMongoCollection<BsonDocument>>();
+            collection.Setup(c => c.FindAsync(
+                    It.IsAny<FilterDefinition<BsonDocument>>(),
+                    It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new TimeoutException("store unavailable"));
+            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(collection.Object);
+            var logger = new Mock<ILogger<AuthenticationService>>();
+
+            var shared = await Create(logger.Object).IsTenantSharedWithUserAsync(ActorId, TargetTenantId);
+
+            shared.Should().BeFalse();
+            logger.Verify(l => l.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<TimeoutException>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_RowNeitherAcceptedNorOwned_Returns403WithTheExistingBody_AndAuditsTheDenial()
+        {
+            var captured = new List<FilterDefinition<BsonDocument>>();
+            SetupValidationPasses(RootTenant(), shared: false, captured);
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt" };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            var forbidden = result.Should().BeOfType<ObjectResult>().Subject;
+            forbidden.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            forbidden.Value.Should().BeEquivalentTo(ForbiddenBody);
+            Render(captured.Should().ContainSingle().Subject).Should().Be(ExpectedMembershipFilter.ToJson());
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e =>
+                e.Event == LoginAuditEvents.ImpersonationStartDenied && e.Outcome == OAuthError.NotSharedWithUser)), Times.Once);
+            _session.Verify(s => s.CreateAndBackupImpersonationSessionAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _session.Verify(s => s.ManageTokenAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteImpersonate_AcceptedMember_AsksWithTheRule_AndIssuesTokens()
+        {
+            var captured = new List<FilterDefinition<BsonDocument>>();
+            SetupValidationPasses(RootTenant(), shared: true, captured);
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("root-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(ValidRootCache());
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(new OidcClientRegistration { ItemId = "c1", ClientId = "c1" });
+            _session.Setup(s => s.CreateAndBackupImpersonationSessionAsync(ActorId, TenantId, TargetTenantId, "c1", "default"))
+                .ReturnsAsync("sess-new");
+            _session.Setup(s => s.ManageTokenAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()))
+                .ReturnsAsync(new TokenResponse { AccessToken = "at", RefreshToken = "rt", TokenType = "Bearer", ExpiresIn = 3600 });
+            var req = new ImpersonateRequest { TargetTenantId = TargetTenantId, RefreshToken = "root-rt" };
+
+            var result = await Create().ExecuteImpersonateAsync(req, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<OkObjectResult>();
+            Render(captured.Should().ContainSingle().Subject).Should().Be(ExpectedMembershipFilter.ToJson());
+        }
+
+        // ---- the rule against a real (local, throwaway) Mongo ----
+
+        public static TheoryData<string, string, bool> MembershipRows => new()
+        {
+            // Spec §7 examples 1-4, C3, C4, C8, C9 and C10, and H6 (several rows, one is enough).
+            { "accepted member", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:true, IsCreator:false}]", true },
+            { "invited, not accepted", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:false, IsCreator:false}]", false },
+            { "owner without the accepted flag", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:false, IsCreator:true}]", true },
+            { "neither field", "[{UserId:'actor-1', TenantId:'target-1'}]", false },
+            { "no row", "[]", false },
+            { "flags stored as text", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:'true', IsCreator:'true'}]", false },
+            { "flags stored as numbers", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:1, IsCreator:1}]", false },
+            { "flags stored as null", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:null, IsCreator:null}]", false },
+            { "accepted row of another user", "[{UserId:'someone-else', TenantId:'target-1', IsInvitationConfirmed:true, IsCreator:true}]", false },
+            { "accepted row of another environment", "[{UserId:'actor-1', TenantId:'other-env', IsInvitationConfirmed:true, IsCreator:true}]", false },
+            { "several rows, one accepted", "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:false}, {UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:true}]", true },
+        };
+
+        private IMongoCollection<BsonDocument> UseRealProjectPeoples(RealMongo mongo, string rowsJson)
+        {
+            var collection = mongo.Database.GetCollection<BsonDocument>("ProjectPeoples");
+            var rows = BsonSerializer.Deserialize<BsonArray>(rowsJson).Select(r => r.AsBsonDocument).ToList();
+            if (rows.Count > 0)
+            {
+                collection.InsertMany(rows);
+            }
+
+            _repo.Setup(r => r.GetCollectionByName<BsonDocument>("ProjectPeoples")).Returns(collection);
+            return collection;
+        }
+
+        [RealMongoTheory]
+        [MemberData(nameof(MembershipRows))]
+        public async Task IsTenantShared_RealMongo_AdmitsOnlyAnAcceptedOrOwnedRow(string because, string rowsJson, bool expected)
+        {
+            using var mongo = new RealMongo();
+            UseRealProjectPeoples(mongo, rowsJson);
+
+            var shared = await Create().IsTenantSharedWithUserAsync(ActorId, TargetTenantId);
+
+            shared.Should().Be(expected, because);
+        }
+
+        [RealMongoFact]
+        public async Task IsTenantShared_RealMongo_RootProjectFollowsTheSameRule()
+        {
+            using var mongo = new RealMongo();
+            UseRealProjectPeoples(mongo,
+                "[{UserId:'actor-1', TenantId:'tenant-1', IsInvitationConfirmed:false, IsCreator:false}]");
+
+            (await Create().IsTenantSharedWithUserAsync(ActorId, TenantId)).Should().BeFalse();
+        }
+
+        [RealMongoFact]
+        public async Task IsTenantShared_RealMongo_AcceptingAdmitsAtOnce_AndRemovingTheRowRefusesAgain()
+        {
+            using var mongo = new RealMongo();
+            var collection = UseRealProjectPeoples(mongo,
+                "[{UserId:'actor-1', TenantId:'target-1', IsInvitationConfirmed:false, IsCreator:false}]");
+            var service = Create();
+            var row = Builders<BsonDocument>.Filter.Eq("UserId", ActorId);
+
+            (await service.IsTenantSharedWithUserAsync(ActorId, TargetTenantId)).Should().BeFalse();
+
+            await collection.UpdateOneAsync(row, Builders<BsonDocument>.Update.Set("IsInvitationConfirmed", true));
+            (await service.IsTenantSharedWithUserAsync(ActorId, TargetTenantId)).Should().BeTrue();
+
+            await collection.DeleteOneAsync(row);
+            (await service.IsTenantSharedWithUserAsync(ActorId, TargetTenantId)).Should().BeFalse();
+        }
+
+        [RealMongoFact]
+        public async Task IsTenantShared_RealMongo_AcceptedInOneEnvironmentOnly_AdmitsOnlyThere()
+        {
+            using var mongo = new RealMongo();
+            UseRealProjectPeoples(mongo,
+                "[{UserId:'actor-1', TenantId:'t-dev', IsInvitationConfirmed:true, IsCreator:false},"
+                + " {UserId:'actor-1', TenantId:'t-prod', IsInvitationConfirmed:false, IsCreator:false}]");
+            var service = Create();
+
+            (await service.IsTenantSharedWithUserAsync(ActorId, "t-dev")).Should().BeTrue();
+            (await service.IsTenantSharedWithUserAsync(ActorId, "t-prod")).Should().BeFalse();
         }
     }
 }

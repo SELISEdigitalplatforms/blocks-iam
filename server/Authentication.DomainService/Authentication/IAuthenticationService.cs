@@ -56,8 +56,11 @@ namespace Authentication.DomainService.Authentication
         Task<RotateOidcClientSecretResponse> RotateOidcClientSecretAsync(string itemId);
         /// <summary>
         /// Whether <paramref name="targetTenantId"/> is shared with <paramref name="userId"/> through
-        /// ProjectPeoples. Re-checked on impersonation start AND on every impersonated refresh, so a
-        /// revoked share ends the session at the next rotation rather than surviving to the absolute cap.
+        /// ProjectPeoples. The person is a member when one of their rows for that tenant has
+        /// <c>IsCreator == true</c> OR <c>IsInvitationConfirmed == true</c>; an invitation that is not
+        /// accepted yet does not count, and a missing or non-boolean flag reads as false. Re-checked on
+        /// impersonation start AND on every impersonated refresh, so a revoked share ends the session at
+        /// the next rotation rather than surviving to the absolute cap.
         /// Fails closed: an error reading the share reads as "not shared".
         /// </summary>
         Task<bool> IsTenantSharedWithUserAsync(string userId, string targetTenantId);
