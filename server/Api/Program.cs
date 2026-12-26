@@ -27,6 +27,7 @@ ApplicationConfigurations.ConfigureServices(builder.Services, messageConfigurati
 builder.Configuration.AddKeyValueConfiguration(secret, "blocks-secret-iam");
 // Root tenant guard mode from the key-value store document or appsettings; a pod environment variable still wins.
 RootTenantGuardModeSetting.Apply(builder.Configuration);
+MemberAccessModeSetting.Apply(builder.Configuration);
 builder.Services.Configure<FormOptions>(options =>
 {
     options.MultipartBodyLengthLimit = 15 * 1024 * 1024; // 15 MB

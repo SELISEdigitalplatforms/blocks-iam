@@ -111,6 +111,14 @@ No Node process is required on the server at runtime.
 
 Controller route templates omit the `api` segment in code; `GlobalApiRoutePrefixConvention` in `Program.cs` prefixes `api` for all attribute-routed controllers. `/api` is reserved for the HTTP API; the React router redirects mistaken navigations to `/api` back home.
 
+### Member access check (environment sessions)
+
+Genesis's member access check narrows a console user's environment session to the menus and actions the project owner chose for them. It runs right after the root tenant guard and only for environment sessions: a project's own users, anonymous endpoints and the web pages are never checked.
+
+- `MemberAccessMode`: `Off` (default, nothing is read), `Audit` (logs each request `Enforce` would refuse, refuses nothing) or `Enforce`. Set it in the `blocks-secret-iam` key-value document or in appsettings; a `MemberAccessMode` environment variable on the pod wins. An unknown value runs without the check and logs one warning. The appsettings files do not set it.
+- Which action opens which endpoint is stored only in the root key-value store, under `project-feature-guards:blocks-iam`, not in this repository.
+- **A new endpoint needs an entry in that document**: without one, a member with limited access is refused under `Enforce`, and the startup log names the missing entry.
+
 ### Outbound calls to configured URLs
 
 OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
