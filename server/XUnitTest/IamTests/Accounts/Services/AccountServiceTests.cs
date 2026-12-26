@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using XUnitTest.IamTests.Users;
 using MongoDB.Driver;
 using XUnitTest.IamTests.Accounts.TestHelpers;
 using Blocks.Genesis.Entities.Iam;
@@ -2597,6 +2598,7 @@ namespace XUnitTest.IamTests.Accounts.Services
             userRepository.Setup(r => r.GetUserByEmailAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
             User? stored = null;
             userRepository.Setup(r => r.CreateUserAsync(It.IsAny<User>())).Callback<User>(u => stored = u).ReturnsAsync(true);
+            userRepository.WithBlackListedDomains();
             var messages = new Mock<IMessageClient>();
             messages.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<UserMutationEvent>>())).Returns(Task.CompletedTask);
 

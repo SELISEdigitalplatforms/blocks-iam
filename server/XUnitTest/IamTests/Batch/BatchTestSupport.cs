@@ -17,6 +17,7 @@ using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Moq;
 using XUnitTest.TestSupport;
+using XUnitTest.IamTests.Users;
 
 namespace XUnitTest.IamTests.Batch
 {
@@ -238,6 +239,7 @@ namespace XUnitTest.IamTests.Batch
 
             Users.Setup(u => u.GetUsersByEmailsAsync(It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync((IReadOnlyCollection<string> emails) => StoredUsers.Where(u => emails.Contains(u.Email)).ToList());
+            Users.WithBlackListedDomains();
             Users.Setup(u => u.GetUsersByIdsAsync(It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync((IReadOnlyCollection<string> ids) => StoredUsers.Where(u => ids.Contains(u.ItemId)).ToList());
             Users.Setup(u => u.BulkWriteUsersAsync(It.IsAny<IReadOnlyList<User>>(), It.IsAny<IReadOnlyList<UserBulkUpdate>>()))

@@ -147,6 +147,36 @@ namespace XUnitTest.IamTests.Shared
             await Assert.ThrowsAsync<TimeoutException>(() => Sut().CheckPasswordBlackListedAsync("pw"));
         }
 
+        [Fact]
+        public async Task GetBlackListedEmailDomainsAsync_ReadsOnlyEmailDomainEntriesOfTheRootDatabase()
+        {
+            var col = RegisterBlackList<BlackListInformation>();
+            FilterDefinition<BlackListInformation>? captured = null;
+            col.Setup(c => c.FindAsync(
+                    It.IsAny<FilterDefinition<BlackListInformation>>(),
+                    It.IsAny<FindOptions<BlackListInformation, string>>(),
+                    It.IsAny<CancellationToken>()))
+                .Callback<FilterDefinition<BlackListInformation>, FindOptions<BlackListInformation, string>, CancellationToken>((f, _, _) => captured = f)
+                .ReturnsAsync(() => MongoMock.Cursor(new[] { "temp.com" }));
+
+            var listed = await Sut().GetBlackListedEmailDomainsAsync(["mail.temp.com", "temp.com"]);
+
+            listed.Should().BeEquivalentTo(["temp.com"]);
+            // The stored shape the seed writes: a password entry with the same value must never match.
+            var rendered = captured!.Render(new RenderArgs<BlackListInformation>(
+                BsonSerializer.LookupSerializer<BlackListInformation>(), BsonSerializer.SerializerRegistry));
+            rendered["Key"].AsString.Should().Be("emailDomain");
+            rendered["Value"]["$in"].AsBsonArray.Select(v => v.AsString).Should().Equal("mail.temp.com", "temp.com");
+            _db.Verify(d => d.GetDatabase(TestConnectionString, TestRootDatabaseName, false), Times.Once);
+        }
+
+        [Fact]
+        public async Task GetBlackListedEmailDomainsAsync_NoDomains_SkipsTheQuery()
+        {
+            (await Sut().GetBlackListedEmailDomainsAsync([])).Should().BeEmpty();
+            _db.Verify(d => d.GetDatabase(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+        }
+
         /// <summary>
         /// MongoMock.SetupIndexes returns void, so build the index manager here where the test needs
         /// to assert against it.

@@ -33,6 +33,7 @@ namespace XUnitTest.IamTests.Users
                 .ReturnsAsync((User?)null!);
             _userRepo.Setup(r => r.CheckPasswordBlackListedAsync(It.IsAny<string>()))
                 .ReturnsAsync(false);
+            _userRepo.WithBlackListedDomains("mailinator.com");
             _configRepo.Setup(c => c.GetConfigurationAsync())
                 .ReturnsAsync(new IamConfiguration { PasswordStrengthCheckerRegex = string.Empty });
             _resourceRepo.Setup(r => r.GetTenantConfigurationAsync())
@@ -76,6 +77,25 @@ namespace XUnitTest.IamTests.Users
             req.Email = "not-an-email";
             var result = await Create().TestValidateAsync(req);
             result.ShouldHaveValidationErrorFor(x => x.Email);
+        }
+
+        [Fact]
+        public async Task Email_SubDomainOfABlackListedDomain_Fails()
+        {
+            var req = ValidRequest();
+            req.Email = "someone@Inbox.Mailinator.com";
+            var result = await Create().TestValidateAsync(req);
+            result.ShouldHaveValidationErrorFor(x => x.Email).WithErrorMessage(EmailDomainRules.BlockedDomainMessage);
+        }
+
+        [Fact]
+        public async Task Email_BlackListUnreachable_FailsTheRequest()
+        {
+            // An outage must never read as "not listed": the disposable address would get through.
+            _userRepo.Setup(r => r.GetBlackListedEmailDomainsAsync(It.IsAny<IReadOnlyCollection<string>>()))
+                .ThrowsAsync(new TimeoutException());
+            var act = () => Create().TestValidateAsync(ValidRequest());
+            await act.Should().ThrowAsync<TimeoutException>();
         }
 
         [Fact]

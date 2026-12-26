@@ -456,13 +456,23 @@ namespace Iam.DomainService.Batch
                 .GroupBy(u => UserIdentityRules.NormalizeEmail(u.Email), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
+            // One query for the domains of every new email, so the blacklist adds no per-item read.
+            var newEmailDomains = items
+                .Select(i => i.Data.Email)
+                .Where(email => !usersByEmail.ContainsKey(UserIdentityRules.NormalizeEmail(email)))
+                .SelectMany(EmailDomainRules.DomainCandidates)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            var blackListedDomains = await _users.GetBlackListedEmailDomainsAsync(newEmailDomains);
+
             return new BatchPreload(
                 multiOrg,
                 organizationsById,
                 liveRoles,
                 usersByEmail,
                 await BuildCallerAsync(job),
-                LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()));
+                LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()),
+                blackListedDomains);
         }
 
         private async Task<Dictionary<string, IReadOnlySet<string>>> LoadLiveRolesAsync(

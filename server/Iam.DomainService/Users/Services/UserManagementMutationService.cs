@@ -1947,6 +1947,14 @@ namespace Iam.DomainService.Users
                 return true;
             }
 
+            // The event carries no validator, so the blacklist is checked here before a new account is made.
+            var blockedDomains = await _userRepository.GetBlackListedEmailDomainsAsync(EmailDomainRules.DomainCandidates(email));
+            if (blockedDomains.Count > 0)
+            {
+                _logger.LogInformation("User creation end -- Email domain not allowed -- CreateUserByEmail");
+                return false;
+            }
+
             var command = new CreateUserRequest
             {
                 Email = email,

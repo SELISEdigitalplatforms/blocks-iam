@@ -1,5 +1,8 @@
 using FluentAssertions;
 using Iam.DomainService.SignupLinks;
+using Iam.DomainService.Users;
+using Moq;
+using XUnitTest.IamTests.Users;
 using Blocks.Genesis.Entities.Iam;
 
 namespace XUnitTest.IamTests.SignupLinks;
@@ -10,7 +13,8 @@ namespace XUnitTest.IamTests.SignupLinks;
 /// </summary>
 public class SignupLinkMaxRedemptionsTests
 {
-    private static readonly GenerateSignupLinkValidator GenerateValidator = new();
+    private static readonly GenerateSignupLinkValidator GenerateValidator =
+        new(new Mock<IUserRepository>().WithBlackListedDomains().Object);
 
     // ---------- resolution: payload, then configuration, then single use ----------
 
@@ -67,7 +71,7 @@ public class SignupLinkMaxRedemptionsTests
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(50)]
-    public void Generate_AllowedMaxRedemptions(int? value)
+    public async Task Generate_AllowedMaxRedemptions(int? value)
     {
         var request = new GenerateSignupLinkRequest
         {
@@ -78,12 +82,12 @@ public class SignupLinkMaxRedemptionsTests
             MaxRedemptions = value
         };
 
-        GenerateValidator.Validate(request).Errors
+        (await GenerateValidator.ValidateAsync(request)).Errors
             .Should().NotContain(e => e.PropertyName == nameof(GenerateSignupLinkRequest.MaxRedemptions));
     }
 
     [Fact]
-    public void Generate_NegativeMaxRedemptions_IsRejected()
+    public async Task Generate_NegativeMaxRedemptions_IsRejected()
     {
         var request = new GenerateSignupLinkRequest
         {
@@ -94,7 +98,7 @@ public class SignupLinkMaxRedemptionsTests
             MaxRedemptions = -1
         };
 
-        GenerateValidator.Validate(request).Errors
+        (await GenerateValidator.ValidateAsync(request)).Errors
             .Should().Contain(e => e.ErrorMessage == "MaxRedemptions must be 0 (unlimited) or a positive count");
     }
 }

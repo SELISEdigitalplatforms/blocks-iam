@@ -43,7 +43,9 @@ namespace Iam.DomainService.Users
                 .NotNull()
                 .WithMessage("Email require")
                 .Must(BeAValidEmail)
-                .WithMessage("Email invalid");
+                .WithMessage("Email invalid")
+                .MustAsync(NotUseABlackListedDomain)
+                .WithMessage(EmailDomainRules.BlockedDomainMessage);
             RuleFor(u => u.PhoneNumber)
                 .Must(BeStartedWithPlusCharacter)
                 .WithMessage("Phone number must start with a plus (+) character. E.g: +88017********")
@@ -110,6 +112,12 @@ namespace Iam.DomainService.Users
             // have no tenant context rather than treating the password as safe.
             var isExist = await _userRepository.CheckPasswordBlackListedAsync(password);
             return !isExist;
+        }
+
+        private async Task<bool> NotUseABlackListedDomain(string email, CancellationToken cancellationToken)
+        {
+            var blocked = await _userRepository.GetBlackListedEmailDomainsAsync(EmailDomainRules.DomainCandidates(email));
+            return blocked.Count == 0;
         }
 
         private static bool BeAValidEmail(string email) => UserIdentityRules.IsValidEmail(email);

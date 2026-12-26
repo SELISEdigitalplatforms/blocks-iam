@@ -18,6 +18,12 @@ namespace Iam.DomainService.Services
         Task<IamConfiguration> GetIamConfigurationAsync();
         Task<bool> CheckPasswordBlackListedAsync(string password);
 
+        /// <summary>
+        /// The given domains that are on the global email domain blacklist (root database, key "emailDomain").
+        /// Domains must already be in stored form; see <see cref="Iam.DomainService.Users.EmailDomainRules.DomainCandidates"/>.
+        /// </summary>
+        Task<IReadOnlySet<string>> GetBlackListedEmailDomainsAsync(IReadOnlyCollection<string> domains);
+
         /// <summary>Idempotently ensures the (Key, Value) index on the root blacklist collection.</summary>
         Task EnsureIndexesAsync(CancellationToken ct = default);
         Task<bool> InsertUserKeyMapAsync(UserKeyMap userKeyMap);

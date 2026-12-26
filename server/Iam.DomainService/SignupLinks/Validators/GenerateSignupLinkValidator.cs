@@ -1,18 +1,25 @@
 using FluentValidation;
+using Iam.DomainService.Users;
 
 namespace Iam.DomainService.SignupLinks;
 
 public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkRequest>
 {
-    public GenerateSignupLinkValidator()
+    private readonly IUserRepository _userRepository;
+
+    public GenerateSignupLinkValidator(IUserRepository userRepository)
     {
+        _userRepository = userRepository;
+
         RuleFor(x => x.ConfigurationId)
             .NotEmpty().WithMessage("ConfigurationId is required");
 
         RuleFor(x => x.Email)
             .Cascade(CascadeMode.Stop)
             .NotEmpty().WithMessage("Email is required")
-            .EmailAddress().WithMessage("Email is not valid");
+            .EmailAddress().WithMessage("Email is not valid")
+            // Refused when the link is made, so no link is ever sent to a disposable address.
+            .MustAsync(NotUseABlackListedDomain).WithMessage(EmailDomainRules.BlockedDomainMessage);
 
         RuleFor(x => x.FirstName)
             .Cascade(CascadeMode.Stop)
@@ -45,5 +52,11 @@ public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkR
                 SignupLinkConfigurationValidation.MaxLifetimeMinutes)
             .When(x => x.ExpiresInMinutes.HasValue)
             .WithMessage("Must be between 5 and 10080");
+    }
+
+    private async Task<bool> NotUseABlackListedDomain(string email, CancellationToken cancellationToken)
+    {
+        var blocked = await _userRepository.GetBlackListedEmailDomainsAsync(EmailDomainRules.DomainCandidates(email));
+        return blocked.Count == 0;
     }
 }

@@ -38,7 +38,14 @@ namespace Iam.DomainService.Batch
         IReadOnlyDictionary<string, IReadOnlySet<string>> LiveRoles,
         IReadOnlyDictionary<string, User> UsersByEmail,
         BatchCaller Caller,
-        string DefaultLanguage = LanguageDefaults.Fallback);
+        string DefaultLanguage = LanguageDefaults.Fallback,
+        IReadOnlySet<string>? BlackListedEmailDomains = null)
+    {
+        /// <summary>True when the email's domain, or a parent of it, is on the email domain blacklist.</summary>
+        public bool IsEmailDomainBlackListed(string? email) =>
+            BlackListedEmailDomains is { Count: > 0 }
+            && EmailDomainRules.DomainCandidates(email).Any(BlackListedEmailDomains.Contains);
+    }
 
     public enum BatchItemOutcome
     {
@@ -116,6 +123,12 @@ namespace Iam.DomainService.Batch
         {
             var data = item.Data;
             preload.UsersByEmail.TryGetValue(data.Email ?? string.Empty, out var existing);
+
+            // Only a new account is refused: an existing user keeps working and can still get new access.
+            if (existing is null && preload.IsEmailDomainBlackListed(data.Email))
+            {
+                return Failed(item, [BatchErrorCodes.Error(BatchRequestValidator.EmailField, BatchErrorCodes.EmailDomainNotAllowed)]);
+            }
 
             var errors = new List<BatchItemError>();
             var memberships = ResolveMemberships(data, existing, preload, errors);

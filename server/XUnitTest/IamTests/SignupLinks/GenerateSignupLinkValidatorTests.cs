@@ -1,11 +1,15 @@
 using FluentAssertions;
 using Iam.DomainService.SignupLinks;
+using Iam.DomainService.Users;
+using Moq;
+using XUnitTest.IamTests.Users;
 
 namespace XUnitTest.IamTests.SignupLinks;
 
 public class GenerateSignupLinkValidatorTests
 {
-    private readonly GenerateSignupLinkValidator _sut = new();
+    private readonly GenerateSignupLinkValidator _sut =
+        new(new Mock<IUserRepository>().WithBlackListedDomains("mailinator.com").Object);
 
     private static GenerateSignupLinkRequest Valid(Action<GenerateSignupLinkRequest>? tweak = null)
     {
@@ -34,6 +38,14 @@ public class GenerateSignupLinkValidatorTests
         var result = await _sut.ValidateAsync(Valid(r => r.Email = "not-an-email"));
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.PropertyName == "Email");
+    }
+
+    [Fact]
+    public async Task RejectsBlackListedEmailDomain()
+    {
+        // Refused at generation, so no signup link is ever sent to a disposable address.
+        var result = await _sut.ValidateAsync(Valid(r => r.Email = "user@mailinator.com"));
+        result.Errors.Should().ContainSingle(e => e.PropertyName == "Email" && e.ErrorMessage == EmailDomainRules.BlockedDomainMessage);
     }
 
     [Fact]

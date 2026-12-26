@@ -58,6 +58,7 @@ namespace XUnitTest.IamTests.Users
                 .ReturnsAsync(new Organization { ItemId = Org, Name = "Org X" });
             _userRepo.Setup(r => r.UpdateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
             _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
+            _userRepo.WithBlackListedDomains();
 
             _actions.Setup(a => a.PublishAsync(It.IsAny<string>(), It.IsAny<object?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
                 .Callback<string, object?, string?, CancellationToken>((name, data, org, _) =>

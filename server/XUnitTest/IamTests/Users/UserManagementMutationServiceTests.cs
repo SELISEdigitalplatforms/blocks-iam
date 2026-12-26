@@ -51,6 +51,7 @@ namespace XUnitTest.IamTests.Users
             _iam.Setup(i => i.HashPassword(It.IsAny<string>(), It.IsAny<string>())).Returns((string p, string s) => "hash:" + p);
             _resourceRepo.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration());
             _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
+            _userRepo.WithBlackListedDomains();
             _userRepo.Setup(r => r.UpdateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
         }
 
@@ -1126,6 +1127,21 @@ namespace XUnitTest.IamTests.Users
             _userRepo.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
             existing.OrganizationIds.Should().BeEquivalentTo(new[] { "org-1", "org-2" });
             existing.Roles["org-2"].Should().BeEquivalentTo(new[] { "member" });
+        }
+
+        [Fact]
+        public async Task CreateUserByEmail_BlackListedDomain_CreatesNoAccount()
+        {
+            _userRepo.WithBlackListedDomains("mailinator.com");
+
+            var ok = await Create().CreateUserByEmailAsync(new CreateUserByEmailEvent
+            {
+                Email = "invited@mailinator.com", EventType = "AccountActivation", EventQueue = "q", OrganizationId = "default"
+            });
+
+            ok.Should().BeFalse();
+            _userRepo.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+            _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()), Times.Never);
         }
 
         // ---------- CreateUserFromSsoAsync ----------

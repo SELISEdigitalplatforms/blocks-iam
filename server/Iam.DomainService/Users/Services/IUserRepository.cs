@@ -10,6 +10,7 @@ namespace Iam.DomainService.Users
     {
         Task<User> GetUserByUserNameOrgIdAsync(string userName, string organizatoinId = "");
         Task<bool> CheckPasswordBlackListedAsync(string password);
+        Task<IReadOnlySet<string>> GetBlackListedEmailDomainsAsync(IReadOnlyCollection<string> domains);
         Task<User> GetUserByEmailAsync(string email);
         Task<bool> CreateUserAsync(User user);
         Task<User> GetUserByIdAsync(string itemId);

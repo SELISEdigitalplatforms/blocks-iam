@@ -7,6 +7,7 @@ using Iam.DomainService.Dtos;
 using Iam.DomainService.Notifications;
 using Iam.DomainService.Users;
 using Moq;
+using XUnitTest.IamTests.Users;
 using XUnitTest.TestSupport;
 using static XUnitTest.IamTests.Batch.BatchHarness;
 
@@ -174,6 +175,32 @@ namespace XUnitTest.IamTests.Batch
             _h.WrittenActivities.Should().BeEmpty();
             Job.Summary.Updated.Should().Be(1);
             Job.Mail.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task NewUser_BlackListedEmailDomain_FailsAlone_OthersAreCreated()
+        {
+            _h.Users.WithBlackListedDomains("mailinator.com");
+            var blocked = Item(0, "a@inbox.mailinator.com", Membership(OrgA, ["viewer"]));
+
+            await _h.ProcessAsync(_h.QueueJob("job-1", blocked, Item(1, "ok@example.com", Membership(OrgA, ["viewer"]))));
+
+            Job.Failures.Should().ContainSingle().Which.Errors
+                .Should().ContainSingle(e => e.Field == "email" && e.Code == BatchErrorCodes.EmailDomainNotAllowed);
+            SingleWrite().Inserts.Should().ContainSingle(u => u.Email == "ok@example.com");
+        }
+
+        [Fact]
+        public async Task ExistingUser_BlackListedEmailDomain_StillGetsNewAccess()
+        {
+            // The list only stops new accounts; a user created before the domain was listed keeps working.
+            _h.Users.WithBlackListedDomains("mailinator.com");
+            _h.WithStoredUser("u1", "b@mailinator.com", new() { [OrgA] = ["viewer"] });
+
+            await _h.ProcessAsync(_h.QueueJob("job-1", Item(0, "b@mailinator.com", Membership(OrgA, ["viewer"]), Membership(OrgB, ["editor"]))));
+
+            Job.Failures.Should().BeEmpty();
+            SingleWrite().Updates.Should().ContainSingle(u => u.UserId == "u1");
         }
 
         [Fact]

@@ -1,6 +1,9 @@
 using FluentAssertions;
 using FluentValidation;
 using Iam.DomainService.SignupLinks;
+using Iam.DomainService.Users;
+using Moq;
+using XUnitTest.IamTests.Users;
 using Blocks.Genesis.Entities.Iam;
 
 namespace XUnitTest.IamTests.SignupLinks;
@@ -14,7 +17,8 @@ public class SignupLinkEmbeddedModeTests
 {
     private static readonly CreateSignupLinkConfigurationValidator CreateValidator = new();
     private static readonly UpdateSignupLinkConfigurationValidator UpdateValidator = new();
-    private static readonly GenerateSignupLinkValidator GenerateValidator = new();
+    private static readonly GenerateSignupLinkValidator GenerateValidator =
+        new(new Mock<IUserRepository>().WithBlackListedDomains().Object);
 
     private static CreateSignupLinkConfigurationRequest Oidc() => new()
     {
@@ -138,6 +142,10 @@ public class SignupLinkEmbeddedModeTests
 
     // ---------- generation: the override moves as a pair ----------
 
+    // The generate validator has an async rule (email domain blacklist), so it is run async.
+    private static async Task<string[]> GenerateErrors(GenerateSignupLinkRequest request) =>
+        (await GenerateValidator.ValidateAsync(request)).Errors.Select(e => e.ErrorMessage).ToArray();
+
     private static GenerateSignupLinkRequest Generate() => new()
     {
         ConfigurationId = "cfg-1",
@@ -147,37 +155,37 @@ public class SignupLinkEmbeddedModeTests
     };
 
     [Fact]
-    public void Generate_NeitherOverrideSupplied_IsAccepted()
+    public async Task Generate_NeitherOverrideSupplied_IsAccepted()
     {
-        Errors(GenerateValidator, Generate()).Should().BeEmpty();
+        (await GenerateErrors(Generate())).Should().BeEmpty();
     }
 
     [Fact]
-    public void Generate_BothOverridesSupplied_IsAccepted()
+    public async Task Generate_BothOverridesSupplied_IsAccepted()
     {
         var request = Generate();
         request.ClientId = "partner-web";
         request.RedirectUri = "https://partner.example.com/cb";
-        Errors(GenerateValidator, request).Should().BeEmpty();
+        (await GenerateErrors(request)).Should().BeEmpty();
     }
 
     [Fact]
-    public void Generate_OnlyRedirectSupplied_IsRejected()
+    public async Task Generate_OnlyRedirectSupplied_IsRejected()
     {
         // A redirect URI is meaningful only against a client. Resolving them independently
         // would check a payload redirect against a configuration client it never belonged to.
         var request = Generate();
         request.RedirectUri = "https://partner.example.com/cb";
-        Errors(GenerateValidator, request)
+        (await GenerateErrors(request))
             .Should().Contain("Supply clientId and redirectUri together, or neither");
     }
 
     [Fact]
-    public void Generate_OnlyClientSupplied_IsRejected()
+    public async Task Generate_OnlyClientSupplied_IsRejected()
     {
         var request = Generate();
         request.ClientId = "partner-web";
-        Errors(GenerateValidator, request)
+        (await GenerateErrors(request))
             .Should().Contain("Supply clientId and redirectUri together, or neither");
     }
 }

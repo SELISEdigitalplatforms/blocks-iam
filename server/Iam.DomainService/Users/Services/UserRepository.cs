@@ -27,6 +27,11 @@ namespace Iam.DomainService.Users
             return await _identityAccessManagementRepository.CheckPasswordBlackListedAsync(password);
         }
 
+        public async Task<IReadOnlySet<string>> GetBlackListedEmailDomainsAsync(IReadOnlyCollection<string> domains)
+        {
+            return await _identityAccessManagementRepository.GetBlackListedEmailDomainsAsync(domains);
+        }
+
         public async Task<bool> CreateUserAsync(User user)
         {
             NormalizeUserIdentity(user);
