@@ -20,6 +20,7 @@ namespace Authentication.DomainService.Authentication
         Task<LogoutResponse> LogoutUser(string refreshToken, HttpRequest httpRequest);
         Task<LogoutResponse> LogoutAll(HttpRequest httpRequest);
         Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest);
+        Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest, string? explicitRefreshToken);
         Task<LogoutFlowResult> ExecuteLogoutAsync(LogoutRequest request, HttpContext httpContext);
         string CookieToken(HttpRequest request);
         bool DeleteCookie(HttpRequest request);
