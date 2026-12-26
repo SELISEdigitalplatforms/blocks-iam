@@ -768,8 +768,11 @@ namespace XUnitTest.Auth.Oidc
 
             var result = await Create().RotateAsync(MakeRequest(FormWithToken()));
 
+            // Also the refusal for a row that is neither accepted nor an owner's (SPEC38 C2): the same
+            // body as a refused start, and no token.
             var obj = result.Should().BeOfType<ObjectResult>().Subject;
             obj.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            obj.Value.Should().BeEquivalentTo(new { error = "forbidden", error_description = "Target tenant is not shared with the requesting user" });
             VerifyNothingWasMinted();
         }
 
