@@ -301,6 +301,84 @@ public sealed class MemberAccessAdoptionTests : IAsyncDisposable
         _members.Verify(m => m.GetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // ---------- leaving an environment the session has lost ----------
+
+    public static TheoryData<string, string> ExitEndpoints => new()
+    {
+        { "GET", "/api/auth/me" },
+        { "POST", "/api/auth/impersonation/status" },
+        { "POST", "/api/auth/impersonation/stop" },
+        { "POST", "/api/auth/logout" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ExitEndpoints))]
+    public async Task In_Enforce_a_person_removed_from_the_environment_can_still_leave_and_sign_out(string method, string path)
+    {
+        var client = await StartAsync(MemberMode.Enforce, EnvironmentSession(), MemberAccess.NotMember);
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        Refusals().Should().BeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(ExitEndpoints))]
+    public async Task A_person_whose_environment_was_deleted_can_still_leave_and_sign_out(string method, string path)
+    {
+        foreach (var mode in new[] { MemberMode.Off, MemberMode.Enforce })
+        {
+            var client = await StartAsync(mode, DeletedEnvironmentSession(), MemberAccess.NotMember);
+
+            var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path));
+
+            response.StatusCode.Should().Be(HttpStatusCode.NoContent, "mode {0}", mode);
+            await _app!.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/iam/me")]
+    [InlineData("POST", "/api/auth/switch-org")]
+    [InlineData("POST", "/api/iam/users")]
+    [InlineData("POST", "/api/iam/users/create")]
+    public async Task In_Enforce_nothing_else_opens_for_a_person_removed_from_the_environment(string method, string path)
+    {
+        var client = await StartAsync(MemberMode.Enforce, EnvironmentSession(), MemberAccess.NotMember);
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _endpointRuns.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("/api/auth/switch-org")]
+    [InlineData("/api/iam/users")]
+    [InlineData("/api/iam/users/create")]
+    public async Task Nothing_else_opens_for_a_person_whose_environment_was_deleted(string path)
+    {
+        var client = await StartAsync(MemberMode.Off, DeletedEnvironmentSession(), MemberAccess.NotMember);
+
+        var response = await client.PostAsync(path, content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("Root_Tenant_Token_Not_Allowed");
+        _endpointRuns.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Leaving_stays_closed_to_a_console_users_own_root_token()
+    {
+        var client = await StartAsync(MemberMode.Enforce, Context(RootTenant, RootTenant, Member, impersonated: false), Grants());
+
+        var response = await client.PostAsync("/api/auth/impersonation/stop", content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _endpointRuns.Should().Be(0);
+    }
+
     [Fact]
     public async Task Example8_H3_with_the_mode_off_nothing_is_read_and_nothing_is_logged()
     {
@@ -396,6 +474,9 @@ public sealed class MemberAccessAdoptionTests : IAsyncDisposable
 
     // A console user inside the environment: the environment's token, the root tenant as the request tenant.
     private static BlocksContext EnvironmentSession() => Context(Environment, RootTenant, Member, impersonated: true);
+
+    // The same session after the environment was deleted: the tenant lookup no longer finds it.
+    private static BlocksContext DeletedEnvironmentSession() => Context("t-deleted", RootTenant, Member, impersonated: true);
 
     private static BlocksContext Context(string tenantId, string requestTenantId, string? userId, bool impersonated) =>
         BlocksContext.Create(

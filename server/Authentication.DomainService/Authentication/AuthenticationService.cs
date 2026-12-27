@@ -1269,7 +1269,7 @@ namespace Authentication.DomainService.Authentication
             };
 
             var grantedScopes = GetGrantedScopes(principal);
-            var user = await _authenticationRepository.GetUserByIdAsync(sub);
+            var user = IsEnvironmentGone() ? null : await _authenticationRepository.GetUserByIdAsync(sub);
 
             if (HasScope(grantedScopes, "profile"))
             {
@@ -1305,6 +1305,13 @@ namespace Authentication.DomainService.Authentication
 
             return (true, userInfo);
         }
+
+        /// <summary>
+        /// The caller is inside an environment that was deleted: there is no user store left to read. The console still
+        /// has to learn who is signed in, or it cannot offer to leave the environment.
+        /// </summary>
+        private bool IsEnvironmentGone() =>
+            BlocksContext.GetContext() is { Impersonated: true } context && _tenants.GetTenantByID(context.TenantId) is null;
 
         public async Task<Dictionary<string, object>?> BuildStandardOidcUserInfoAsync(ClaimsPrincipal principal)
         {
