@@ -1921,6 +1921,7 @@ namespace Iam.DomainService.Users
             if (ValidatePermissionCount(permissions) != null)
             {
                 _logger.LogInformation("User creation end -- Permission Count Error -- CreateUserByEmail");
+                await ReportCreateUserByEmailRefusedAsync(@event, "too_many_permissions");
                 return false;
             }
 
@@ -1965,6 +1966,7 @@ namespace Iam.DomainService.Users
             catch (ValidationException)
             {
                 _logger.LogInformation("User creation end -- Signup Policy Validation Error -- CreateUserByEmail");
+                await ReportCreateUserByEmailRefusedAsync(@event, "signup_policy_not_met");
                 return false;
             }
 
@@ -2001,6 +2003,30 @@ namespace Iam.DomainService.Users
                 TenantId = @event.TenantId,
                 ForceInvitation = @event.ForceInvitation,
                 KeyExpiresAtUtc = keyExpiresAtUtc,
+                Success = true,
+                RequestedByUserId = @event.RequestedByUserId,
+            });
+        }
+
+        /// <summary>Answers a refused request, only when its sender asked for refusals.</summary>
+        private async Task ReportCreateUserByEmailRefusedAsync(CreateUserByEmailEvent @event, string failureReason)
+        {
+            if (!@event.ReportFailure)
+            {
+                return;
+            }
+
+            await _identityAccessManagementService.SendToQueueAsync(@event.EventQueue, new CreateUserByEmailPostEvent
+            {
+                Key = string.Empty,
+                UserId = string.Empty,
+                EventType = @event.EventType,
+                TenantId = @event.TenantId,
+                ForceInvitation = @event.ForceInvitation,
+                Success = false,
+                FailureReason = failureReason,
+                Email = @event.Email,
+                RequestedByUserId = @event.RequestedByUserId,
             });
         }
 
