@@ -1141,6 +1141,51 @@ namespace XUnitTest.Auth
             info.Should().BeEmpty();
         }
 
+        // The console asks who is signed in on every page load. Inside a deleted environment there is no user store left
+        // to read, and a failure here would look like a sign-out.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task BuildOidcUserInfo_InsideAnEnvironment_ReadsTheUserOnlyWhileTheEnvironmentExists(bool exists)
+        {
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: "environment-1", roles: null, userId: "user-9", impersonated: true,
+                isAuthenticated: true, requestUri: "https://test", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null,
+                userName: null, phoneNumber: null, displayName: null, oauthToken: null,
+                originalTenantId: TenantId, impersonationSessionId: "imp-1", applicationDomain: "test"));
+            var environment = new Tenant
+            {
+                TenantId = "environment-1",
+                DbConnectionString = string.Empty,
+                JwtTokenParameters = new JwtTokenParameters { PrivateCertificatePassword = string.Empty, IssueDate = DateTime.UtcNow },
+            };
+            _tenants.Setup(t => t.GetTenantByID("environment-1")).Returns(exists ? environment : null);
+            var user = _repo.Setup(r => r.GetUserByIdAsync("user-9"));
+            if (exists)
+            {
+                user.ReturnsAsync(new User { ItemId = "user-9", Email = "jane@x.com" });
+            }
+            else
+            {
+                user.ThrowsAsync(new InvalidOperationException("Could not initialize database for tenant 'environment-1'"));
+            }
+
+            var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [
+                new System.Security.Claims.Claim("sub", "user-9"),
+                new System.Security.Claims.Claim("scope", "openid profile email"),
+                new System.Security.Claims.Claim(BlocksContext.TENANT_ID_CLAIM, "environment-1"),
+            ]));
+
+            var (isValid, info) = await Create().BuildOidcUserInfoAsync(principal);
+
+            isValid.Should().BeTrue();
+            info["sub"].Should().Be("user-9");
+            info[BlocksContext.TENANT_ID_CLAIM].Should().Be("environment-1");
+            info.ContainsKey("email").Should().Be(exists);
+        }
+
         [Fact]
         public async Task BuildOidcUserInfo_WithSubAndProfileScope_ReturnsUserInfo()
         {

@@ -1269,7 +1269,7 @@ namespace Authentication.DomainService.Authentication
             };
 
             var grantedScopes = GetGrantedScopes(principal);
-            var user = await _authenticationRepository.GetUserByIdAsync(sub);
+            var user = IsEnvironmentGone() ? null : await _authenticationRepository.GetUserByIdAsync(sub);
 
             if (HasScope(grantedScopes, "profile"))
             {
@@ -1305,6 +1305,13 @@ namespace Authentication.DomainService.Authentication
 
             return (true, userInfo);
         }
+
+        /// <summary>
+        /// The caller is inside an environment that was deleted: there is no user store left to read. The console still
+        /// has to learn who is signed in, or it cannot offer to leave the environment.
+        /// </summary>
+        private bool IsEnvironmentGone() =>
+            BlocksContext.GetContext() is { Impersonated: true } context && _tenants.GetTenantByID(context.TenantId) is null;
 
         public async Task<Dictionary<string, object>?> BuildStandardOidcUserInfoAsync(ClaimsPrincipal principal)
         {
@@ -1752,9 +1759,15 @@ namespace Authentication.DomainService.Authentication
             try
             {
                 var collection = _authenticationRepository.GetCollectionByName<BsonDocument>("ProjectPeoples");
+                // A row alone is an invitation, not membership: it counts once the person accepted it or
+                // owns the environment, the same rule blocks-os applies to the console's project list.
+                // Only the boolean true matches, so a missing flag or any other value reads as false.
                 var filter = Builders<BsonDocument>.Filter.And(
                     Builders<BsonDocument>.Filter.Eq("UserId", userId),
-                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId)
+                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId),
+                    Builders<BsonDocument>.Filter.Or(
+                        Builders<BsonDocument>.Filter.Eq("IsCreator", true),
+                        Builders<BsonDocument>.Filter.Eq("IsInvitationConfirmed", true))
                 );
 
                 return await collection.Find(filter).Limit(1).AnyAsync();

@@ -111,11 +111,19 @@ No Node process is required on the server at runtime.
 
 Controller route templates omit the `api` segment in code; `GlobalApiRoutePrefixConvention` in `Program.cs` prefixes `api` for all attribute-routed controllers. `/api` is reserved for the HTTP API; the React router redirects mistaken navigations to `/api` back home.
 
+### Member access check (environment sessions)
+
+Genesis's member access check narrows a console user's environment session to the menus and actions the project owner chose for them. It runs right after the root tenant guard and only for environment sessions: a project's own users, anonymous endpoints and the web pages are never checked.
+
+- `MemberAccessMode`: `Off` (default, nothing is read), `Audit` (logs each request `Enforce` would refuse, refuses nothing) or `Enforce`. Set it in the `blocks-secret-iam` key-value document or in appsettings; a `MemberAccessMode` environment variable on the pod wins. An unknown value runs without the check and logs one warning. The appsettings files do not set it.
+- Which action opens which endpoint is stored only in the root key-value store, under `project-feature-guards:blocks-iam`, not in this repository.
+- **A new endpoint needs an entry in that document**: without one, a member with limited access is refused under `Enforce`, and the startup log names the missing entry.
+
 ### Outbound calls to configured URLs
 
-OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`) and back-channel logout call URLs that a tenant user configured. Both connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
+OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
 
-- When a deployment's own discovery document is on an internal address (local development, or a host name that resolves privately inside the cluster), list the exact `host:port` in `OidcDiscovery:AllowedInternalHosts`, for example `OidcDiscovery__AllowedInternalHosts__0=localhost:5000`. The list is empty by default. It opens every path on that host and port, and it does not apply to back-channel logout.
+- When a deployment's own OIDC endpoints are on an internal address (local development, or a host name that resolves privately inside the cluster), list the exact `host:port` in `OidcDiscovery:AllowedInternalHosts`, for example `OidcDiscovery__AllowedInternalHosts__0=localhost:5000`. The list is empty by default. It opens every path on that host and port to discovery and sign-in providers, and it does not apply to back-channel logout.
 - The back-channel logout body's `session_id` is a fingerprint, not the session id: the first 12 hex characters (lowercase) of its SHA-256. A receiver that holds a token's `sid` can compute the same value from it.
 
 ### Email-domain SSO routing

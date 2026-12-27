@@ -71,6 +71,22 @@ namespace XUnitTest.IamTests.Accounts.Validators
             result.Errors.Should().Contain(e => e.ErrorMessage == "Does not meet project's password requirements");
         }
 
+        [Theory]
+        [InlineData("alllowercase123!", false)]
+        [InlineData("ALLUPPERCASE123!", false)]
+        [InlineData("MixedCase123!", true)]
+        public async Task NewPassword_LetterCaseRequirements_AreEnforced(string newPassword, bool expected)
+        {
+            _config.Setup(c => c.GetConfigurationAsync()).ReturnsAsync(new IamConfiguration
+            {
+                PasswordStrengthCheckerRegex = @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_])[A-Za-z\d\W_]{8,30}$"
+            });
+
+            var result = await Create().ValidateAsync(Req(newPw: newPassword));
+
+            result.IsValid.Should().Be(expected);
+        }
+
         [Fact]
         public async Task BlacklistedNewPassword_Fails()
         {
