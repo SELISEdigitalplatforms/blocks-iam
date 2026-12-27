@@ -83,6 +83,33 @@ public sealed class RootTenantGuardAdoptionTests : IAsyncDisposable
         marked.Should().BeEquivalentTo(ConsoleEndpoints);
     }
 
+    /// <summary>
+    /// The endpoints a console session needs to end itself. They answer a session that was removed from its
+    /// environment, or whose environment was deleted, so none of them may read or change the environment's data.
+    /// </summary>
+    private static readonly string[] ExitEndpoints =
+    [
+        "AuthenticationController.ExecuteLogout",
+        "AuthenticationController.GetImpersonationStatus",
+        "AuthenticationController.RetrieveUserInformation",
+        "AuthenticationController.StopImpersonation",
+    ];
+
+    [Fact]
+    public void Exactly_the_exit_endpoints_carry_EnvironmentExitApi()
+    {
+        var controllers = typeof(AuthenticationController).Assembly.GetTypes()
+            .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract)
+            .ToList();
+
+        controllers.Where(c => c.GetCustomAttribute<EnvironmentExitApiAttribute>() != null).Should().BeEmpty();
+        controllers
+            .SelectMany(c => c.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .Where(m => m.GetCustomAttribute<EnvironmentExitApiAttribute>() != null)
+                .Select(m => $"{c.Name}.{m.Name}"))
+            .Should().BeEquivalentTo(ExitEndpoints);
+    }
+
     [Theory]
     [InlineData("GET", "/auth/me")]
     [InlineData("POST", "/auth/impersonate")]
