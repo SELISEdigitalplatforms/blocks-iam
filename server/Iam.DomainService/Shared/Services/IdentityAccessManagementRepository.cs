@@ -14,7 +14,6 @@ namespace Iam.DomainService.Services
         private const string BlackListCollectionName = "BlackListInformations";
         private const string BlackListIndexName = "ix_key_value";
         private const string BlackListPasswordKey = "password";
-        private const string BlackListEmailDomainKey = "emailDomain";
 
         private readonly IBlocksSecret _blocksSecret;
         private readonly ILogger<IdentityAccessManagementRepository> _logger;
@@ -96,25 +95,6 @@ namespace Iam.DomainService.Services
             var result = await collection.CountDocumentsAsync(x => x.Key == BlackListPasswordKey && x.Value == password);
 
             return result > 0;
-        }
-
-        public async Task<IReadOnlySet<string>> GetBlackListedEmailDomainsAsync(IReadOnlyCollection<string> domains)
-        {
-            if (domains.Count == 0)
-            {
-                return new HashSet<string>();
-            }
-
-            // Same contract as the password check: global, and no try/catch, so an outage fails the
-            // request instead of letting a disposable domain through.
-            var filter = Builders<BlackListInformation>.Filter.Eq(x => x.Key, BlackListEmailDomainKey)
-                & Builders<BlackListInformation>.Filter.In(x => x.Value, domains.Distinct(StringComparer.Ordinal));
-            var values = await GetBlackListCollection()
-                .Find(filter)
-                .Project(x => x.Value)
-                .ToListAsync();
-
-            return values.ToHashSet(StringComparer.Ordinal);
         }
 
         public async Task EnsureIndexesAsync(CancellationToken ct = default)
@@ -304,6 +284,19 @@ namespace Iam.DomainService.Services
                     .Set(t => t.LastUpdatedBy, updatedBy)
                     .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
         }
+
+        public async Task<TenantEmailRules?> GetTenantEmailRulesAsync(CancellationToken ct = default)
+        {
+            // No try/catch: a database failure must fail the sign-up, not drop the tenant's only-these-domains rule.
+            return (await _tenantConfigurationStore.ReadForEnforcementAsync(ct))?.EmailRules;
+        }
+
+        public Task<bool> SaveTenantEmailRulesAsync(TenantEmailRules rules, string? updatedBy) =>
+            _tenantConfigurationStore.UpdateAsync(
+                Builders<IamTenantConfiguration>.Update
+                    .Set(t => t.EmailRules, rules)
+                    .Set(t => t.LastUpdatedBy, updatedBy)
+                    .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
 
         public async Task<IamTenantConfiguration> GetTenantConfigurationAsync()
         {

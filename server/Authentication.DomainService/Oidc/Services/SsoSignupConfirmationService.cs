@@ -101,7 +101,10 @@ namespace Authentication.DomainService.Oidc.Services
         ProvisioningFailed,
 
         /// <summary>The email has an account not linked to this identity, and it cannot be proven here.</summary>
-        AccountLinkRequired
+        AccountLinkRequired,
+
+        /// <summary>The tenant's email rules refuse this email.</summary>
+        EmailNotAllowed
     }
 
     public sealed class SsoSignupConfirmationOutcome<T>
@@ -290,6 +293,8 @@ namespace Authentication.DomainService.Oidc.Services
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.SignupDisabled);
                 case SsoProvisioningOutcome.OrganizationUnavailable:
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.OrganizationUnavailable);
+                case SsoProvisioningOutcome.EmailNotAllowed:
+                    return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.EmailNotAllowed);
                 case SsoProvisioningOutcome.LinkRequired when provisioning.User != null && _accountLinks != null:
                     // An account for this email appeared while the person read the page, and it is not linked to this
                     // Microsoft identity: never signed in by the email. The person proves it instead.

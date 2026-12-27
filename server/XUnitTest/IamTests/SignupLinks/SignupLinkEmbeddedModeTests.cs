@@ -18,7 +18,7 @@ public class SignupLinkEmbeddedModeTests
     private static readonly CreateSignupLinkConfigurationValidator CreateValidator = new();
     private static readonly UpdateSignupLinkConfigurationValidator UpdateValidator = new();
     private static readonly GenerateSignupLinkValidator GenerateValidator =
-        new(new Mock<IUserRepository>().WithBlackListedDomains().Object);
+        new(EmailPolicyStub.Blocking().Object);
 
     private static CreateSignupLinkConfigurationRequest Oidc() => new()
     {

@@ -51,7 +51,6 @@ namespace XUnitTest.IamTests.Users
             _iam.Setup(i => i.HashPassword(It.IsAny<string>(), It.IsAny<string>())).Returns((string p, string s) => "hash:" + p);
             _resourceRepo.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration());
             _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
-            _userRepo.WithBlackListedDomains();
             _userRepo.Setup(r => r.UpdateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
         }
 
@@ -74,7 +73,9 @@ namespace XUnitTest.IamTests.Users
         private UserManagementMutationService Create() =>
             new(NullLogger<UserManagementMutationService>.Instance, _createValidator.Object, _updateValidator.Object, _myAccountValidator.Object,
                 _iam.Object, _userRepo.Object, _message.Object, _cache.Object, _tenants.Object, _activity.Object,
-                null, _resourceRepo.Object, null);
+                null, _resourceRepo.Object, null, emailPolicy: _emailPolicy.Object);
+
+        private Mock<IEmailSignupPolicy> _emailPolicy = EmailPolicyStub.Blocking();
 
         private static ValidationResult Invalid(string prop = "Email", string msg = "required") =>
             new(new[] { new ValidationFailure(prop, msg) });
@@ -1130,9 +1131,9 @@ namespace XUnitTest.IamTests.Users
         }
 
         [Fact]
-        public async Task CreateUserByEmail_BlackListedDomain_CreatesNoAccount()
+        public async Task CreateUserByEmail_RefusedEmail_CreatesNoAccount()
         {
-            _userRepo.WithBlackListedDomains("mailinator.com");
+            _emailPolicy = EmailPolicyStub.Blocking("mailinator.com");
 
             var ok = await Create().CreateUserByEmailAsync(new CreateUserByEmailEvent
             {
@@ -1145,6 +1146,22 @@ namespace XUnitTest.IamTests.Users
         }
 
         // ---------- CreateUserFromSsoAsync ----------
+
+        [Fact]
+        public async Task CreateUserFromSso_RefusedByTheTenantsEmailRules_CreatesNoAccount()
+        {
+            _emailPolicy = EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "test.com");
+
+            var result = await Create().CreateUserFromSsoAsync(new CreateUserViaSsoRequest
+            {
+                Email = "sso@test.com", Platform = "google", OrganizationId = "default", ExternalUserId = "ext-1"
+            });
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().ContainKey(UserManagementMutationService.EmailNotAllowedError);
+            _userRepo.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+            _emailPolicy.Verify(p => p.CheckAsync(It.IsAny<IReadOnlyCollection<string>>(), EmailCheckScope.TenantOnly, It.IsAny<CancellationToken>()), Times.Once);
+        }
 
         [Fact]
         public async Task CreateUserFromSso_HappyPath_CreatesUser()

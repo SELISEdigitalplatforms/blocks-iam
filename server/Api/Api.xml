@@ -289,6 +289,9 @@
             so addresses are handled on their own surface (POST bodies — ZAP 10024 / CWE-598).
             </summary>
         </member>
+        <member name="T:Api.Controllers.EmailRulesController">
+            <summary>The tenant's email rules for new accounts: allowed domains and addresses, and only-these-domains.</summary>
+        </member>
         <member name="M:Api.Controllers.IamController.GetRolePermissionChangeImpact(Iam.DomainService.Resources.RolePermissionChangeImpactRequest)">
             <summary>
             Previews what assigning or unassigning the given permissions would do, before the
@@ -690,6 +693,28 @@
         </member>
         <member name="M:Api.Security.ContentSecurityPolicy.Split(System.String)">
             <summary>Space- or comma-separated list, for origins no runtime key describes.</summary>
+        </member>
+        <member name="T:Api.Security.MemberAccessModeSetting">
+            <summary>
+            Lets configuration set the Genesis member access check mode (<c>Off</c>, <c>Audit</c> or <c>Enforce</c>).
+            <para>
+            Genesis reads the mode only from the <c>MemberAccessMode</c> environment variable. This copies
+            <c>MemberAccessMode</c> from configuration (appsettings or the service's key-value store document) into that
+            variable, so the mode can be set per environment there. A variable that is already set wins, so the pod
+            environment stays an override. Call it after the key-value store document is added to configuration and before
+            the app is built; the mode is read once, at startup. With no value anywhere the check stays <c>Off</c>, and an
+            unknown value is copied as it is so Genesis turns it into <c>Off</c> with one warning.
+            </para>
+            </summary>
+        </member>
+        <member name="F:Api.Security.MemberAccessModeSetting.Key">
+            <summary>The configuration key, the same name as the environment variable Genesis reads.</summary>
+        </member>
+        <member name="M:Api.Security.MemberAccessModeSetting.Apply(Microsoft.Extensions.Configuration.IConfiguration,System.Func{System.String,System.String},System.Action{System.String,System.String})">
+            <summary>
+            Copies the configured mode into the environment variable when that variable is not set.
+            Returns the value copied, or <c>null</c> when nothing was copied.
+            </summary>
         </member>
         <member name="T:Api.Security.RequestLogSetup">
             <summary>

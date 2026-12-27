@@ -35,7 +35,8 @@ namespace Iam.DomainService.Batch
         public const string UpdateUserProfilesRequired = "update_user_profiles_required";
         public const string GrantNotAllowed = "grant_not_allowed";
         public const string EmailConflict = "email_conflict";
-        public const string EmailDomainNotAllowed = "email_domain_not_allowed";
+        public const string EmailNotAllowed = "email_not_allowed";
+        public const string EmailNotAllowedForTenant = "email_not_allowed_for_tenant";
         public const string WriteFailed = "write_failed";
 
         // Job level (BatchJob.Error).
@@ -68,7 +69,8 @@ namespace Iam.DomainService.Batch
             [OrganizationRequired] = "Organization is required when multi organization is enabled",
             [OrganizationNotSupported] = "Only the default organization can be used when multi organization is disabled",
             [OrganizationNotFound] = "Organization does not exist",
-            [EmailDomainNotAllowed] = Users.EmailDomainRules.BlockedDomainMessage,
+            [EmailNotAllowed] = Users.EmailDomainRules.BlockedEmailMessage,
+            [EmailNotAllowedForTenant] = Users.EmailDomainRules.TenantOnlyDomainsMessage,
             [OrganizationDisabled] = "Organization is disabled",
             [OrganizationNotAllowed] = "Other org user can not add/update",
             [RoleNotFound] = "Role does not exist in the organization",

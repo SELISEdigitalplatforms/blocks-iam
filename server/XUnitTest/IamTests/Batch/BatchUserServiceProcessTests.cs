@@ -178,23 +178,34 @@ namespace XUnitTest.IamTests.Batch
         }
 
         [Fact]
-        public async Task NewUser_BlackListedEmailDomain_FailsAlone_OthersAreCreated()
+        public async Task NewUser_RefusedEmail_FailsAlone_OthersAreCreated()
         {
-            _h.Users.WithBlackListedDomains("mailinator.com");
+            _h.EmailPolicy = EmailPolicyStub.Blocking("mailinator.com");
             var blocked = Item(0, "a@inbox.mailinator.com", Membership(OrgA, ["viewer"]));
 
             await _h.ProcessAsync(_h.QueueJob("job-1", blocked, Item(1, "ok@example.com", Membership(OrgA, ["viewer"]))));
 
             Job.Failures.Should().ContainSingle().Which.Errors
-                .Should().ContainSingle(e => e.Field == "email" && e.Code == BatchErrorCodes.EmailDomainNotAllowed);
+                .Should().ContainSingle(e => e.Field == "email" && e.Code == BatchErrorCodes.EmailNotAllowed);
             SingleWrite().Inserts.Should().ContainSingle(u => u.Email == "ok@example.com");
         }
 
         [Fact]
-        public async Task ExistingUser_BlackListedEmailDomain_StillGetsNewAccess()
+        public async Task NewUser_OutsideTheTenantsDomains_FailsWithTheTenantCode()
+        {
+            _h.EmailPolicy = EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "gmail.com");
+
+            await _h.ProcessAsync(_h.QueueJob("job-1", Item(0, "a@gmail.com", Membership(OrgA, ["viewer"]))));
+
+            Job.Failures.Should().ContainSingle().Which.Errors
+                .Should().ContainSingle(e => e.Field == "email" && e.Code == BatchErrorCodes.EmailNotAllowedForTenant);
+        }
+
+        [Fact]
+        public async Task ExistingUser_RefusedEmail_StillGetsNewAccess()
         {
             // The list only stops new accounts; a user created before the domain was listed keeps working.
-            _h.Users.WithBlackListedDomains("mailinator.com");
+            _h.EmailPolicy = EmailPolicyStub.Blocking("mailinator.com");
             _h.WithStoredUser("u1", "b@mailinator.com", new() { [OrgA] = ["viewer"] });
 
             await _h.ProcessAsync(_h.QueueJob("job-1", Item(0, "b@mailinator.com", Membership(OrgA, ["viewer"]), Membership(OrgB, ["editor"]))));

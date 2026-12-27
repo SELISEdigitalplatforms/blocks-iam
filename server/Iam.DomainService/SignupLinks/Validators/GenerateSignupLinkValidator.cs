@@ -5,11 +5,11 @@ namespace Iam.DomainService.SignupLinks;
 
 public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkRequest>
 {
-    private readonly IUserRepository _userRepository;
+    private readonly IEmailSignupPolicy _emailPolicy;
 
-    public GenerateSignupLinkValidator(IUserRepository userRepository)
+    public GenerateSignupLinkValidator(IEmailSignupPolicy emailPolicy)
     {
-        _userRepository = userRepository;
+        _emailPolicy = emailPolicy;
 
         RuleFor(x => x.ConfigurationId)
             .NotEmpty().WithMessage("ConfigurationId is required");
@@ -18,8 +18,8 @@ public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkR
             .Cascade(CascadeMode.Stop)
             .NotEmpty().WithMessage("Email is required")
             .EmailAddress().WithMessage("Email is not valid")
-            // Refused when the link is made, so no link is ever sent to a disposable address.
-            .MustAsync(NotUseABlackListedDomain).WithMessage(EmailDomainRules.BlockedDomainMessage);
+            // Refused when the link is made, so no link is ever sent to an address the email rules refuse.
+            .CustomAsync(BeAnAllowedEmail);
 
         RuleFor(x => x.FirstName)
             .Cascade(CascadeMode.Stop)
@@ -54,9 +54,12 @@ public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkR
             .WithMessage("Must be between 5 and 10080");
     }
 
-    private async Task<bool> NotUseABlackListedDomain(string email, CancellationToken cancellationToken)
+    private async Task BeAnAllowedEmail(string email, ValidationContext<GenerateSignupLinkRequest> context, CancellationToken cancellationToken)
     {
-        var blocked = await _userRepository.GetBlackListedEmailDomainsAsync(EmailDomainRules.DomainCandidates(email));
-        return blocked.Count == 0;
+        var decision = await _emailPolicy.CheckAsync(email, EmailCheckScope.Full, cancellationToken);
+        if (!decision.IsAllowed)
+        {
+            context.AddFailure(nameof(GenerateSignupLinkRequest.Email), decision.Message!);
+        }
     }
 }

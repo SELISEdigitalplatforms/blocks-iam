@@ -19,10 +19,13 @@ namespace Iam.DomainService.Services
         Task<bool> CheckPasswordBlackListedAsync(string password);
 
         /// <summary>
-        /// The given domains that are on the global email domain blacklist (root database, key "emailDomain").
-        /// Domains must already be in stored form; see <see cref="Iam.DomainService.Users.EmailDomainRules.DomainCandidates"/>.
+        /// The context tenant's email rules, read without the caller's data access scope (the server enforces them on
+        /// the caller). Null when the tenant has none. Throws when the database fails: the sign-up must fail then.
         /// </summary>
-        Task<IReadOnlySet<string>> GetBlackListedEmailDomainsAsync(IReadOnlyCollection<string> domains);
+        Task<TenantEmailRules?> GetTenantEmailRulesAsync(CancellationToken ct = default);
+
+        /// <summary>Replaces the tenant's email rules. False when the data access policy refuses the edit.</summary>
+        Task<bool> SaveTenantEmailRulesAsync(TenantEmailRules rules, string? updatedBy);
 
         /// <summary>Idempotently ensures the (Key, Value) index on the root blacklist collection.</summary>
         Task EnsureIndexesAsync(CancellationToken ct = default);

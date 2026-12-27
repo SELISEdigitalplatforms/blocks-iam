@@ -14,7 +14,7 @@ namespace XUnitTest.IamTests.SignupLinks;
 public class SignupLinkMaxRedemptionsTests
 {
     private static readonly GenerateSignupLinkValidator GenerateValidator =
-        new(new Mock<IUserRepository>().WithBlackListedDomains().Object);
+        new(EmailPolicyStub.Blocking().Object);
 
     // ---------- resolution: payload, then configuration, then single use ----------
 

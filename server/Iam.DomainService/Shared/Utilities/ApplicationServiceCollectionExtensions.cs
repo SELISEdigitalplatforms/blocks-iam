@@ -54,6 +54,7 @@ namespace Iam.DomainService.Utilities
             services.AddSingleton<IBatchMailTemplateRepository, BatchMailTemplateRepository>();
             services.AddSingleton<IBatchMailService, BatchMailService>();
             services.AddAccessGrant();
+            services.AddEmailSignupPolicy();
             services.AddHttpContextAccessor();
 
 

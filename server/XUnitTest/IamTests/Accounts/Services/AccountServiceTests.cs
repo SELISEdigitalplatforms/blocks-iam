@@ -2598,13 +2598,12 @@ namespace XUnitTest.IamTests.Accounts.Services
             userRepository.Setup(r => r.GetUserByEmailAsync(It.IsAny<string>())).ReturnsAsync((User)null!);
             User? stored = null;
             userRepository.Setup(r => r.CreateUserAsync(It.IsAny<User>())).Callback<User>(u => stored = u).ReturnsAsync(true);
-            userRepository.WithBlackListedDomains();
             var messages = new Mock<IMessageClient>();
             messages.Setup(m => m.SendToConsumerAsync(It.IsAny<ConsumerMessage<UserMutationEvent>>())).Returns(Task.CompletedTask);
 
             var realMutation = new UserManagementMutationService(
                 NullLogger<UserManagementMutationService>.Instance,
-                new CreateUserValidator(userRepository.Object, Mock.Of<Iam.DomainService.Configurations.IIamConfigurationRepository>(), _resourceRepositoryMock.Object),
+                new CreateUserValidator(userRepository.Object, Mock.Of<Iam.DomainService.Configurations.IIamConfigurationRepository>(), _resourceRepositoryMock.Object, XUnitTest.IamTests.Users.EmailPolicyStub.Blocking().Object),
                 Mock.Of<IValidator<UpdateUserRequest>>(),
                 Mock.Of<IValidator<UpdateMyAccountRequest>>(),
                 _iamServiceMock.Object,

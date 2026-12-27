@@ -90,6 +90,7 @@ namespace Authentication.DomainService.Utilities
             // Microsoft link needs the email code. An app's own form never asks (it cannot show the page): it links the
             // first identity by email and pins it. Set RequireProof = false to link by email on the hosted pages too.
             serviceCollection.AddSingleton(new SsoAccountLinkSettings { RequireProof = true });
+            serviceCollection.AddSingleton<SsoSignupGates>();
             serviceCollection.AddSingleton<ISsoUserProvisioningService, SsoUserProvisioningService>();
             serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
             serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();
@@ -246,6 +247,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IBatchMailTemplateRepository, BatchMailTemplateRepository>();
             serviceCollection.AddSingleton<IBatchMailService, BatchMailService>();
             serviceCollection.AddAccessGrant();
+            serviceCollection.AddEmailSignupPolicy();
             serviceCollection.AddSingleton<IClientCredentialGrantGuard, ClientCredentialGrantGuard>();
             serviceCollection.AddSingleton<IIamConfigurationRepository, IamConfigurationRepository>();
 

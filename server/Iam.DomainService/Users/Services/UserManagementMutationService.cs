@@ -52,6 +52,7 @@ namespace Iam.DomainService.Users
         private readonly IBuiltInNotificationSender? _notificationSender;
         private readonly IAccessGrantService? _accessGrant;
         private readonly IActionPublisher? _actionPublisher;
+        private readonly IEmailSignupPolicy? _emailPolicy;
         public UserManagementMutationService(
             ILogger<UserManagementMutationService> logger,
             IValidator<CreateUserRequest> createValidator,
@@ -74,10 +75,14 @@ namespace Iam.DomainService.Users
             // no access grant rule runs.
             IAccessGrantService? accessGrant = null,
             // Trailing and optional like the dependencies above; DI always supplies it.
-            IActionPublisher? actionPublisher = null
+            IActionPublisher? actionPublisher = null,
+            // Trailing and optional like the dependencies above; DI always supplies it. Without it the
+            // invite and SSO paths run no email rule (the validator paths still do).
+            IEmailSignupPolicy? emailPolicy = null
         )
         {
             _actionPublisher = actionPublisher;
+            _emailPolicy = emailPolicy;
             _logger = logger;
             _createValidator = createValidator;
             _updateValidator = updateValidator;
@@ -106,6 +111,7 @@ namespace Iam.DomainService.Users
 
         /// <summary>The refusal users/create answers for an email that is already a member of the organization.</summary>
         public const string UserAlreadyMemberError = "user_already_member";
+        public const string EmailNotAllowedError = "email_not_allowed";
 
         private async Task<BaseMutationResponse> CreateUserCoreAsync(CreateUserRequest command, bool refuseExistingMember)
         {
@@ -1947,11 +1953,10 @@ namespace Iam.DomainService.Users
                 return true;
             }
 
-            // The event carries no validator, so the blacklist is checked here before a new account is made.
-            var blockedDomains = await _userRepository.GetBlackListedEmailDomainsAsync(EmailDomainRules.DomainCandidates(email));
-            if (blockedDomains.Count > 0)
+            // The event carries no validator, so the email rules are checked here before a new account is made.
+            if (!await IsEmailAllowedAsync(email, EmailCheckScope.Full))
             {
-                _logger.LogInformation("User creation end -- Email domain not allowed -- CreateUserByEmail");
+                _logger.LogInformation("User creation end -- Email not allowed -- CreateUserByEmail");
                 return false;
             }
 
@@ -2090,6 +2095,17 @@ namespace Iam.DomainService.Users
                 };
             }
 
+            // SSO: the provider checked the mailbox, so only the tenant's own email rules apply.
+            if (!await IsEmailAllowedAsync(command.Email, EmailCheckScope.TenantOnly))
+            {
+                _logger.LogInformation("User creation end -- Email not allowed by the tenant's email rules -- SSO");
+                return new BaseMutationResponse
+                {
+                    IsSuccess = false,
+                    Errors = new Dictionary<string, string> { { EmailNotAllowedError, EmailDomainRules.TenantOnlyDomainsMessage } }
+                };
+            }
+
             var ssoUser = await SaveSsoUserAsync(command);
             var itemId = ssoUser.ItemId;
 
@@ -2127,6 +2143,11 @@ namespace Iam.DomainService.Users
                 ItemId = itemId
             };
         }
+
+        private async Task<bool> IsEmailAllowedAsync(string? email, EmailCheckScope scope) =>
+            _emailPolicy is null
+            || string.IsNullOrWhiteSpace(email)
+            || (await _emailPolicy.CheckAsync(email, scope)).IsAllowed;
 
         public async Task<string> ProcessSsoUserAsync(CreateUserViaSsoRequest command) =>
             (await SaveSsoUserAsync(command)).ItemId;

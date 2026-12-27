@@ -212,6 +212,9 @@ namespace XUnitTest.IamTests.Batch
         public Mock<IResourceRepository> Resources { get; } = new();
         public Mock<IUserManagementMutationService> Mutations { get; } = new();
         public Mock<IUserActivityRepository> Activities { get; } = new();
+
+        /// <summary>The email check; allows everything unless a test swaps it.</summary>
+        public Mock<IEmailSignupPolicy> EmailPolicy { get; set; } = XUnitTest.IamTests.Users.EmailPolicyStub.Blocking();
         public List<UserActivity> WrittenActivities { get; } = [];
         public Mock<IMessageClient> Messages { get; } = new();
         public Mock<IBuiltInNotificationSender> Notifications { get; } = new();
@@ -239,7 +242,6 @@ namespace XUnitTest.IamTests.Batch
 
             Users.Setup(u => u.GetUsersByEmailsAsync(It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync((IReadOnlyCollection<string> emails) => StoredUsers.Where(u => emails.Contains(u.Email)).ToList());
-            Users.WithBlackListedDomains();
             Users.Setup(u => u.GetUsersByIdsAsync(It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync((IReadOnlyCollection<string> ids) => StoredUsers.Where(u => ids.Contains(u.ItemId)).ToList());
             Users.Setup(u => u.BulkWriteUsersAsync(It.IsAny<IReadOnlyList<User>>(), It.IsAny<IReadOnlyList<UserBulkUpdate>>()))
@@ -299,7 +301,7 @@ namespace XUnitTest.IamTests.Batch
         public int Delays { get; private set; }
 
         public BatchUserService Service() =>
-            new(Jobs, new BatchUserStores(Users.Object, Resources.Object, Activities.Object), Kit.Service(), Mutations.Object, Messages.Object, Logger, Notifications.Object)
+            new(Jobs, new BatchUserStores(Users.Object, Resources.Object, Activities.Object, EmailPolicy.Object), Kit.Service(), Mutations.Object, Messages.Object, Logger, Notifications.Object)
             {
                 UtcNow = () => Now,
                 Delay = interval =>

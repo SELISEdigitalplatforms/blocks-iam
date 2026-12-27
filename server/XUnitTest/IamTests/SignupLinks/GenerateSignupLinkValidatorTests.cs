@@ -9,7 +9,7 @@ namespace XUnitTest.IamTests.SignupLinks;
 public class GenerateSignupLinkValidatorTests
 {
     private readonly GenerateSignupLinkValidator _sut =
-        new(new Mock<IUserRepository>().WithBlackListedDomains("mailinator.com").Object);
+        new(EmailPolicyStub.Blocking("mailinator.com").Object);
 
     private static GenerateSignupLinkRequest Valid(Action<GenerateSignupLinkRequest>? tweak = null)
     {
@@ -45,7 +45,7 @@ public class GenerateSignupLinkValidatorTests
     {
         // Refused at generation, so no signup link is ever sent to a disposable address.
         var result = await _sut.ValidateAsync(Valid(r => r.Email = "user@mailinator.com"));
-        result.Errors.Should().ContainSingle(e => e.PropertyName == "Email" && e.ErrorMessage == EmailDomainRules.BlockedDomainMessage);
+        result.Errors.Should().ContainSingle(e => e.PropertyName == "Email" && e.ErrorMessage == EmailDomainRules.BlockedEmailMessage);
     }
 
     [Fact]

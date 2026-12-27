@@ -1,3 +1,4 @@
+using Iam.DomainService.Users;
 using Blocks.Genesis;
 using Authentication.DomainService.OAuth.ResponseModel;
 using Authentication.DomainService.OAuth.Services;
@@ -65,6 +66,16 @@ namespace Authentication.DomainService.OAuth
 
             // An app's own form cannot show "Confirm it's you": the first Microsoft link is made by email and pinned.
             var result = await _ssoUserProvisioningService.ResolveOrProvisionEmbeddedAsync(externalUser, stateInfo.Provider);
+
+            if (result.Outcome == SsoProvisioningOutcome.EmailNotAllowed)
+            {
+                return new SocialUserResolution(null, string.Empty, new TokenResponse
+                {
+                    Error = UserManagementMutationService.EmailNotAllowedError,
+                    ErrorDescription = EmailDomainRules.TenantOnlyDomainsMessage,
+                    StatusCode = 403
+                });
+            }
 
             if (result.Outcome == SsoProvisioningOutcome.OrganizationUnavailable)
             {

@@ -32,8 +32,10 @@ namespace XUnitTest.Auth.Shared
             _resourceMutation.Object,
             _resourceRepository.Object,
             // The real shared resolver, so placement is exercised exactly as the email sign-up sees it.
-            new SignupOrganizationResolver(_resourceRepository.Object),
+            new SsoSignupGates(new SignupOrganizationResolver(_resourceRepository.Object), _emailPolicy.Object),
             _links.Object);
+
+        private Mock<IEmailSignupPolicy> _emailPolicy = XUnitTest.IamTests.Users.EmailPolicyStub.Blocking();
 
         /// <summary>
         /// The login services have already stamped the identity provider's InitialRoles /
@@ -120,6 +122,34 @@ namespace XUnitTest.Auth.Shared
             result.Outcome.Should().Be(SsoProvisioningOutcome.SignupDisabled);
             result.User.Should().BeNull();
             _userRepository.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task NewUser_RefusedByTheTenantsEmailRules_IsRefusedAndNothingIsWritten()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true);
+            _emailPolicy = XUnitTest.IamTests.Users.EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "example.com");
+
+            var result = await Create().ResolveOrProvisionAsync(ExternalUser(), "google");
+
+            result.Outcome.Should().Be(SsoProvisioningOutcome.EmailNotAllowed);
+            VerifyNothingWritten();
+            // SSO runs only the tenant part: the provider already checked the mailbox.
+            _emailPolicy.Verify(p => p.CheckAsync(It.IsAny<IReadOnlyCollection<string>>(), EmailCheckScope.TenantOnly, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Preview_RefusedByTheTenantsEmailRules()
+        {
+            NoExistingUser();
+            TenantConfig(ssoSignup: true);
+            _emailPolicy = XUnitTest.IamTests.Users.EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "example.com");
+
+            var preview = await Create().PreviewAsync(ExternalUser());
+
+            preview.Outcome.Should().Be(SsoSignupPreviewOutcome.EmailNotAllowed);
+            VerifyNothingWritten();
         }
 
         [Fact]

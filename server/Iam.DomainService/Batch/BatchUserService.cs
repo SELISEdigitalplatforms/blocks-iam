@@ -15,16 +15,20 @@ namespace Iam.DomainService.Batch
     /// <summary>The user, organization and activity stores the batch reads and writes; one dependency for the service.</summary>
     public sealed class BatchUserStores
     {
-        public BatchUserStores(IUserRepository users, IResourceRepository resources, IUserActivityRepository activities)
+        public BatchUserStores(IUserRepository users, IResourceRepository resources, IUserActivityRepository activities, IEmailSignupPolicy emailPolicy)
         {
             Users = users;
             Resources = resources;
             Activities = activities;
+            EmailPolicy = emailPolicy;
         }
 
         public IUserRepository Users { get; }
         public IResourceRepository Resources { get; }
         public IUserActivityRepository Activities { get; }
+
+        /// <summary>The email check for the job's new users (one call per job, not per item).</summary>
+        public IEmailSignupPolicy EmailPolicy { get; }
     }
 
     public interface IBatchUserService
@@ -73,6 +77,7 @@ namespace Iam.DomainService.Batch
         private readonly IUserRepository _users;
         private readonly IResourceRepository _resources;
         private readonly IUserActivityRepository _activities;
+        private readonly IEmailSignupPolicy _emailPolicy;
         private readonly IAccessGrantService _accessGrant;
         private readonly IUserManagementMutationService _userMutations;
         private readonly IMessageClient _messageClient;
@@ -94,6 +99,7 @@ namespace Iam.DomainService.Batch
             _users = stores.Users;
             _resources = stores.Resources;
             _activities = stores.Activities;
+            _emailPolicy = stores.EmailPolicy;
             _accessGrant = accessGrant;
             _userMutations = userMutations;
             _messageClient = messageClient;
@@ -456,14 +462,13 @@ namespace Iam.DomainService.Batch
                 .GroupBy(u => UserIdentityRules.NormalizeEmail(u.Email), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            // One query for the domains of every new email, so the blacklist adds no per-item read.
-            var newEmailDomains = items
+            // One check for every new email of the job, so the email rules add no per-item read.
+            var newEmails = items
                 .Select(i => i.Data.Email)
+                .OfType<string>()
                 .Where(email => !usersByEmail.ContainsKey(UserIdentityRules.NormalizeEmail(email)))
-                .SelectMany(EmailDomainRules.DomainCandidates)
-                .Distinct(StringComparer.Ordinal)
                 .ToList();
-            var blackListedDomains = await _users.GetBlackListedEmailDomainsAsync(newEmailDomains);
+            var emailDecisions = await _emailPolicy.CheckAsync(newEmails, EmailCheckScope.Full);
 
             return new BatchPreload(
                 multiOrg,
@@ -472,7 +477,7 @@ namespace Iam.DomainService.Batch
                 usersByEmail,
                 await BuildCallerAsync(job),
                 LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()),
-                blackListedDomains);
+                emailDecisions);
         }
 
         private async Task<Dictionary<string, IReadOnlySet<string>>> LoadLiveRolesAsync(

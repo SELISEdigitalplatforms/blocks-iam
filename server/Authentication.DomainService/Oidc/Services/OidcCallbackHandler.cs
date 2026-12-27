@@ -1,3 +1,4 @@
+using Iam.DomainService.Users;
 using Iam.DomainService.Utilities;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using System.Text.Json;
@@ -397,6 +398,11 @@ namespace Authentication.DomainService.Oidc.Services
                     return Failure(
                         "signup_disabled",
                         "No account exists for this email, and signing up with SSO is turned off. Contact your administrator to get access.");
+                }
+
+                if (provisioning.Outcome == SsoProvisioningOutcome.EmailNotAllowed)
+                {
+                    return Failure(UserManagementMutationService.EmailNotAllowedError, EmailDomainRules.TenantOnlyDomainsMessage);
                 }
 
                 if (provisioning.Outcome == SsoProvisioningOutcome.OrganizationUnavailable)
