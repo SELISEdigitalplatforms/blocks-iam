@@ -1145,6 +1145,100 @@ namespace XUnitTest.IamTests.Users
             _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()), Times.Never);
         }
 
+        private const string RefusalDetail = "detail that must stay in this service";
+
+        private CreateUserByEmailEvent RefusedInvitation(string reason, bool reportFailure)
+        {
+            if (reason == "email_not_allowed")
+            {
+                _emailPolicy = EmailPolicyStub.Blocking("blocked.test");
+            }
+            else if (reason == "signup_policy_not_met")
+            {
+                _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).ThrowsAsync(new ValidationException(RefusalDetail));
+            }
+
+            return new CreateUserByEmailEvent
+            {
+                Email = "Invited@Blocked.test",
+                EventType = "ProjectInvitation",
+                EventQueue = "answers",
+                OrganizationId = "default",
+                TenantId = "t-1;t-2",
+                ForceInvitation = true,
+                Permissions = reason == "too_many_permissions" ? ["p1", "p2", "p3", "p4", "p5", "p6"] : null!,
+                ReportFailure = reportFailure,
+                RequestedByUserId = "owner-1"
+            };
+        }
+
+        [Theory]
+        [InlineData("too_many_permissions")]
+        [InlineData("email_not_allowed")]
+        [InlineData("signup_policy_not_met")]
+        public async Task CreateUserByEmail_Refused_AnswersASenderThatAskedForRefusals(string reason)
+        {
+            var sent = new List<(string Queue, CreateUserByEmailPostEvent Event)>();
+            _iam.Setup(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()))
+                .Callback<string, CreateUserByEmailPostEvent>((queue, e) => sent.Add((queue, e)))
+                .Returns(Task.CompletedTask);
+
+            var invitation = RefusedInvitation(reason, reportFailure: true);
+            var ok = await Create().CreateUserByEmailAsync(invitation);
+
+            ok.Should().BeFalse();
+            var (queue, answer) = sent.Should().ContainSingle().Subject;
+            queue.Should().Be("answers");
+            answer.Should().BeEquivalentTo(new CreateUserByEmailPostEvent
+            {
+                Key = "",
+                UserId = "",
+                EventType = "ProjectInvitation",
+                TenantId = "t-1;t-2",
+                ForceInvitation = true,
+                KeyExpiresAtUtc = null,
+                Success = false,
+                FailureReason = reason,
+                Email = "Invited@Blocked.test",
+                RequestedByUserId = "owner-1"
+            });
+        }
+
+        // A sender that does not know the Success field would take a refusal for a success.
+        [Theory]
+        [InlineData("too_many_permissions")]
+        [InlineData("email_not_allowed")]
+        [InlineData("signup_policy_not_met")]
+        public async Task CreateUserByEmail_Refused_SendsNothingToASenderThatDidNotAsk(string reason)
+        {
+            var invitation = RefusedInvitation(reason, reportFailure: false);
+            var ok = await Create().CreateUserByEmailAsync(invitation);
+
+            ok.Should().BeFalse();
+            _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task CreateUserByEmail_Accepted_AnswersSuccessForTheRequester(bool reportFailure)
+        {
+            _userRepo.Setup(r => r.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync(new User { ItemId = "new-id", Language = "en-US" });
+            _userRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { ActivationUrlLifetimeInMinutes = 60 });
+            _userRepo.Setup(r => r.InsertUserKeyMapAsync(It.IsAny<UserKeyMap>())).ReturnsAsync(true);
+
+            var ok = await Create().CreateUserByEmailAsync(new CreateUserByEmailEvent
+            {
+                Email = "emailed@test.com", EventType = "ProjectInvitation", EventQueue = "answers", TenantId = "t-1",
+                ReportFailure = reportFailure, RequestedByUserId = "owner-1"
+            });
+
+            ok.Should().BeTrue();
+            _iam.Verify(i => i.SendToQueueAsync("answers", It.Is<CreateUserByEmailPostEvent>(p =>
+                p.Success == true && p.FailureReason == null && p.RequestedByUserId == "owner-1"
+                && p.TenantId == "t-1" && !string.IsNullOrEmpty(p.UserId) && !string.IsNullOrEmpty(p.Key))), Times.Once);
+        }
+
         // ---------- CreateUserFromSsoAsync ----------
 
         [Fact]
