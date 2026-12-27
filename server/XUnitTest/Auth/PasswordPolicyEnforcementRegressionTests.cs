@@ -24,7 +24,8 @@ public class PasswordPolicyEnforcementRegressionTests
     [InlineData(null, "x", true)]
     [InlineData("", "x", true)]
     [InlineData("   ", "x", true)]
-    [InlineData("^ABC$", "abc", true)]
+    [InlineData("^ABC$", "ABC", true)]
+    [InlineData("^ABC$", "abc", false)] // letter case is part of the rule
     [InlineData(@"^(?=.*\d).{10,64}$", "Abcdefg1", false)]
     [InlineData(@"^(?=.*\d).{10,64}$", "Abcdefghi1", true)]
     [InlineData("^(a+)+$", null, false)]
@@ -38,7 +39,8 @@ public class PasswordPolicyEnforcementRegressionTests
 
     [Theory]
     [InlineData(null, "x", true)]
-    [InlineData("^ABC$", "abc", true)]
+    [InlineData("^ABC$", "ABC", true)]
+    [InlineData("^ABC$", "abc", false)] // letter case is part of the rule
     [InlineData(@"^(?=.*\d).{10,64}$", "Abcdefg1", false)]
     public async Task TheTenantRegexIsTheOneAuthority(string? regex, string password, bool expected)
     {

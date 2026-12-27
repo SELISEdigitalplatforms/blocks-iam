@@ -232,20 +232,16 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
-        public async Task CheckPassword_MatchesEnforcementEvenWhereEnforcementIsCaseInsensitive()
+        public async Task CheckPassword_RefusesAPasswordWithoutTheRequiredUppercaseLetter()
         {
-            // PasswordStrengthEvaluator matches with RegexOptions.IgnoreCase, so "(?=.*[A-Z])"
-            // is satisfied by a lowercase letter and this password is accepted on submit. The
-            // endpoint is the same call, so it agrees -- which is the property that matters here.
-            // (That the tenant almost certainly did not intend a case-insensitive rule is a
-            // separate defect in the enforcement path, not something this endpoint should paper
-            // over by disagreeing with it.)
+            // The endpoint makes the same PasswordStrengthEvaluator call as the submit, which
+            // matches the tenant's rule as written, so both refuse this password.
             _iamRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration
             {
                 PasswordStrengthCheckerRegex = @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_])[A-Za-z\d\W_]{8,30}$"
             });
 
-            MeetsRequirements(await Create().CheckPasswordAsync("sunflower7!")).Should().BeTrue();
+            MeetsRequirements(await Create().CheckPasswordAsync("sunflower7!")).Should().BeFalse();
         }
 
         [Fact]

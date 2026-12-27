@@ -336,6 +336,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     [HttpPost("logout")]
     [Authorize]
     [RootConsoleApi]
+    [EnvironmentExitApi]
     public async Task<IActionResult> ExecuteLogout([FromBody] LogoutRequest request)
     {
         var result = await _authenticationService.ExecuteLogoutAsync(request ?? new LogoutRequest(), HttpContext);
@@ -393,6 +394,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// </summary>
     [HttpPost("impersonation/stop")]
     [Authorize]
+    [EnvironmentExitApi]
     public async Task<IActionResult> StopImpersonation([FromBody] StopImpersonationRequest request)
     {
         // Reset BlocksContext to original tenant context in case this impersonation request is coming from an existing impersonation session (organization switch or tenant switch within impersonation), we want to validate permissions and issue tokens based on the original/root tenant context and not the current impersonated context
@@ -411,6 +413,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     [HttpPost("impersonation/status")]
     [Authorize]
     [RootConsoleApi]
+    [EnvironmentExitApi]
     public async Task<IActionResult> GetImpersonationStatus()
     {
         var blocksContext = BlocksContext.GetContext();
@@ -486,6 +489,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     [HttpGet("me")]
     [Authorize]
     [RootConsoleApi]
+    [EnvironmentExitApi]
     public async Task<IActionResult> RetrieveUserInformation()
     {
         var (isValid, userInfo) = await _authenticationService.BuildOidcUserInfoAsync(User);

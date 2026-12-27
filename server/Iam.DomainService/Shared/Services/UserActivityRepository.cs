@@ -13,6 +13,9 @@ namespace Iam.DomainService.Services
         /// <summary>The <c>Event</c> value of a signup-link redemption.</summary>
         public const string SignupLinkRedeemEvent = "signup-link-redeem";
 
+        // The Event values of a sign-in, on the hosted page and embedded.
+        private static readonly string[] SignInEvents = ["login_success", "login_failure", "login_failure_account_locked"];
+
         // The old redemption collection. Read only: for the live listCollections check and for
         // counting rows that are not copied into UserActivitys yet. Nothing writes it any more.
         private const string LegacyRedemptionCollection = "SignupLinkRedemptions";
@@ -189,6 +192,23 @@ namespace Iam.DomainService.Services
             return (await cursor.ToListAsync(ct)).Count > 0;
         }
 
+        /// <summary>
+        /// A sign-in is recorded before an organization is known, so its row has none. A user reading
+        /// their own history gets their sign-ins too; anyone else gets the organization's rows only.
+        /// Other rows without an organization stay out: most are token refreshes and would bury the rest.
+        /// </summary>
+        private static FilterDefinition<UserActivity> OrganizationFilter(string userId, string orgId, BlocksContext? context)
+        {
+            var b = Builders<UserActivity>.Filter;
+            var inOrganization = b.Eq(x => x.OrganizationId, orgId);
+            var isOwnHistory = !string.IsNullOrWhiteSpace(userId)
+                && string.Equals(userId, context?.UserId, StringComparison.Ordinal);
+
+            return isOwnHistory
+                ? inOrganization | (b.In(x => x.OrganizationId, [string.Empty, null]) & b.In(x => x.Event, SignInEvents))
+                : inOrganization;
+        }
+
         private static (string userId, FilterDefinition<UserActivity> filter, SortDefinition<UserActivity> sort) Build(string userId, GetActivitiesRequest req)
         {
             var b = Builders<UserActivity>.Filter;
@@ -202,7 +222,7 @@ namespace Iam.DomainService.Services
                 : context?.OrganizationId;
             if (!string.IsNullOrWhiteSpace(orgId))
             {
-                filters.Add(b.Eq(x => x.OrganizationId, orgId));
+                filters.Add(OrganizationFilter(userId, orgId, context));
             }
 
             var tenantId = !string.IsNullOrWhiteSpace(f?.TenantId)

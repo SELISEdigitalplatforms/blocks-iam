@@ -668,6 +668,30 @@ namespace XUnitTest.Auth
             _session.Verify(s => s.RevokeRefreshToken(It.IsAny<string>()), Times.Never);
         }
 
+        [Fact]
+        public async Task ExecuteStop_WhenTheEnvironmentWasDeleted_StillReturnsTheRootSession()
+        {
+            // The target tenant is not set up, so the lookup answers null for it, as it does for a deleted environment.
+            CallerImpersonating("imp-1");
+            _tenants.Setup(t => t.GetTenantByID(TenantId)).Returns(RootTenant());
+            _repo.Setup(r => r.GetImpersonationSessionByIdAsync("imp-1"))
+                .ReturnsAsync(new ImpersonationSession { Id = "imp-1", Status = "active", ClientId = "c1", OrganizationId = "org", RootTenantId = TenantId, TargetTenantId = TargetTenantId });
+            _session.Setup(a => a.TryResolveRefreshSessionAsync("imp-rt", It.IsAny<IdentityConfiguration>())).ReturnsAsync(new RefreshTokenCache { Impersonated = true, ClientId = "c1" });
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
+            _repo.Setup(r => r.GetUserByIdAsync(ActorId)).ReturnsAsync(new User { ItemId = ActorId });
+            _repo.Setup(r => r.UpdateImpersonationSessionAsync("imp-1", It.IsAny<Dictionary<string, object>>())).ReturnsAsync(true);
+            string? tenantOfTheTokenCall = null;
+            _session.Setup(s => s.ManageTokenAsync(It.Is<TokenRequest>(t => !t.IsImpersonation), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()))
+                .Callback(() => tenantOfTheTokenCall = BlocksContext.GetContext()?.TenantId)
+                .ReturnsAsync(new TokenResponse { AccessToken = "root-at", RefreshToken = "root-rt2", TokenType = "Bearer" });
+
+            var result = await Create().ExecuteStopImpersonationAsync(new StopImpersonationRequest { RefreshToken = "imp-rt" }, HttpContext().Request, HttpContext().Response);
+
+            result.Should().BeOfType<OkObjectResult>();
+            tenantOfTheTokenCall.Should().Be(TenantId, "the root tenant issues the token");
+            _tenants.Verify(t => t.GetTenantByID(TargetTenantId), Times.Never);
+        }
+
         // A stop whose answer never reached the client: the presented impersonated token resolves onto the
         // root token that stop issued, and the client still holds the project's cookies. Retrying must
         // finish the stop rather than strand the client in the project.
