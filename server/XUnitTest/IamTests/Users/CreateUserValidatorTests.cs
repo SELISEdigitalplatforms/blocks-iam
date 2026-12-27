@@ -190,13 +190,15 @@ namespace XUnitTest.IamTests.Users
             result.ShouldHaveValidationErrorFor(x => x.UserMfaType);
         }
 
-        [Fact]
-        public async Task Password_Weak_FailsAgainstTenantRegex()
+        [Theory]
+        [InlineData("weak")]
+        [InlineData("alllowercase123")] // no uppercase letter
+        public async Task Password_Weak_FailsAgainstTenantRegex(string password)
         {
             _configRepo.Setup(c => c.GetConfigurationAsync())
                 .ReturnsAsync(new IamConfiguration { PasswordStrengthCheckerRegex = "^(?=.*[A-Z])(?=.*\\d).{8,}$" });
             var req = ValidRequest();
-            req.Password = "weak";
+            req.Password = password;
             var result = await Create().TestValidateAsync(req);
             result.ShouldHaveValidationErrorFor(x => x.Password);
         }

@@ -156,7 +156,9 @@ namespace XUnitTest.IamTests.Accounts.Validators
             @"^(?=.{10,32}$)(?!.*(.)\1{2})(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[!@#$%^&*])\S+$";
 
         [Theory]
-        [InlineData("Aaa@1234567")]   // "Aaa" is three of the same character: the regex is matched case-insensitively
+        [InlineData("abc@1234567")]   // no uppercase letter
+        [InlineData("ABC@1234567")]   // no lowercase letter
+        [InlineData("Abbb@123456")]   // three of the same character
         [InlineData("Abc@123")]       // shorter than 10
         [InlineData("Abcdefghijk!")]  // no digit
         [InlineData("Abc(1234567")]   // "(" is not one of !@#$%^&*
@@ -176,27 +178,9 @@ namespace XUnitTest.IamTests.Accounts.Validators
         }
 
         [Theory]
-        // KNOWN DEFECT, pinned so it cannot change unnoticed: PasswordStrengthEvaluator matches
-        // with RegexOptions.IgnoreCase, which makes "(?=.*[A-Z])" and "(?=.*[a-z])" vacuous --
-        // an all-lowercase password satisfies the uppercase requirement and vice versa. Dropping
-        // IgnoreCase would fix it, but it also tightens every tenant at once, and it would flip
-        // "Aaa@1234567" above to accepted (case-sensitively "Aa" is not a repeated character).
-        [InlineData("abc@1234567")]
-        [InlineData("ABC@1234567")]
-        public async Task Password_CaseRequirementsAreNotActuallyEnforced(string password)
-        {
-            _configRepo.Setup(c => c.GetConfigurationAsync())
-                .ReturnsAsync(new IamConfiguration { PasswordStrengthCheckerRegex = TenantRegex });
-
-            var result = await Create().ValidateAsync(
-                new ResetPasswordRequest { Code = "valid-code", Password = password });
-
-            result.IsValid.Should().BeTrue();
-        }
-
-        [Theory]
         [InlineData("Abc@1234567")]
         [InlineData("Xy7#mLp2$wZk9")]
+        [InlineData("Aaa@1234567")]   // "A" and "a" are different characters, so nothing repeats three times
         public async Task Password_SatisfyingTheTenantRegex_IsAccepted(string password)
         {
             _configRepo.Setup(c => c.GetConfigurationAsync())
