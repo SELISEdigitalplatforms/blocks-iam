@@ -21,5 +21,12 @@ namespace Iam.DomainService.Dtos
         public string? Entity { get; init; }
         public string? EntityId { get; init; }
         public Dictionary<string, string>? Metadata { get; init; }
+
+        /// <summary>
+        /// True: the worker stores the activity but sends no notification for it, because the sender notifies the
+        /// user once for a whole action. Travels in the queue message only and is not stored. A message without it
+        /// is notified as before.
+        /// </summary>
+        public bool SuppressNotification { get; init; }
     }
 }

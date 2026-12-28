@@ -1,5 +1,6 @@
 using Api.Controllers;
 using Authentication.DomainService.Oidc.Repositories;
+using Authentication.DomainService.Security.Contracts;
 using Authentication.DomainService.Security.Models;
 using Authentication.DomainService.Security.Services;
 using Blocks.Genesis;
@@ -8,6 +9,7 @@ using Iam.DomainService.Activity.RequestModel;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
+using Iam.DomainService.Notifications;
 using Iam.DomainService.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -420,6 +422,261 @@ namespace XUnitTest.Auth.Security
                     && r.Filter.Categories!.Contains(UserActivityCategory.Auth)
                     && r.Filter.Search == "ip"),
                 It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        // ---------- RevokeUserSessions (#802): the loop, the counts and the one notification ----------
+
+        private const string Target = "ada";
+        private const string Admin = "os-admin";
+        private const string CurrentSession = "admin-session";
+
+        private readonly Mock<IBuiltInNotificationSender> _sender = new();
+        private readonly List<string> _revokeOrder = [];
+
+        private SecurityController CreateAdminController()
+        {
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: "tenant-1", roles: null, userId: Admin, impersonated: true,
+                isAuthenticated: true, requestUri: "https://test/security", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null, userName: null,
+                phoneNumber: null, displayName: null, oauthToken: null, originalTenantId: "root-tenant",
+                impersonationSessionId: null, applicationDomain: "test"));
+            _accessGrant.Setup(a => a.AuthorizeRevokeAllSessionsAsync(Target)).ReturnsAsync(true);
+            _securityQuery.Setup(s => s.ResolveCurrentSessionIdAsync(Target, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CurrentSession);
+            return new SecurityController(
+                _securityQuery.Object, _revocation.Object, _activity.Object, _accessGrant.Object,
+                _sender.Object, NullLogger<SecurityController>.Instance);
+        }
+
+        private void WithSessions(params string[] sessionIds) =>
+            _securityQuery.Setup(s => s.GetUserSessionsAsync(Target, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(sessionIds.Select(id => new UserSessionDto { SessionId = id, UserId = Target }).ToList());
+
+        private void Revoking(string sessionId, Func<RevokeSessionResponse> result) =>
+            _revocation.Setup(r => r.RevokeSessionAsync(sessionId, Target, CurrentSession, "Lost laptop", false, CancellationToken.None))
+                .Callback(() => _revokeOrder.Add(sessionId))
+                .ReturnsAsync(result);
+
+        private static RevokeSessionResponse Ended(params string[] warnings) =>
+            new() { AlreadyRevoked = false, RevokedAt = DateTime.UtcNow, Warnings = [.. warnings] };
+
+        private static Task<IActionResult> Revoke(SecurityController controller, string reason = "  Lost laptop  ") =>
+            controller.RevokeUserSessions(Target, new RevokeUserSessionsRequest { Reason = reason });
+
+        private static string Counts(IActionResult result) =>
+            System.Text.Json.JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value);
+
+        [Fact]
+        public async Task H1_P1_EndsEverySessionOnceInOrder_WithTheTrimmedReasonAndNoPerSessionNotification()
+        {
+            WithSessions("s1", "s2");
+            Revoking("s1", () => Ended());
+            Revoking("s2", () => Ended());
+
+            var result = await Revoke(CreateAdminController());
+
+            Counts(result).Should().Be("""{"revokedSessions":2,"failedSessions":0}""");
+            _revokeOrder.Should().Equal("s1", "s2");
+            _securityQuery.Verify(s => s.GetUserSessionsAsync(Target, It.IsAny<CancellationToken>()), Times.Once);
+            _revocation.Verify(r => r.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+            _revocation.Verify(r => r.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("throws", 0, 1)]
+        [InlineData("refresh_token_revoke_skipped:db_unreachable", 0, 1)]
+        [InlineData("cannot_revoke_current_session", 0, 1)]
+        [InlineData("already_revoked", 0, 0)]
+        [InlineData("session_not_found", 0, 0)]
+        [InlineData("idp_session_revoke_failed", 1, 0)]
+        [InlineData("timeline_event_publish_failed", 1, 0)]
+        [InlineData("refresh_token_cache_remove_failed", 1, 0)]
+        [InlineData("", 1, 0)]
+        public async Task C8_C9_EachResultIsCountedAsTheTableSays(string result, int revoked, int failed)
+        {
+            WithSessions("s1");
+            Revoking("s1", () => result switch
+            {
+                "throws" => throw new InvalidOperationException("store down"),
+                "already_revoked" => new RevokeSessionResponse { AlreadyRevoked = true },
+                "" => Ended(),
+                _ => Ended(result),
+            });
+
+            var response = await Revoke(CreateAdminController());
+
+            Counts(response).Should().Be($$"""{"revokedSessions":{{revoked}},"failedSessions":{{failed}}}""");
+            _sender.Verify(s => s.SendAsync(It.IsAny<BuiltInNotification>()), revoked > 0 ? Times.Once() : Times.Never());
+        }
+
+        [Fact]
+        public async Task Example2_C8_C10_AFailureDoesNotStopTheLoop_AndARepeatEndsWhatIsStillActive()
+        {
+            WithSessions("s1", "s2", "s3");
+            Revoking("s1", () => Ended());
+            Revoking("s2", () => throw new InvalidOperationException("store down"));
+            Revoking("s3", () => Ended());
+            var controller = CreateAdminController();
+
+            Counts(await Revoke(controller)).Should().Be("""{"revokedSessions":2,"failedSessions":1}""");
+            _revokeOrder.Should().Equal("s1", "s2", "s3");
+
+            WithSessions("s2");
+            Revoking("s2", () => Ended());
+            Counts(await Revoke(controller)).Should().Be("""{"revokedSessions":1,"failedSessions":0}""");
+
+            _securityQuery.Verify(s => s.GetUserSessionsAsync(Target, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            _sender.Verify(s => s.SendAsync(It.IsAny<BuiltInNotification>()), Times.Exactly(2));
+        }
+
+        [Fact]
+        public async Task H3_NoSessions_AnswersZero_EndsNothing_AndSendsNothing()
+        {
+            WithSessions();
+
+            Counts(await Revoke(CreateAdminController())).Should().Be("""{"revokedSessions":0,"failedSessions":0}""");
+
+            _revocation.Verify(r => r.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+            _sender.Verify(s => s.SendAsync(It.IsAny<BuiltInNotification>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task C14_EverySessionFailedOrWasGone_SendsNothing()
+        {
+            WithSessions("s1", "s2");
+            Revoking("s1", () => Ended("cannot_revoke_current_session"));
+            Revoking("s2", () => new RevokeSessionResponse { AlreadyRevoked = true });
+
+            Counts(await Revoke(CreateAdminController())).Should().Be("""{"revokedSessions":0,"failedSessions":1}""");
+
+            _sender.Verify(s => s.SendAsync(It.IsAny<BuiltInNotification>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(3)]
+        public async Task H11_OneNotificationForTheWholeAction_WithTheExactContent(int sessionCount)
+        {
+            var ids = Enumerable.Range(1, sessionCount).Select(i => $"s{i}").ToArray();
+            WithSessions(ids);
+            foreach (var id in ids)
+            {
+                Revoking(id, () => Ended());
+            }
+
+            var sent = new List<BuiltInNotification>();
+            _sender.Setup(s => s.SendAsync(It.IsAny<BuiltInNotification>())).Callback<BuiltInNotification>(sent.Add).ReturnsAsync(true);
+
+            await Revoke(CreateAdminController());
+
+            var notification = sent.Should().ContainSingle().Subject;
+            notification.TenantId.Should().Be("tenant-1");
+            notification.ConfigurationName.Should().Be(BuiltInNotificationNames.SessionRevoked);
+            notification.UserIds.Should().Equal(Target);
+            notification.IncludeImpersonatedActor.Should().BeFalse();
+            var payload = notification.Payload.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
+            payload.Keys.Should().BeEquivalentTo("event", "title", "description", "userId", "reason", "occurredAt");
+            payload["event"].Should().Be(BuiltInNotificationNames.SessionRevoked);
+            payload["title"].Should().Be("Session ended");
+            payload["description"].Should().Be("Your sessions were ended.");
+            payload["userId"].Should().Be(Target);
+            payload["reason"].Should().Be("Lost laptop");
+        }
+
+        [Fact]
+        public async Task H11_APartialFailureStillSendsTheOneNotification()
+        {
+            WithSessions("s1", "s2");
+            Revoking("s1", () => Ended("refresh_token_revoke_skipped:db_unreachable"));
+            Revoking("s2", () => Ended());
+
+            Counts(await Revoke(CreateAdminController())).Should().Be("""{"revokedSessions":1,"failedSessions":1}""");
+
+            _sender.Verify(s => s.SendAsync(It.Is<BuiltInNotification>(n => n.ConfigurationName == BuiltInNotificationNames.SessionRevoked)), Times.Once);
+        }
+
+        [Fact]
+        public async Task C16_AThrowingSenderDoesNotChangeTheAnswer()
+        {
+            WithSessions("s1");
+            Revoking("s1", () => Ended());
+            _sender.Setup(s => s.SendAsync(It.IsAny<BuiltInNotification>())).ThrowsAsync(new InvalidOperationException("publisher down"));
+
+            Counts(await Revoke(CreateAdminController())).Should().Be("""{"revokedSessions":1,"failedSessions":0}""");
+        }
+
+        [Fact]
+        public async Task WithoutASender_TheSessionsStillEnd()
+        {
+            CreateAdminController(); // the admin context and mocks; the controller below has no sender
+            var controller = new SecurityController(_securityQuery.Object, _revocation.Object, _activity.Object, _accessGrant.Object);
+            WithSessions("s1");
+            Revoking("s1", () => Ended());
+
+            Counts(await Revoke(controller)).Should().Be("""{"revokedSessions":1,"failedSessions":0}""");
+        }
+
+        [Fact]
+        public async Task C3_NotAnEnvironmentSession_IsRefusedBeforeAnythingIsRead()
+        {
+            var controller = CreateAdminController();
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: "tenant-1", roles: null, userId: Admin, impersonated: false,
+                isAuthenticated: true, requestUri: "https://test/security", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null, userName: null,
+                phoneNumber: null, displayName: null, oauthToken: null, originalTenantId: "tenant-1",
+                impersonationSessionId: null, applicationDomain: "test"));
+
+            var result = await Revoke(controller);
+
+            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            _accessGrant.Verify(a => a.AuthorizeRevokeAllSessionsAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task C6_TheCallersOwnId_IsBadRequestWithTheHint()
+        {
+            var result = await CreateAdminController().RevokeUserSessions(Admin, new RevokeUserSessionsRequest { Reason = "Lost laptop" });
+
+            result.Should().BeOfType<BadRequestObjectResult>()
+                .Which.Value.Should().BeEquivalentTo(new { error = "cannot_revoke_own_sessions", hint = "POST /auth/logout-all" });
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData(" ab ")]
+        public async Task C1_AnInvalidReason_IsBadRequest_BeforeTheUserIsRead(string? reason)
+        {
+            var controller = CreateAdminController();
+
+            var result = await controller.RevokeUserSessions(Target, reason is null ? null : new RevokeUserSessionsRequest { Reason = reason });
+
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = "invalid_reason" });
+            _accessGrant.Verify(a => a.AuthorizeRevokeAllSessionsAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task C7_AnUnknownUser_IsNotFound()
+        {
+            var controller = CreateAdminController();
+            _accessGrant.Setup(a => a.AuthorizeRevokeAllSessionsAsync(Target)).ReturnsAsync((bool?)null);
+
+            var result = await Revoke(controller);
+
+            result.Should().BeOfType<NotFoundObjectResult>().Which.Value.Should().BeEquivalentTo(new { error = "user_not_found" });
+        }
+
+        [Fact]
+        public async Task C4_C5_ARefusedAccessGrant_IsForbidden_AndNoSessionIsRead()
+        {
+            var controller = CreateAdminController();
+            _accessGrant.Setup(a => a.AuthorizeRevokeAllSessionsAsync(Target)).ReturnsAsync(false);
+
+            var result = await Revoke(controller);
+
+            result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            _securityQuery.Verify(s => s.GetUserSessionsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         }
     }
 }

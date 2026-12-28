@@ -55,6 +55,8 @@ public sealed class MemberAccessAdoptionTests : IAsyncDisposable
             ["blocks-iam::iam::create-users"] = ["users::create"],
             ["blocks-iam::iam::roles"] = ["roles::view", "users::view", "secrets::view"],
             ["blocks-iam::auth::change-password"] = ["open"],
+            // #802 rollout step 3: ending all sessions of a user, like ending a single one.
+            ["blocks-iam::iam::revoke-user-sessions"] = ["users::status"],
             ["GET /api/iam/me"] = ["open"],
             ["POST /api/iam/me"] = ["open"],
             ["POST /api/auth/logout"] = ["open"],
@@ -194,6 +196,19 @@ public sealed class MemberAccessAdoptionTests : IAsyncDisposable
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await response.Content.ReadAsStringAsync()).Should().Contain("Feature_Access_Denied");
         _endpointRuns.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("users::status", HttpStatusCode.NoContent)]
+    [InlineData("users::view", HttpStatusCode.Forbidden)]
+    public async Task In_Enforce_ending_all_sessions_of_a_user_needs_users_status(string grant, HttpStatusCode expected)
+    {
+        var client = await StartAsync(MemberMode.Enforce, EnvironmentSession(), Grants(grant));
+
+        var response = await client.PostAsync("/api/security/users/u2/sessions/revoke", content: null);
+
+        response.StatusCode.Should().Be(expected);
+        _endpointRuns.Should().Be(expected == HttpStatusCode.NoContent ? 1 : 0);
     }
 
     [Theory]

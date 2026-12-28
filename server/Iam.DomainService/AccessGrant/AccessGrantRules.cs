@@ -40,6 +40,9 @@ namespace Iam.DomainService.AccessGrant
         /// </summary>
         public const string MutateUsersPermission = "blocks-iam::iam::mutate-users";
 
+        /// <summary>The R6 target logged when ending all sessions of a member of another organization is refused.</summary>
+        public const string RevokeAllSessionsTarget = "users/sessions/revoke";
+
         /// <summary>
         /// True for a permission that gives the power to manage roles or users: mutate-roles,
         /// mutate-users, or any of the per-action user permissions. A role holding one manages the
@@ -525,6 +528,19 @@ namespace Iam.DomainService.AccessGrant
             return (user.OrganizationIds ?? []).Contains(organizationId)
                 || (user.Roles?.ContainsKey(organizationId) ?? false)
                 || (user.Permissions?.ContainsKey(organizationId) ?? false);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="user"/> is a member, in the sense of <see cref="IsMember"/>, of any organization
+        /// other than <paramref name="organizationId"/>. <c>default</c> counts as an organization.
+        /// </summary>
+        public static bool IsMemberOfAnotherOrganization(User user, string organizationId)
+        {
+            ArgumentNullException.ThrowIfNull(user);
+            return (user.OrganizationIds ?? [])
+                .Concat(user.Roles?.Keys ?? Enumerable.Empty<string>())
+                .Concat(user.Permissions?.Keys ?? Enumerable.Empty<string>())
+                .Any(o => !string.IsNullOrWhiteSpace(o) && !string.Equals(o, organizationId, StringComparison.Ordinal));
         }
 
         /// <summary>

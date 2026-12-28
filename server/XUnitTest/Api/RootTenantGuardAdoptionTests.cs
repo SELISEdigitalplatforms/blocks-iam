@@ -43,6 +43,7 @@ public sealed class RootTenantGuardAdoptionTests : IAsyncDisposable
     /// </summary>
     private static readonly string[] ConsoleEndpoints =
     [
+        "AuthenticationController.ExecuteGlobalLogout",
         "AuthenticationController.ExecuteLogout",
         "AuthenticationController.GetImpersonationStatus",
         "AuthenticationController.InitiateImpersonation",
@@ -112,6 +113,7 @@ public sealed class RootTenantGuardAdoptionTests : IAsyncDisposable
 
     [Theory]
     [InlineData("GET", "/auth/me")]
+    [InlineData("POST", "/auth/logout-all")]
     [InlineData("POST", "/auth/impersonate")]
     [InlineData("POST", "/auth/impersonation/status")]
     [InlineData("GET", "/iam/me")]
@@ -133,6 +135,7 @@ public sealed class RootTenantGuardAdoptionTests : IAsyncDisposable
     [InlineData("GET", "/iam/users/u-2")]
     [InlineData("POST", "/auth/client-credentials")]
     [InlineData("GET", "/iam/organizations/config/admin")]
+    [InlineData("POST", "/security/users/u-2/sessions/revoke")]
     public async Task Root_tenant_data_refuses_the_console_users_own_root_token(string method, string path)
     {
         var client = await StartAsync(PlainRoot());

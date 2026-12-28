@@ -7,6 +7,7 @@ using FluentAssertions;
 using Iam.DomainService.Accounts;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
+using Iam.DomainService.Notifications;
 using Iam.DomainService.Services;
 using Idp.DomainService.Oidc.Contracts;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -201,6 +202,81 @@ namespace XUnitTest.Worker
             _repo.Verify(r => r.InsertAsync(
                 It.Is<UserActivity>(d => d.ActorUserId == "admin-9" && d.TenantId == "tenant-explicit"),
                 It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        // ---------- SuppressNotification (#802 §6.3) ----------
+
+        private readonly Mock<IBuiltInNotificationSender> _sender = new();
+
+        private UserActivityWorker CreateNotifying() =>
+            new(_repo.Object, NullLogger<UserActivityWorker>.Instance, _sender.Object);
+
+        private static UserActivityEvent SessionRevokedEvent(bool suppress) => new()
+        {
+            UserId = "u1",
+            ActorUserId = "admin-9",
+            Category = UserActivityCategory.Auth,
+            Event = ActivityNotificationRules.UserRevokedSession,
+            Source = "auth-session-revocation",
+            SessionId = "sess-1",
+            ClientId = "client-1",
+            Outcome = "success",
+            ReasonCode = "Lost laptop",
+            SuppressNotification = suppress
+        };
+
+        [Fact]
+        public async Task H11_Consume_SuppressedRevokedSession_StoresTheRecord_AndSendsNothing()
+        {
+            UserActivity? stored = null;
+            _repo.Setup(r => r.InsertAsync(It.IsAny<UserActivity>(), It.IsAny<CancellationToken>()))
+                .Callback<UserActivity, CancellationToken>((d, _) => stored = d)
+                .Returns(Task.CompletedTask);
+
+            await CreateNotifying().Consume(SessionRevokedEvent(suppress: true));
+
+            stored.Should().NotBeNull();
+            stored!.Event.Should().Be(ActivityNotificationRules.UserRevokedSession);
+            stored.UserId.Should().Be("u1");
+            stored.ActorUserId.Should().Be("admin-9");
+            stored.ReasonCode.Should().Be("Lost laptop");
+            stored.SessionId.Should().Be("sess-1");
+            _sender.Verify(s => s.SendAsync(It.IsAny<BuiltInNotification>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task C15_Consume_RevokedSessionWithoutSuppression_SendsSessionEndedAsBefore()
+        {
+            _repo.Setup(r => r.InsertAsync(It.IsAny<UserActivity>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+            BuiltInNotification? sent = null;
+            _sender.Setup(s => s.SendAsync(It.IsAny<BuiltInNotification>()))
+                .Callback<BuiltInNotification>(n => sent = n)
+                .ReturnsAsync(true);
+
+            await CreateNotifying().Consume(SessionRevokedEvent(suppress: false));
+
+            sent.Should().NotBeNull();
+            sent!.ConfigurationName.Should().Be(BuiltInNotificationNames.SessionRevoked);
+            var payload = sent.Payload.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
+            payload["title"].Should().Be("Session ended");
+            payload["description"].Should().Be("One of your sessions was ended.");
+            payload["clientId"].Should().Be("client-1");
+            payload["reason"].Should().Be("Lost laptop");
+        }
+
+        [Fact]
+        public async Task C15_Consume_AQueuedMessageWithoutTheField_IsNotifiedAsBefore()
+        {
+            _repo.Setup(r => r.InsertAsync(It.IsAny<UserActivity>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+            _sender.Setup(s => s.SendAsync(It.IsAny<BuiltInNotification>())).ReturnsAsync(true);
+            // A message an older Api queued: no SuppressNotification in the JSON.
+            const string json = """{"UserId":"u1","ActorUserId":"admin-9","Category":1,"Event":"user_revoked_session","Outcome":"success","SessionId":"sess-1"}""";
+
+            var e = System.Text.Json.JsonSerializer.Deserialize<UserActivityEvent>(json)!;
+            await CreateNotifying().Consume(e);
+
+            e.SuppressNotification.Should().BeFalse();
+            _sender.Verify(s => s.SendAsync(It.Is<BuiltInNotification>(n => n.ConfigurationName == BuiltInNotificationNames.SessionRevoked)), Times.Once);
         }
     }
 }
