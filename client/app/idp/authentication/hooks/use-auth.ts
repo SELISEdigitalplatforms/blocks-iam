@@ -35,6 +35,13 @@ export const useLogout = () => {
   });
 };
 
+export const useLogoutAll = () => {
+  return useMutation({
+    mutationKey: ["logout", "all"],
+    mutationFn: authService.logoutAll,
+  });
+};
+
 export const useSignupByEmail = () => {
   return useMutation({
     mutationKey: ["signup", "email"],

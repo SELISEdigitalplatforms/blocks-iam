@@ -119,6 +119,14 @@ Genesis's member access check narrows a console user's environment session to th
 - Which action opens which endpoint is stored only in the root key-value store, under `project-feature-guards:blocks-iam`, not in this repository.
 - **A new endpoint needs an entry in that document**: without one, a member with limited access is refused under `Enforce`, and the startup log names the missing entry.
 
+### Ending all sessions of a user
+
+`POST /api/security/users/{userId}/sessions/revoke` with `{ "reason": "..." }` (3 to 500 characters after trimming) ends every session of another user of the environment. It answers `{ "revokedSessions": n, "failedSessions": m }`; a session that was already gone counts in neither.
+
+- Permission `blocks-iam::iam::revoke-user-sessions`. Only an environment session (the console inside an environment) may call it, never for its own user (use `POST /api/auth/logout-all`), and only for a user it may manage. A user who is also a member of another organization needs the console acting for the whole environment or a tenant-wide top user.
+- Each session ends through the single-session sign-out, which stores its `user_revoked_session` audit record with the reason. The user gets one "Session ended" notification for the whole action, with the reason, and none when nothing ended.
+- Member access: list it under `users::status` in `project-feature-guards:blocks-iam`, like ending a single session.
+
 ### Outbound calls to configured URLs
 
 OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.

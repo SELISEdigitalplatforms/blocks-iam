@@ -20,10 +20,13 @@ import {
   useSigninBySSO,
   useVerifyMfa,
   useLogout,
+  useLogoutAll,
   useSignupByEmail,
 } from "./use-auth";
 
-vi.mock("@blocks-idp/authentication/services/auth.service", () => mockAuthServiceFactory());
+vi.mock("@blocks-idp/authentication/services/auth.service", () => ({
+  authService: { ...mockAuthServiceFactory().authService, logoutAll: vi.fn() },
+}));
 vi.mock("@blocks-idp/authentication/services/oauth.service", () => mockOAuthServiceFactory());
 
 describe("use-auth hooks", () => {
@@ -80,6 +83,19 @@ describe("use-auth hooks", () => {
       result.current.mutate(undefined);
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
       expect(authService.logout).toHaveBeenCalled();
+    });
+  });
+
+  describe("useLogoutAll", () => {
+    it("should call authService.logoutAll", async () => {
+      vi.mocked(authService.logoutAll).mockResolvedValue(undefined);
+      const { result } = renderHook(() => useLogoutAll(), {
+        wrapper: createWrapper(),
+      });
+
+      result.current.mutate();
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(authService.logoutAll).toHaveBeenCalledTimes(1);
     });
   });
 
