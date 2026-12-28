@@ -1,10 +1,17 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Authentication.DomainService.Shared.RequestModel
 {
     public sealed class ImpersonateRequest
     {
-        [JsonPropertyName("targeted_tenant_id")]
+        private const string TargetTenantIdField = "targeted_tenant_id";
+
+        // ModelBinder only names the field in the validation answer; the JSON name comes from JsonPropertyName.
+        [JsonPropertyName(TargetTenantIdField)]
+        [ModelBinder(Name = TargetTenantIdField)]
+        [Required(ErrorMessage = TargetTenantIdField + " is required.")]
         public string TargetTenantId { get; set; }
 
         [JsonPropertyName("organization_id")]

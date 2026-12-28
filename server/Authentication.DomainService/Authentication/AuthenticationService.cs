@@ -2175,7 +2175,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(request.TargetTenantId))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "target_tenant_id is required" }), string.Empty, null!);
+                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "targeted_tenant_id is required" }), string.Empty, null!);
             }
 
             var targetTenant = _tenants.GetTenantByID(request.TargetTenantId);

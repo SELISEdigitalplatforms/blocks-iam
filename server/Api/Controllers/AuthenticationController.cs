@@ -643,7 +643,15 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
             return GrantNotAllowed(new SaveClientCredentialResponse());
         }
 
-        return await _authenticationDomainService.SaveClientCredentialAsync(request);
+        var result = await _authenticationDomainService.SaveClientCredentialAsync(request);
+
+        // The other failures keep answering 200 with isSuccess false, which existing callers read.
+        if (result.Errors?.ContainsKey(AuthenticationDomainService.ErrorImmutableField) == true)
+        {
+            return BadRequest(result);
+        }
+
+        return result;
     }
 
     [HttpPost("client-credentials/{id}/rotate-secret")]

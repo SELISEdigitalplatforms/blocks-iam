@@ -27,6 +27,9 @@ namespace Authentication.DomainService.Services
     {
         private const string ErrorInvalidRequest = "invalid_request";
         private const string ErrorNotFound = "not_found";
+
+        /// <summary>The caller tried to change a field that is fixed once the record exists.</summary>
+        public const string ErrorImmutableField = "immutable_field";
         private const string ErrorSecretStoreUnavailable = "secret_store_unavailable";
         private const string SecretStoreUnavailableMessage = "The secret store is unavailable. Try again later.";
         private const string SecretValueRejectedMessage = "The value cannot be stored in the secret store.";
@@ -806,6 +809,14 @@ namespace Authentication.DomainService.Services
                 if (existing == null || !scope.Allows(existing.OrganizationId))
                     return ClientCredentialSaveFailure(ErrorNotFound, $"Client credential '{request.ItemId}' not found.");
 
+                // The organization of a live credential is fixed: re-scoping it would change the reach of
+                // tokens that running services already hold, without those services ever asking for it. A
+                // different one is refused rather than ignored, so the caller is not told it was applied.
+                var requestedOrganizationId = request.OrganizationId?.Trim();
+                if (!string.IsNullOrEmpty(requestedOrganizationId)
+                    && !string.Equals(requestedOrganizationId, existing.OrganizationId?.Trim(), StringComparison.Ordinal))
+                    return ClientCredentialSaveFailure(ErrorImmutableField, "OrganizationId of an existing client credential cannot be changed. Create a new client credential.");
+
                 existing.Name = request.Name;
                 existing.IsActive = request.IsActive;
                 existing.AccessTokenValidForNumberMinutes = request.AccessTokenValidForNumberMinutes;
@@ -813,10 +824,6 @@ namespace Authentication.DomainService.Services
                 existing.LastUpdatedDate = DateTime.UtcNow;
                 existing.Roles = roles;
                 existing.Permissions = permissions;
-
-                // OrganizationId is deliberately not updated. Re-scoping a live credential would
-                // change the reach of tokens that running services already hold, without those
-                // services ever asking for it.
 
                 // A credential saved before Blocks Secrets still holds its plaintext: the edit moves
                 // the same value to the secret store, so a client already holding it keeps working.

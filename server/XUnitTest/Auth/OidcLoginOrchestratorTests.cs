@@ -933,11 +933,11 @@ namespace XUnitTest.Auth
         {
             ClientIs(null);
             var unknown = await RunBranch(branch, "client-1", RegisteredRedirectUri);
-            ShouldAnswer(unknown, "invalid_client", "OIDC client 'client-1' not found or not configured");
+            ShouldAnswer(unknown, "invalid_client", "OIDC client 'client-1' not found or not configured in the tenant resolved from the request");
 
             ClientIs(new OidcClientRegistration { ClientId = "client-1", IsActive = false, RedirectUris = [RegisteredRedirectUri] });
             var inactive = await RunBranch(branch, "client-1", RegisteredRedirectUri);
-            ShouldAnswer(inactive, "invalid_client", "OIDC client 'client-1' not found or not configured");
+            ShouldAnswer(inactive, "invalid_client", "OIDC client 'client-1' not found or not configured in the tenant resolved from the request");
             NothingElseRan();
         }
 

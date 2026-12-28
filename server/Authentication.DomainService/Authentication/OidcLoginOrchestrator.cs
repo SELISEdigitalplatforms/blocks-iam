@@ -252,7 +252,7 @@ namespace Authentication.DomainService.Authentication
             // An inactive client gets the same answer as an unknown one.
             if (!usable)
             {
-                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = $"OIDC client '{clientId}' not found or not configured" }), null);
+                return (new BadRequestObjectResult(new { error = ErrorInvalidClient, error_description = $"OIDC client '{clientId}' not found or not configured in the tenant resolved from the request" }), null);
             }
 
             // Every client, device flow included: a non-blank address must be registered.

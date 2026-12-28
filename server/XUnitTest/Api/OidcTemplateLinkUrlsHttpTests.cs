@@ -23,19 +23,21 @@ using XUnitTest.Auth;
 
 namespace XUnitTest.ApiTests;
 
-/// <summary>blocks-iam#738: the console sends the terms and privacy addresses; IAM keeps and returns them.</summary>
-public sealed class OidcTemplateLegalLinksHttpTests
+/// <summary>blocks-iam#738: the console sends the terms, privacy and support addresses; IAM keeps and returns them.</summary>
+public sealed class OidcTemplateLinkUrlsHttpTests
 {
     private const string TermsUrl = "https://tenant.example/terms";
     private const string PrivacyUrl = "https://tenant.example/privacy";
+    private const string SupportUrl = "mailto:support@tenant.example";
 
     [Fact]
     public async Task Put_ConsoleFieldNames_BindToTheTemplate()
     {
-        var saved = await PutAsync(TermsUrl, PrivacyUrl);
+        var saved = await PutAsync(TermsUrl, PrivacyUrl, SupportUrl);
 
-        saved.TermsLinkUrl.Should().Be(TermsUrl);
-        saved.PrivacyLinkUrl.Should().Be(PrivacyUrl);
+        saved.Signup!.TermsLinkUrl.Should().Be(TermsUrl);
+        saved.Signup.PrivacyLinkUrl.Should().Be(PrivacyUrl);
+        saved.Shared!.SupportLinkUrl.Should().Be(SupportUrl);
     }
 
     [Theory]
@@ -44,10 +46,11 @@ public sealed class OidcTemplateLegalLinksHttpTests
     [InlineData("  ")]
     public async Task Put_ClearedAddress_IsKeptAsNotSet(string? cleared)
     {
-        var saved = await PutAsync(cleared, cleared);
+        var saved = await PutAsync(cleared, cleared, cleared);
 
-        saved.TermsLinkUrl.Should().BeNull();
-        saved.PrivacyLinkUrl.Should().BeNull();
+        saved.Signup!.TermsLinkUrl.Should().BeNull();
+        saved.Signup.PrivacyLinkUrl.Should().BeNull();
+        saved.Shared!.SupportLinkUrl.Should().BeNull();
     }
 
     [Fact]
@@ -56,15 +59,17 @@ public sealed class OidcTemplateLegalLinksHttpTests
         var template = OidcUiTemplateTestData.ValidTemplate();
         template.Pages!.Signup!.TermsLinkUrl = TermsUrl;
         template.Pages.Signup.PrivacyLinkUrl = PrivacyUrl;
+        template.Pages.Shared!.SupportLinkUrl = SupportUrl;
         var service = new Mock<IAuthenticationDomainService>();
         service.Setup(s => s.GetOidcTemplateForManagementAsync()).ReturnsAsync(template);
         await using var app = await StartAsync(service);
 
         var json = JsonNode.Parse(await app.GetTestClient().GetStringAsync("/oidc-template"))!;
 
-        var signup = json["template"]!["pages"]!["signup"]!;
-        signup["termsLinkUrl"]!.GetValue<string>().Should().Be(TermsUrl);
-        signup["privacyLinkUrl"]!.GetValue<string>().Should().Be(PrivacyUrl);
+        var pages = json["template"]!["pages"]!;
+        pages["signup"]!["termsLinkUrl"]!.GetValue<string>().Should().Be(TermsUrl);
+        pages["signup"]!["privacyLinkUrl"]!.GetValue<string>().Should().Be(PrivacyUrl);
+        pages["shared"]!["supportLinkUrl"]!.GetValue<string>().Should().Be(SupportUrl);
     }
 
     [Fact]
@@ -76,19 +81,22 @@ public sealed class OidcTemplateLegalLinksHttpTests
 
         read.TermsLinkUrl.Should().Be(TermsUrl);
         read.PrivacyLinkUrl.Should().Be(PrivacyUrl);
+        BsonSerializer.Deserialize<OidcUiSharedPage>(new OidcUiSharedPage { SupportLinkUrl = SupportUrl }.ToBsonDocument())
+            .SupportLinkUrl.Should().Be(SupportUrl);
     }
 
     [Fact]
-    public void StoredTemplate_FromBeforeTheFields_LoadsWithBothNotSet()
+    public void StoredTemplate_FromBeforeTheFields_LoadsWithNoneSet()
     {
         var read = BsonSerializer.Deserialize<OidcUiSignupPage>(new BsonDocument("TermsLinkText", "Terms"));
 
         read.TermsLinkText.Should().Be("Terms");
         read.TermsLinkUrl.Should().BeNull();
         read.PrivacyLinkUrl.Should().BeNull();
+        BsonSerializer.Deserialize<OidcUiSharedPage>(new BsonDocument("SupportLinkText", "Support")).SupportLinkUrl.Should().BeNull();
     }
 
-    private static async Task<OidcUiSignupPage> PutAsync(string? termsUrl, string? privacyUrl)
+    private static async Task<OidcUiTemplatePages> PutAsync(string? termsUrl, string? privacyUrl, string? supportUrl)
     {
         SaveOidcUiTemplateRequest? saved = null;
         var service = new Mock<IAuthenticationDomainService>();
@@ -100,11 +108,12 @@ public sealed class OidcTemplateLegalLinksHttpTests
         var signup = body["pages"]!["signup"]!.AsObject();
         signup["termsLinkUrl"] = termsUrl;
         signup["privacyLinkUrl"] = privacyUrl;
+        body["pages"]!["shared"]!["supportLinkUrl"] = supportUrl;
 
         var response = await app.GetTestClient().PutAsync("/oidc-template", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        return saved!.Pages!.Signup!;
+        return saved!.Pages!;
     }
 
     private static async Task<WebApplication> StartAsync(Mock<IAuthenticationDomainService> service)

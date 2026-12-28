@@ -85,6 +85,22 @@ describe("Terms and privacy addresses (blocks-iam#738)", () => {
   );
 });
 
+describe("Support address (blocks-iam#738)", () => {
+  const supportWith = (shared: Record<string, unknown>) =>
+    normalizeOidcUiTemplate({ pages: { shared } } as unknown as IOidcUiTemplate).pages.shared
+      .supportLinkUrl;
+
+  it("keeps the tenant's address", () => {
+    expect(supportWith({ supportLinkUrl: "mailto:support@tenant.example" })).toBe(
+      "mailto:support@tenant.example",
+    );
+  });
+
+  it.each([{}, { supportLinkUrl: null }])("keeps today's page when none is stored: %j", (shared) => {
+    expect(supportWith(shared)).toBe("https://docs.seliseblocks.com/");
+  });
+});
+
 describe("Email-first page (blocks-iam#754, §6.5, H11, H12)", () => {
   const ENGLISH_DEFAULTS = {
     heading: "Sign in",

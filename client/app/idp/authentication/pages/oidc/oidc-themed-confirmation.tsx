@@ -4,8 +4,6 @@ import { AppearanceControls } from "@/components/appearance-controls/appearance-
 import type { IOidcUiTemplate } from "@blocks-idp/authentication/models/oidc-ui-template";
 import { buildOidcThemeStyle, OidcBrand, OidcFooter, useOidcResolvedTheme } from "./oidc-auth-shell";
 
-const SUPPORT_URL = "https://docs.seliseblocks.com/";
-
 type Props = Readonly<{
   template: IOidcUiTemplate;
   title: string;
@@ -18,6 +16,8 @@ type Props = Readonly<{
 export function OidcThemedConfirmation({ template, title, subtitle, actionTitle, actionSubtitle, action }: Props) {
   const mode = useOidcResolvedTheme();
   const shared = template.pages.shared;
+  // An email address opens the mail app; a new tab would only stay behind empty.
+  const supportTarget = shared.supportLinkUrl.startsWith("mailto:") ? undefined : "_blank";
 
   return (
     <div className="oidc-scifi-root min-h-dvh bg-(--bg) text-(--fg)" style={buildOidcThemeStyle(template.theme[mode])}>
@@ -49,7 +49,7 @@ export function OidcThemedConfirmation({ template, title, subtitle, actionTitle,
             <span className="inline-flex items-center gap-1.5">
               <HelpCircle className="h-4 w-4 text-(--accent)" aria-hidden />
               {shared.helpPrompt}
-              <a className="font-medium text-(--accent)" href={SUPPORT_URL} target="_blank" rel="noreferrer">{shared.supportLinkText}</a>
+              <a className="font-medium text-(--accent)" href={shared.supportLinkUrl} target={supportTarget} rel="noreferrer">{shared.supportLinkText}</a>
             </span>
           </div>
         </section>

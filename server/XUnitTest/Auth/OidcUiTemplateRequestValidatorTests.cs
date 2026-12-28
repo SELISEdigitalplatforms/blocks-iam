@@ -241,6 +241,45 @@ namespace XUnitTest.Auth
         }
 
         [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("https://tenant.example/support")]
+        [InlineData("http://tenant.example/support")]
+        [InlineData("mailto:support@tenant.example")]
+        [InlineData("mailto:first.last+help@mail.tenant.example")]
+        public async Task SupportLinkUrl_AcceptsWebAndEmailAddressesAndBlank(string? value)
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.Shared!.SupportLinkUrl = value;
+
+            (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("support@tenant.example")]
+        [InlineData("mailto:")]
+        [InlineData("mailto:support")]
+        [InlineData("mailto:support@tenant")]
+        [InlineData("mailto:support@tenant.example\n")]
+        [InlineData("mailto:support@tenant.example?bcc=other@evil.example")]
+        [InlineData("mailto:support@tenant.example,other@evil.example")]
+        [InlineData("javascript:alert(1)")]
+        [InlineData("data:text/html,hello")]
+        [InlineData("tel:+41000000000")]
+        [InlineData("/support")]
+        public async Task SupportLinkUrl_RejectsAnythingElseAndNamesTheField(string value)
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.Shared!.SupportLinkUrl = value;
+
+            var result = await _validator.ValidateAsync(request);
+
+            var error = result.Errors.Should().ContainSingle().Which;
+            error.PropertyName.Should().Be("Pages.Shared.SupportLinkUrl");
+            error.ErrorMessage.Should().Contain("http or https").And.Contain("mailto:");
+        }
+
+        [Theory]
         [InlineData("#abc")]
         [InlineData("#A1b2C3")]
         public async Task RequiredColors_AcceptThreeOrSixDigitHex(string value)

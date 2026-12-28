@@ -269,6 +269,9 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.FooterText).RequiredText(200);
                 RuleFor(x => x.HelpPrompt).RequiredText(200);
                 RuleFor(x => x.SupportLinkText).RequiredText(200);
+                RuleFor(x => x.SupportLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrlOrMailto)
+                    .WithMessage(TemplateValidationRules.HttpUrlOrMailtoMessage);
             }
         }
     }
@@ -276,6 +279,7 @@ namespace Authentication.DomainService.OAuth
     internal static class TemplateValidationRules
     {
         public const string HttpUrlMessage = "must be an absolute http or https URL";
+        public const string HttpUrlOrMailtoMessage = "must be an absolute http or https URL, or an email address written as mailto:name@example.com";
         private const string HexColorMessage = "must be a valid hex color (#RGB or #RRGGBB)";
         private const string HexOrRgbaColorMessage = "must be a valid hex color (#RGB or #RRGGBB) or rgba(r,g,b,a) color";
 
@@ -287,6 +291,12 @@ namespace Authentication.DomainService.OAuth
         private static readonly Regex RgbaColorRegex = new(
             @"^rgba\(\s*(?<r>\d{1,3})\s*,\s*(?<g>\d{1,3})\s*,\s*(?<b>\d{1,3})\s*,\s*(?<a>(?:\d+(?:\.\d+)?|\.\d+))\s*\)$",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(100));
+
+        // One plain address: no display name, no second recipient, no ?subject= or ?bcc=.
+        private static readonly Regex MailtoRegex = new(
+            @"\Amailto:[A-Za-z0-9._+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z",
+            RegexOptions.CultureInvariant,
             TimeSpan.FromMilliseconds(100));
 
         public static IRuleBuilderOptions<T, string?> RequiredText<T>(
@@ -332,6 +342,9 @@ namespace Authentication.DomainService.OAuth
                 && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
                 && !string.IsNullOrWhiteSpace(uri.Host);
         }
+
+        public static bool BeOptionalHttpUrlOrMailto(string? value) =>
+            BeOptionalHttpUrl(value) || MailtoRegex.IsMatch(value!);
 
         private static bool IsRgbaColor(string value)
         {

@@ -889,6 +889,29 @@ namespace XUnitTest.ApiTests
         }
 
         [Fact]
+        public async Task SaveClientCredential_RefusedOrganizationChange_Is400()
+        {
+            var response = new SaveClientCredentialResponse { IsSuccess = false, Errors = new Dictionary<string, string> { ["immutable_field"] = "fixed" } };
+            _domainService.Setup(d => d.SaveClientCredentialAsync(It.IsAny<SaveClientCredentialRequest>())).ReturnsAsync(response);
+
+            var result = await CreateController().SaveClientCredential(new SaveClientCredentialRequest { ItemId = "cc-1" });
+
+            result.Result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeSameAs(response);
+        }
+
+        [Fact]
+        public async Task SaveClientCredential_OtherFailures_KeepAnsweringInTheBody()
+        {
+            var response = new SaveClientCredentialResponse { IsSuccess = false, Errors = new Dictionary<string, string> { ["not_found"] = "missing" } };
+            _domainService.Setup(d => d.SaveClientCredentialAsync(It.IsAny<SaveClientCredentialRequest>())).ReturnsAsync(response);
+
+            var result = await CreateController().SaveClientCredential(new SaveClientCredentialRequest { ItemId = "cc-1" });
+
+            result.Result.Should().BeNull();
+            result.Value.Should().BeSameAs(response);
+        }
+
+        [Fact]
         public async Task RotateClientCredentialSecret_DelegatesWithItemId()
         {
             var response = new RotateClientCredentialSecretResponse { IsSuccess = true, ClientSecret = "blxk_new" };

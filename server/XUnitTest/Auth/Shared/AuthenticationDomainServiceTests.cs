@@ -1201,8 +1201,39 @@ namespace XUnitTest.Auth.Shared
             _repo.Verify(r => r.SaveClientCredentialAsync(It.IsAny<ClientCredential>()), Times.Never);
         }
 
-        [Fact]
-        public async Task SaveClientCredential_Update_DoesNotChangeOrganization()
+        [Theory]
+        [InlineData("org-a", "org-b")]
+        [InlineData("default", "org-b")]
+        [InlineData("org-a", "default")]
+        public async Task SaveClientCredential_Update_DifferentOrganization_IsRefusedAndNothingChanges(string stored, string requested)
+        {
+            var existing = new ClientCredential { ItemId = "cc-1", Name = "old", ClientSecret = "plain", OrganizationId = stored };
+            _repo.Setup(r => r.GetClientCredentialByIdAsync("cc-1")).ReturnsAsync(existing);
+
+            var result = await Create().SaveClientCredentialAsync(new SaveClientCredentialRequest
+            {
+                ItemId = "cc-1",
+                Name = "new",
+                Roles = new() { "r" },
+                OrganizationId = requested
+            });
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, string>(
+                "immutable_field", "OrganizationId of an existing client credential cannot be changed. Create a new client credential."));
+            existing.Name.Should().Be("old");
+            existing.OrganizationId.Should().Be(stored);
+            _repo.Verify(r => r.SaveClientCredentialAsync(It.IsAny<ClientCredential>()), Times.Never);
+            _secrets.Verify(s => s.SetAsync(It.IsAny<SetSecretRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        [InlineData("org-a")]
+        [InlineData(" org-a ")]
+        public async Task SaveClientCredential_Update_SameOrNoOrganization_SavesAndKeepsTheOrganization(string? requested)
         {
             ClientCredential? saved = null;
             _repo.Setup(r => r.GetClientCredentialByIdAsync("cc-1"))
@@ -1211,15 +1242,36 @@ namespace XUnitTest.Auth.Shared
                 .Callback<ClientCredential>(c => saved = c)
                 .ReturnsAsync(new BaseResponse { IsSuccess = true });
 
-            await Create().SaveClientCredentialAsync(new SaveClientCredentialRequest
+            var result = await Create().SaveClientCredentialAsync(new SaveClientCredentialRequest
             {
                 ItemId = "cc-1",
                 Name = "new",
                 Roles = new() { "r" },
-                OrganizationId = "org-b"
+                OrganizationId = requested
             });
 
-            saved!.OrganizationId.Should().Be("org-a");
+            result.IsSuccess.Should().BeTrue();
+            saved!.Name.Should().Be("new");
+            saved.OrganizationId.Should().Be("org-a");
+        }
+
+        [Fact]
+        public async Task SaveClientCredential_Update_OutOfScopeWithADifferentOrganization_StillReportsNotFound()
+        {
+            SetOrganization("org-a");
+            _repo.Setup(r => r.GetClientCredentialByIdAsync("cc-1"))
+                .ReturnsAsync(new ClientCredential { ItemId = "cc-1", OrganizationId = "org-b" });
+
+            var result = await Create().SaveClientCredentialAsync(new SaveClientCredentialRequest
+            {
+                ItemId = "cc-1",
+                Name = "new",
+                Roles = new() { "r" },
+                OrganizationId = "org-a"
+            });
+
+            result.Errors.Should().ContainKey("not_found").And.NotContainKey("immutable_field");
+            _repo.Verify(r => r.SaveClientCredentialAsync(It.IsAny<ClientCredential>()), Times.Never);
         }
 
         [Fact]

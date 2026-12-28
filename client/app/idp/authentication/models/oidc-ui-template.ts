@@ -122,7 +122,7 @@ export interface IOidcUiTemplate {
     };
     mfa: { heading: string; submitButton: string; resendButton: string | null };
     accountSelector: { heading: string; subheading: string | null; bodyText: string };
-    shared: { footerText: string; helpPrompt: string; supportLinkText: string };
+    shared: { footerText: string; helpPrompt: string; supportLinkText: string; supportLinkUrl: string };
     /**
      * The login page's email step (shown when the project asks for the email first). In
      * redirectingMessage, every `{provider}` is replaced by the matched sign-in's name.
@@ -381,6 +381,7 @@ export const DEFAULT_OIDC_UI_TEMPLATE: IOidcUiTemplate = {
         footerText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_FOOTER_TEXT"),
         helpPrompt: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_HELP_PROMPT"),
         supportLinkText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SHARED_SUPPORT_LINK_TEXT"),
+        supportLinkUrl: "https://docs.seliseblocks.com/",
       },
       emailFirst: {
         heading: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.EMAIL_FIRST_HEADING"),
