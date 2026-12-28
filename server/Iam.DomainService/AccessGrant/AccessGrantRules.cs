@@ -14,7 +14,8 @@ namespace Iam.DomainService.AccessGrant
     /// from a standalone role or a direct permission: the organization's owner) or a descendant (may
     /// assign held roles and roles below its management roles, but manages only users and roles below
     /// itself). Nobody edits itself or a role it holds, copies from <c>default</c> are read-only
-    /// outside <c>default</c>, and a slug the organization does not know is never a source of power.
+    /// outside <c>default</c> (except to a top client credential of <c>default</c>), and a slug the
+    /// organization does not know is never a source of power.
     /// </remarks>
     public static class AccessGrantRules
     {
@@ -221,6 +222,12 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>A top user acting tenant-wide: the one non-system caller that stands in for the system user (R6, R10).</summary>
         private static bool IsTenantWideTop(GrantScope scope) => scope.Caller.IsTenantWideCaller && scope.IsTop;
 
+        /// <summary>
+        /// A top client credential of <c>default</c>, the one non-system caller that may edit an
+        /// organization's copy of a role (R5). A signed-in user of <c>default</c> may not.
+        /// </summary>
+        private static bool IsTenantWideTopClient(GrantScope scope) => scope.Caller.IsClient && IsTenantWideTop(scope);
+
         /// <summary>A role below the caller, or one the caller holds too that gives no power to manage.</summary>
         private static bool IsBelowOrSharedBase(GrantScope scope, string slug) =>
             scope.ManagedRoles.Contains(slug)
@@ -314,6 +321,12 @@ namespace Iam.DomainService.AccessGrant
         /// any parent, any permission. A descendant only a role below it, kept below it, and may add
         /// only permissions its own roles carry.
         /// </summary>
+        /// <remarks>
+        /// One caller may edit a copy: a top client credential of <c>default</c>, for automation that
+        /// sets one organization's permissions on a shared role. In practice that is
+        /// roles/assign-permissions only: roles/update and DELETE roles/{id} refuse a copy for every
+        /// caller before they ask this rule.
+        /// </remarks>
         /// <param name="scope">The caller's power.</param>
         /// <param name="role">The role as stored.</param>
         /// <param name="newParentSlug">The parent after the change; only checked when <paramref name="parentChanged"/>.</param>
@@ -333,7 +346,7 @@ namespace Iam.DomainService.AccessGrant
                 return null;
             }
 
-            if (role.CreatedFromDefault)
+            if (role.CreatedFromDefault && !IsTenantWideTopClient(scope))
             {
                 return new GrantDenial(EditRole, role.Slug, "default_copy_is_read_only");
             }
