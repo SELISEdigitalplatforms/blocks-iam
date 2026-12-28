@@ -29,6 +29,10 @@ namespace Api.Controllers
         private readonly IBuiltInNotificationSender? _notificationSender;
         private readonly ILogger<SecurityController> _logger;
 
+        // Warnings of the single-session sign-out, also used as error codes in the answers.
+        private const string CannotRevokeCurrentSession = "cannot_revoke_current_session";
+        private const string SessionNotFound = "session_not_found";
+
         private const int MinReasonLength = 3;
         private const int MaxReasonLength = 500;
 
@@ -93,7 +97,7 @@ namespace Api.Controllers
             var details = await _securityQueryService.GetSessionDetailsAsync(actor, sessionId, ct);
             if (details.Overview == null)
             {
-                return NotFound(new { error = "session_not_found" });
+                return NotFound(new { error = SessionNotFound });
             }
             return Ok(details);
         }
@@ -117,14 +121,14 @@ namespace Api.Controllers
             var result = await _sessionRevocationService.RevokeSessionAsync(
                 sessionId, actor, currentSessionId, req?.Reason, ct);
 
-            if (result.Warnings.Contains("cannot_revoke_current_session"))
+            if (result.Warnings.Contains(CannotRevokeCurrentSession))
             {
-                return BadRequest(new { error = "cannot_revoke_current_session", hint = "POST /auth/logout" });
+                return BadRequest(new { error = CannotRevokeCurrentSession, hint = "POST /auth/logout" });
             }
 
-            if (result.Warnings.Contains("session_not_found"))
+            if (result.Warnings.Contains(SessionNotFound))
             {
-                return BadRequest(new { error = "session_not_found" });
+                return BadRequest(new { error = SessionNotFound });
             }
 
             return Ok(result);
@@ -224,9 +228,9 @@ namespace Api.Controllers
             var result = await _sessionRevocationService.RevokeRefreshTokenAsync(
                 tokenId, actor, currentSessionId, req?.Reason, ct);
 
-            if (result.Warnings.Contains("cannot_revoke_current_session"))
+            if (result.Warnings.Contains(CannotRevokeCurrentSession))
             {
-                return BadRequest(new { error = "cannot_revoke_current_session", hint = "POST /auth/logout" });
+                return BadRequest(new { error = CannotRevokeCurrentSession, hint = "POST /auth/logout" });
             }
 
             if (result.Warnings.Contains("refresh_token_not_found"))
@@ -333,12 +337,12 @@ namespace Api.Controllers
             }
 
             if (result.Warnings.Contains("refresh_token_revoke_skipped:db_unreachable")
-                || result.Warnings.Contains("cannot_revoke_current_session"))
+                || result.Warnings.Contains(CannotRevokeCurrentSession))
             {
                 return SessionOutcome.Failed;
             }
 
-            return result.AlreadyRevoked || result.Warnings.Contains("session_not_found")
+            return result.AlreadyRevoked || result.Warnings.Contains(SessionNotFound)
                 ? SessionOutcome.AlreadyGone
                 : SessionOutcome.Revoked;
         }
