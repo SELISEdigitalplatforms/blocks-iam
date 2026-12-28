@@ -19,7 +19,7 @@ namespace Authentication.DomainService.Authentication
         void ClearIdpSessionCookie(HttpResponse response);
         Task<LogoutResponse> LogoutUser(string refreshToken, HttpRequest httpRequest);
         Task<LogoutResponse> LogoutAll(HttpRequest httpRequest);
-        Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest);
+        Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest, string? presentedRefreshToken = null);
         Task<LogoutFlowResult> ExecuteLogoutAsync(LogoutRequest request, HttpContext httpContext);
         string CookieToken(HttpRequest request);
         bool DeleteCookie(HttpRequest request);

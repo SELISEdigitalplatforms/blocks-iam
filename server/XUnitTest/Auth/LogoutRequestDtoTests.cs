@@ -13,6 +13,17 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
+        public void LogoutRequest_ReadsBothSpellingsOfTheToken()
+        {
+            var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+
+            System.Text.Json.JsonSerializer.Deserialize<LogoutRequest>("{\"refreshToken\":\"a\"}", web)!
+                .RefreshToken.Should().Be("a");
+            System.Text.Json.JsonSerializer.Deserialize<LogoutRequest>("{\"refresh_token\":\"b\"}", web)!
+                .OAuthRefreshToken.Should().Be("b");
+        }
+
+        [Fact]
         public void LogoutAllRequest_DefaultUseBackchannel_IsFalse()
         {
             new LogoutAllRequest().UseBackchannel.Should().BeFalse();

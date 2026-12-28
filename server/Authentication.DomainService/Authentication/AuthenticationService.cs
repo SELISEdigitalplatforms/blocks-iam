@@ -274,13 +274,18 @@ namespace Authentication.DomainService.Authentication
 
         }
 
-        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest)
+        /// <summary>
+        /// Revokes every refresh token the request identifies: all <c>rt_*</c> cookies, plus
+        /// <paramref name="presentedRefreshToken"/>, the only one a caller without cookies (API, SDK, CLI) has.
+        /// Success with nothing revoked is reserved for a request that identified no token at all.
+        /// </summary>
+        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest, string? presentedRefreshToken = null)
         {
             _logger.LogInformation("Logout from all sites process start");
 
             var refreshTokenCookiePrefix = $"{IdpConstants.RefreshTokenCookieName}_";
             var idpSessionIds = new List<string>();
-            var processedAny = false;
+            var processedTokens = new HashSet<string>(StringComparer.Ordinal);
             var anySuccess = false;
 
             foreach (var cookie in httpRequest.Cookies)
@@ -297,17 +302,7 @@ namespace Authentication.DomainService.Authentication
                     continue;
                 }
 
-                processedAny = true;
-
-                var refreshTokenSession = await ReadRefreshTokenCacheAsync(refreshToken);
-                var result = await ProcessLogout(refreshToken, httpRequest, refreshTokenSession);
-
-                if (result && !string.IsNullOrWhiteSpace(refreshTokenSession?.SessionId) && !idpSessionIds.Contains(refreshTokenSession?.SessionId))
-                {
-                    idpSessionIds.Add(refreshTokenSession!.SessionId!);
-                }
-
-                anySuccess |= result;
+                var result = await RevokeOneAsync(refreshToken);
 
                 _logger.LogInformation(
                     "Logout from all sites processed cookie {CookieKey} (success={Success})",
@@ -315,13 +310,36 @@ namespace Authentication.DomainService.Authentication
                     result);
             }
 
+            if (!string.IsNullOrWhiteSpace(presentedRefreshToken) && !processedTokens.Contains(presentedRefreshToken))
+            {
+                var result = await RevokeOneAsync(presentedRefreshToken);
+
+                _logger.LogInformation("Logout from all sites processed the presented refresh token (success={Success})", result);
+            }
+
             await ProcessTimeline(httpRequest, false);
 
             return new LogoutResponse
             {
-                IsSuccess = anySuccess || !processedAny,
+                IsSuccess = anySuccess || processedTokens.Count == 0,
                 IdpSessionIds = idpSessionIds,
             };
+
+            async Task<bool> RevokeOneAsync(string refreshToken)
+            {
+                processedTokens.Add(refreshToken);
+
+                var refreshTokenSession = await ReadRefreshTokenCacheAsync(refreshToken);
+                var result = await ProcessLogout(refreshToken, httpRequest, refreshTokenSession);
+
+                if (result && !string.IsNullOrWhiteSpace(refreshTokenSession?.SessionId) && !idpSessionIds.Contains(refreshTokenSession.SessionId))
+                {
+                    idpSessionIds.Add(refreshTokenSession.SessionId);
+                }
+
+                anySuccess |= result;
+                return result;
+            }
         }
 
         public async Task<LogoutFlowResult> ExecuteLogoutAsync(LogoutRequest request, HttpContext httpContext)
@@ -329,7 +347,8 @@ namespace Authentication.DomainService.Authentication
             _logger.LogInformation("Logout flow start");
 
             DomainResolver.ResetToOriginalBlocksContextForImpersonation();
-            var refreshToken = string.IsNullOrWhiteSpace(request?.RefreshToken)? CookieToken(httpContext.Request) : request!.RefreshToken;
+            var bodyToken = string.IsNullOrWhiteSpace(request?.RefreshToken) ? request?.OAuthRefreshToken : request.RefreshToken;
+            var refreshToken = string.IsNullOrWhiteSpace(bodyToken) ? CookieToken(httpContext.Request) : bodyToken;
 
             if (string.IsNullOrWhiteSpace(refreshToken))
             {
@@ -343,7 +362,7 @@ namespace Authentication.DomainService.Authentication
 
             var tenant = _tenants.GetTenantByID(BlocksContext.GetContext()?.TenantId ?? "");
             var logoutResult = tenant.IsRootTenant?
-                               await LogoutUserFromAllSites(httpContext.Request):
+                               await LogoutUserFromAllSites(httpContext.Request, refreshToken):
                                await LogoutUser(refreshToken, httpContext.Request);
 
             if (!logoutResult.IsSuccess)
