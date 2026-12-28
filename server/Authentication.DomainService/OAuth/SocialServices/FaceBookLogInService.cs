@@ -1,5 +1,7 @@
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 
@@ -15,7 +17,7 @@ namespace Authentication.DomainService.OAuth.SocialServices
         public FaceBookLogInService(
             ILogger<FaceBookLogInService> logger,
             IAuthenticationRepository authenticationRepository,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver)
         {
             _logger = logger;

@@ -8,7 +8,7 @@ namespace Mfa.DomainService.Services
         Task<OtpGenerationResponse> GenerateOTPAsync(OtpGenerationRequest request);
         Task<OtpVerificationResponse> VerifyOTPAsync(VerifyOtpRequest request);
         Task<string?> GetChallengeOwnerAsync(string mfaId);
-        Task<OtpGenerationResponse> ResendOtpAsync(string mfaId, string sendPhoneNumberAsEmailDomain);
+        Task<OtpGenerationResponse> ResendOtpAsync(string mfaId);
         Task<BaseResponse> DisableUserMfa(DisableUserMfaRequest request);
     }
 }

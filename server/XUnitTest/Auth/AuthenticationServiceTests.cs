@@ -9,6 +9,7 @@ using Authentication.DomainService.Oidc.Repositories;
 using Authentication.DomainService.Services;
 using Authentication.DomainService.Shared;
 using Authentication.DomainService.Shared.Dtos;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
 using FluentAssertions;
 using Idp.DomainService.Oidc.Contracts;
@@ -37,6 +38,7 @@ namespace XUnitTest.Auth
         private readonly Mock<ITenants> _tenants = new();
         private readonly Mock<IUserActivityDispatcher> _activity = new();
         private readonly Mock<IRefreshTokenRepository> _refresh = new();
+        private readonly Mock<IHttpClientFactory> _httpFactory = new();
         private FakeLoginPolicy LoginPolicy { get; } = new();
 
         private const string TenantId = "tenant-1";
@@ -61,7 +63,7 @@ namespace XUnitTest.Auth
 
         private AuthenticationService Create() =>
             new(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, LoginPolicy);
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, LoginPolicy, _httpFactory.Object);
 
         private static DefaultHttpContext HttpContextWithCookie(string? name = null, string? value = null)
         {
@@ -721,7 +723,7 @@ namespace XUnitTest.Auth
             policy.Setup(p => p.GetOptionsByPlaceAsync(appClient)).ReturnsAsync(
                 new LoginOptionsByPlace(Embedded: new LoginOptions(false, false, []), Oidc: new LoginOptions(true, false, [])));
             var service = new AuthenticationService(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object);
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object, _httpFactory.Object);
 
             var result = await service.GetLoginOptionsAsync("app-1");
 
@@ -741,7 +743,7 @@ namespace XUnitTest.Auth
             policy.Setup(p => p.GetOptionsByPlaceAsync(appClient)).ReturnsAsync(
                 new LoginOptionsByPlace(Embedded: new LoginOptions(false, true, [SocialProvider()]), Oidc: new LoginOptions(true, false, [])));
             var service = new AuthenticationService(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object);
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object, _httpFactory.Object);
 
             var result = await service.GetLoginOptionsAsync(appClientId: "app-1");
 
@@ -798,7 +800,7 @@ namespace XUnitTest.Auth
             policy.Setup(p => p.GetOptionsByPlaceAsync(appClient)).ReturnsAsync(
                 new LoginOptionsByPlace(new LoginOptions(true, false, []), new LoginOptions(false, true, [SocialProvider()])));
             var service = new AuthenticationService(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object);
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object, _httpFactory.Object);
 
             var result = await service.GetLoginOptionsAsync(appClientId: "app-1");
 
@@ -1095,6 +1097,40 @@ namespace XUnitTest.Auth
             result.Should().BeTrue();
         }
 
+        [Fact]
+        public async Task TriggerBackchannelLogoutAll_SendsAFingerprint_NotTheSessionCookie()
+        {
+            const string sessionId = "KnWBG9ueDVFND2WZa2X9G8_raw-session";
+            _repo.Setup(r => r.GetOIDCCredentialsByTenantAsync()).ReturnsAsync(new List<OidcClientRegistration>
+            {
+                new() { ItemId = "c1", ClientId = "c1", BackChannelLogoutUri = "https://app.example.com/logout" }
+            });
+            _domain.Setup(d => d.GetVisitorsIpAddresses(It.IsAny<HttpContext>())).Returns(new List<string>());
+            var handler = new CapturingHandler();
+            _httpFactory.Setup(f => f.CreateClient(OutboundHttpClients.BackchannelLogout)).Returns(new HttpClient(handler));
+
+            var context = HttpContextWithCookie(IdpConstants.BuildIdpSessionCookieKey(TenantId), sessionId);
+            var result = await Create().TriggerBackchannelLogoutAllAsync(context.Request);
+
+            result.Should().BeTrue();
+            handler.Bodies.Should().ContainSingle();
+            handler.Bodies[0].Should().NotContain(sessionId);
+            using var body = System.Text.Json.JsonDocument.Parse(handler.Bodies[0]);
+            body.RootElement.GetProperty("session_id").GetString().Should().Be(SecretLogMask.Fingerprint(sessionId));
+            body.RootElement.GetProperty("user_id").GetString().Should().Be("actor-1");
+        }
+
+        private sealed class CapturingHandler : HttpMessageHandler
+        {
+            public List<string> Bodies { get; } = [];
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            }
+        }
+
         // ---------- BuildOidcUserInfoAsync ----------
 
         [Fact]
@@ -1103,6 +1139,51 @@ namespace XUnitTest.Auth
             var (isValid, info) = await Create().BuildOidcUserInfoAsync(new System.Security.Claims.ClaimsPrincipal());
             isValid.Should().BeFalse();
             info.Should().BeEmpty();
+        }
+
+        // The console asks who is signed in on every page load. Inside a deleted environment there is no user store left
+        // to read, and a failure here would look like a sign-out.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task BuildOidcUserInfo_InsideAnEnvironment_ReadsTheUserOnlyWhileTheEnvironmentExists(bool exists)
+        {
+            BlocksContext.SetContext(BlocksContext.Create(
+                tenantId: "environment-1", roles: null, userId: "user-9", impersonated: true,
+                isAuthenticated: true, requestUri: "https://test", organizationId: "default",
+                permissions: null, expireOn: DateTime.UtcNow.AddHours(1), email: null,
+                userName: null, phoneNumber: null, displayName: null, oauthToken: null,
+                originalTenantId: TenantId, impersonationSessionId: "imp-1", applicationDomain: "test"));
+            var environment = new Tenant
+            {
+                TenantId = "environment-1",
+                DbConnectionString = string.Empty,
+                JwtTokenParameters = new JwtTokenParameters { PrivateCertificatePassword = string.Empty, IssueDate = DateTime.UtcNow },
+            };
+            _tenants.Setup(t => t.GetTenantByID("environment-1")).Returns(exists ? environment : null);
+            var user = _repo.Setup(r => r.GetUserByIdAsync("user-9"));
+            if (exists)
+            {
+                user.ReturnsAsync(new User { ItemId = "user-9", Email = "jane@x.com" });
+            }
+            else
+            {
+                user.ThrowsAsync(new InvalidOperationException("Could not initialize database for tenant 'environment-1'"));
+            }
+
+            var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [
+                new System.Security.Claims.Claim("sub", "user-9"),
+                new System.Security.Claims.Claim("scope", "openid profile email"),
+                new System.Security.Claims.Claim(BlocksContext.TENANT_ID_CLAIM, "environment-1"),
+            ]));
+
+            var (isValid, info) = await Create().BuildOidcUserInfoAsync(principal);
+
+            isValid.Should().BeTrue();
+            info["sub"].Should().Be("user-9");
+            info[BlocksContext.TENANT_ID_CLAIM].Should().Be("environment-1");
+            info.ContainsKey("email").Should().Be(exists);
         }
 
         [Fact]
@@ -1630,7 +1711,7 @@ namespace XUnitTest.Auth
                 Embedded: new LoginOptions(false, false, []),
                 Oidc: new LoginOptions(true, true, [OidcEntry("hosted-ms")])));
             var service = new AuthenticationService(NullLogger<AuthenticationService>.Instance, _cache.Object, _repo.Object, _domain.Object,
-                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object);
+                _session.Object, _tenants.Object, _activity.Object, _refresh.Object, policy.Object, _httpFactory.Object);
 
             var result = await service.GetLoginOptionsAsync("hosted-1");
 

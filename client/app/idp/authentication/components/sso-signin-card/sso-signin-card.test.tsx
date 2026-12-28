@@ -94,7 +94,11 @@ describe("SSOSigninCard", () => {
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(h.hrefSpy).toHaveBeenCalled());
-    expect(sessionStorage.getItem("oidc-sso-return-uri")).toBe("https://app.example.com/cb");
+    // Kept as the {clientId, redirectUri} pair the error page asks the server to confirm (C15).
+    expect(JSON.parse(sessionStorage.getItem("oidc-sso-return-uri") ?? "null")).toEqual({
+      clientId: "c",
+      redirectUri: "https://app.example.com/cb",
+    });
   });
 
   it("uses the oidc flow when mode is oidc", async () => {

@@ -31,8 +31,8 @@ namespace Mfa.DomainService.OTP.Services
             _messageClient = messageClient;
         }
 
-        public Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
-            => GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain, mailPurpose: null, resendCooldownSeconds: null);
+        public Task<OtpGenerationResponse> GenerateAsync(UserInfo userInfo)
+            => GenerateCoreAsync(userInfo, mailPurpose: null, resendCooldownSeconds: null);
 
         public Task<OtpGenerationResponse> GenerateCodeAsync(UserInfo userInfo, EmailCodeOptions options)
         {
@@ -47,32 +47,25 @@ namespace Mfa.DomainService.OTP.Services
                 throw new ArgumentOutOfRangeException(nameof(options), options.ResendCooldownSeconds, "A resend cool-down must be positive.");
             }
 
-            return GenerateCoreAsync(userInfo, sendPhoneNumberAsEmailDomain: null, options.MailPurpose, options.ResendCooldownSeconds);
+            return GenerateCoreAsync(userInfo, options.MailPurpose, options.ResendCooldownSeconds);
         }
 
         private async Task<OtpGenerationResponse> GenerateCoreAsync(
-            UserInfo userInfo, string? sendPhoneNumberAsEmailDomain, string? mailPurpose, int? resendCooldownSeconds)
+            UserInfo userInfo, string? mailPurpose, int? resendCooldownSeconds)
         {
-            var (email, sendPhoneNumberAsEmail, deliveryError) = ResolveDelivery(userInfo, sendPhoneNumberAsEmailDomain);
-            if (deliveryError != null)
-            {
-                return deliveryError;
-            }
-
             var context = MfaAuthenticationContext.Create(Guid.NewGuid().ToString(), userInfo.ItemId ?? string.Empty, UserMfaType.Email);
-            context.SendPhoneNumberAsEmailDomain = sendPhoneNumberAsEmail ? sendPhoneNumberAsEmailDomain : null;
             context.ExpiresAtUtc = context.LastSentUtc.AddSeconds(DefaultLifeCycleInSecond);
             context.MailPurpose = mailPurpose;
             context.ResendCooldownSeconds = resendCooldownSeconds;
 
             await _cacheClient.AddStringValueAsync(context.MfaId ?? string.Empty, context.Sterilize(), DefaultLifeCycleInSecond);
 
-            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail, mailPurpose);
+            var result = await SendMfaCodeAsync(userInfo.Email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", mailPurpose);
 
             return new OtpGenerationResponse { MfaId = context.MfaId, IsSuccess = result };
         }
 
-        public async Task<OtpGenerationResponse> ResendAsync(string mfaId, UserInfo userInfo, string? sendPhoneNumberAsEmailDomain = null)
+        public async Task<OtpGenerationResponse> ResendAsync(string mfaId, UserInfo userInfo)
         {
             if (string.IsNullOrWhiteSpace(mfaId) || !await _cacheClient.KeyExistsAsync(mfaId))
             {
@@ -117,50 +110,22 @@ namespace Mfa.DomainService.OTP.Services
                 };
             }
 
-            // The stored domain takes precedence so a resend re-routes to SMS even when the
-            // caller omits it; an explicit caller value still wins when provided.
-            var effectiveDomain = !string.IsNullOrWhiteSpace(sendPhoneNumberAsEmailDomain)
-                ? sendPhoneNumberAsEmailDomain
-                : context.SendPhoneNumberAsEmailDomain;
-
-            var (email, sendPhoneNumberAsEmail, deliveryError) = ResolveDelivery(userInfo, effectiveDomain);
-            if (deliveryError != null)
-            {
-                return deliveryError;
-            }
-
             // Regenerate the code under the SAME mfa_id (the previous code stops working) and keep
             // the ORIGINAL expiry, so the caller keeps the id it already has.
             context.MfaCode = MfaAuthenticationContext.GenerateSecureRandomNumber();
             context.LastSentUtc = DateTime.UtcNow;
             context.ExpiresAtUtc = expiresAtUtc;
-            context.SendPhoneNumberAsEmailDomain = sendPhoneNumberAsEmail ? effectiveDomain : null;
 
             await _cacheClient.AddStringValueAsync(mfaId, context.Sterilize(), remainingSeconds);
 
             // A code sent with a chosen template is re-sent with that template.
-            var result = await SendMfaCodeAsync(email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", sendPhoneNumberAsEmail, context.MailPurpose);
+            var result = await SendMfaCodeAsync(userInfo.Email ?? string.Empty, context.MfaCode ?? string.Empty, userInfo.Language ?? "en-US", context.MailPurpose);
 
             return new OtpGenerationResponse { MfaId = mfaId, IsSuccess = result };
         }
 
-        private static (string? Email, bool SendPhoneNumberAsEmail, OtpGenerationResponse? Error) ResolveDelivery(UserInfo userInfo, string? sendPhoneNumberAsEmailDomain)
-        {
-            if (string.IsNullOrWhiteSpace(sendPhoneNumberAsEmailDomain))
-            {
-                return (userInfo.Email, false, null);
-            }
-
-            if (string.IsNullOrWhiteSpace(userInfo.PhoneNumber))
-            {
-                return (null, false, new OtpGenerationResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "phonenumber_not_exist", "PhoneNumber not exist in user for mfa" } } });
-            }
-
-            var email = $"{userInfo.PhoneNumber.Replace(" ", string.Empty, StringComparison.Ordinal).Replace("+", "00", StringComparison.Ordinal)}@{sendPhoneNumberAsEmailDomain}";
-            return (email, true, null);
-        }
-
-        private async Task<bool> SendMfaCodeAsync(string email, string code, string language, bool sendPhoneNumberAsEmail = false, string? mailPurpose = null)
+        // The address is always the user's own email; no request can name another destination.
+        private async Task<bool> SendMfaCodeAsync(string email, string code, string language, string? mailPurpose)
         {
             var purpose = mailPurpose;
             if (string.IsNullOrWhiteSpace(purpose))
@@ -180,8 +145,7 @@ namespace Mfa.DomainService.OTP.Services
 
                 Purpose = purpose,
                 Language = language,
-                To = [email],
-                SendPhoneNumberAsEmail = sendPhoneNumberAsEmail
+                To = [email]
             };
 
             await _messageClient.SendToConsumerAsync(new ConsumerMessage<SendMail>

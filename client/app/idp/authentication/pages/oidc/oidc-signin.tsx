@@ -5,7 +5,7 @@ import { showErrorToast } from "@/hooks/use-toast";
 import { useAuthStore } from "@seliseblocks/genesis-os";
 import { Signin } from "@blocks-idp/authentication/pages/login";
 import { oauthService } from "@blocks-idp/authentication/services/oauth.service";
-import { useOIDCContext } from "@/layouts/oidc-layout";
+import { forgetStoredOidcTenant, useOIDCContext } from "@/layouts/oidc-layout";
 import {
   buildOIDCNavigationUrl,
   getCurrentOIDCParams,
@@ -19,6 +19,11 @@ import {
 } from "./oidc-login-skeleton";
 import { OIDC_LOGIN_PANEL } from "./oidc-panel-config";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
+import {
+  isNotFoundError,
+  LOGIN_PAGE_QUERY_OPTIONS,
+} from "@blocks-idp/authentication/hooks/login-page-query-options";
+import { OidcLoginUnavailable } from "./oidc-login-unavailable";
 import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
 import { tStatic, useT } from "@seliseblocks/genesis-os/i18n";
@@ -37,7 +42,11 @@ export const OIDCSignin = () => {
     data: oidcUiConfig,
     isLoading: isUiConfigLoading,
     isSuccess: isUiConfigLoaded,
-  } = useOidcUiConfig(tenantId);
+    isError: isUiConfigError,
+    isFetching: isUiConfigFetching,
+    error: uiConfigError,
+    refetch: refetchUiConfig,
+  } = useOidcUiConfig(tenantId, LOGIN_PAGE_QUERY_OPTIONS);
   const template = oidcUiConfig?.template;
   const showAnimationPanel = template?.layout.showAnimationPanel;
 
@@ -95,15 +104,43 @@ export const OIDCSignin = () => {
   // setting (the "create an account" link). All three are asked for here, side by side, and the
   // page waits for all of them, so it renders once, as configured, instead of drawing defaults
   // and correcting them. The form reads the same queries (same keys) from the cache.
-  const { isLoading: isLoginOptionsLoading } = useGetLoginOptions(
-    tenantId,
-    rendersLoginShell,
-    effectiveClientId,
-  );
-  const { isLoading: isSignUpSettingLoading } = useGetSignUpSetting(tenantId, {
+  const {
+    isLoading: isLoginOptionsLoading,
+    isError: isLoginOptionsError,
+    isFetching: isLoginOptionsFetching,
+    error: loginOptionsError,
+    refetch: refetchLoginOptions,
+  } = useGetLoginOptions(tenantId, rendersLoginShell, effectiveClientId, LOGIN_PAGE_QUERY_OPTIONS);
+  const {
+    isLoading: isSignUpSettingLoading,
+    isError: isSignUpSettingError,
+    refetch: refetchSignUpSetting,
+  } = useGetSignUpSetting(tenantId, {
     enabled: rendersLoginShell,
+    ...LOGIN_PAGE_QUERY_OPTIONS,
   });
   const isPageConfigLoading = isUiConfigLoading || isLoginOptionsLoading || isSignUpSettingLoading;
+
+  // Without the template or the login options there is no page to draw. A 404 means the tenant
+  // or application in the link does not exist: final, so it says so instead of loading forever.
+  // Anything else may pass, so the user can try again. The sign-up setting only decides whether
+  // the "create an account" link shows, so its failure just hides the link.
+  const loadFailure: "not-found" | "failed" | null =
+    isUiConfigError || isLoginOptionsError
+      ? isNotFoundError(uiConfigError) || isNotFoundError(loginOptionsError)
+        ? "not-found"
+        : "failed"
+      : null;
+  // A tenant the server does not know must not become the remembered fallback for later visits.
+  useEffect(() => {
+    if (isNotFoundError(uiConfigError)) forgetStoredOidcTenant(tenantId);
+  }, [uiConfigError, tenantId]);
+  const isRetryingLoad = loadFailure !== null && (isUiConfigFetching || isLoginOptionsFetching);
+  const retryLoad = () => {
+    if (isUiConfigError) void refetchUiConfig();
+    if (isLoginOptionsError) void refetchLoginOptions();
+    if (isSignUpSettingError) void refetchSignUpSetting();
+  };
 
   useEffect(() => {
     if (!code || !state) {
@@ -191,7 +228,11 @@ export const OIDCSignin = () => {
     );
   }
 
-  if (rendersLoginShell && (isPageConfigLoading || !template)) {
+  if (rendersLoginShell && loadFailure && !isRetryingLoad) {
+    return <OidcLoginUnavailable reason={loadFailure} onRetry={retryLoad} />;
+  }
+
+  if (rendersLoginShell && (isPageConfigLoading || isRetryingLoad || !template)) {
     return <OidcLoginPageSkeleton showSidePanel={readRememberedSidePanel(tenantId) ?? true} />;
   }
 

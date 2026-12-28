@@ -5,6 +5,8 @@ using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
 using Iam.DomainService.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Moq;
 using XUnitTest.TestSupport;
@@ -124,6 +126,57 @@ namespace XUnitTest.IamTests.Shared
             var col = Register(new[] { Activity(), Activity("a2") });
             MongoMock.SetupCount(col, 2);
             (await Sut().CountAsync("u1", new GetActivitiesRequest(), CancellationToken.None)).Should().Be(2);
+        }
+
+        // Sign-ins are recorded before an organization is known, so their rows have none.
+        [Fact]
+        public async Task OwnHistory_AddsSignInsWithoutAnOrganization_InTheListAndTheCount()
+        {
+            var (list, count) = await FiltersFor("actor-1");
+
+            var expected = new BsonArray
+            {
+                new BsonDocument("OrganizationId", "default"),
+                new BsonDocument
+                {
+                    { "OrganizationId", new BsonDocument("$in", new BsonArray { "", BsonNull.Value }) },
+                    { "Event", new BsonDocument("$in", new BsonArray { "login_success", "login_failure", "login_failure_account_locked" }) },
+                },
+            };
+            list["$or"].Should().Be(expected);
+            count["$or"].Should().Be(expected);
+            list["UserId"].Should().Be(new BsonString("actor-1"));
+        }
+
+        [Theory]
+        [InlineData("u1")]
+        [InlineData("")]
+        public async Task AnyoneElsesHistory_StaysLimitedToTheOrganization(string userId)
+        {
+            var (list, count) = await FiltersFor(userId);
+
+            list["OrganizationId"].Should().Be(new BsonString("default"));
+            count["OrganizationId"].Should().Be(new BsonString("default"));
+            list.Contains("$or").Should().BeFalse();
+        }
+
+        /// <summary>The filters the list and the count send to the database.</summary>
+        private async Task<(BsonDocument List, BsonDocument Count)> FiltersFor(string userId)
+        {
+            var col = Register();
+            var req = new GetActivitiesRequest { Filter = new GetActivitiesFilter() };
+
+            await Sut().GetAsync(userId, req, CancellationToken.None);
+            await Sut().CountAsync(userId, req, CancellationToken.None);
+
+            return (Condition("FindAsync"), Condition("CountDocumentsAsync"));
+
+            BsonDocument Condition(string method)
+            {
+                var filter = (FilterDefinition<UserActivity>)col.Invocations.Single(i => i.Method.Name == method).Arguments[0];
+                var registry = BsonSerializer.SerializerRegistry;
+                return filter.Render(new RenderArgs<UserActivity>(registry.GetSerializer<UserActivity>(), registry));
+            }
         }
     }
 }

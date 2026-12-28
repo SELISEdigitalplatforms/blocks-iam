@@ -39,7 +39,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
         private AuthenticationService Create() =>
             new(NullLogger<AuthenticationService>.Instance, new Mock<ICacheClient>().Object, _repo.Object, new Mock<IAuthenticationDomainService>().Object,
                 new Mock<IAuthSessionFacade>().Object, new Mock<ITenants>().Object, new Mock<IUserActivityDispatcher>().Object,
-                new Mock<IRefreshTokenRepository>().Object, new FakeLoginPolicy());
+                new Mock<IRefreshTokenRepository>().Object, new FakeLoginPolicy(), new Mock<IHttpClientFactory>().Object);
 
         private static ClaimsPrincipal Principal(string? organizationStatus)
         {

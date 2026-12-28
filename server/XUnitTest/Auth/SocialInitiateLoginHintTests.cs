@@ -70,7 +70,7 @@ namespace XUnitTest.Auth
 
         private AuthenticationService Create() =>
             new(_logger, _cache.Object, _repo.Object, _domain.Object, _session.Object, _tenants.Object,
-                _activity.Object, _refresh.Object, LoginPolicy);
+                _activity.Object, _refresh.Object, LoginPolicy, new Mock<IHttpClientFactory>().Object);
 
         private static IdentityProvider Provider(string provider, string authorizationUrl) => new()
         {

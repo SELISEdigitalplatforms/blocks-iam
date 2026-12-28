@@ -1,7 +1,9 @@
 using Authentication.DomainService.Services;
 using Iam.DomainService.Utilities;
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Authentication.DomainService.OAuth
@@ -16,7 +18,7 @@ namespace Authentication.DomainService.OAuth
         public GithubLogInService(
             ILogger<GithubLogInService> logger,
             IAuthenticationRepository authenticationRepository,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver)
         {
             _logger = logger;

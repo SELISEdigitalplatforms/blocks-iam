@@ -259,7 +259,7 @@ namespace XUnitTest.ApiTests
         [Fact]
         public async Task ResendOtp_ServiceReturnsErrors_ReturnsBadRequest()
         {
-            _mfaManagement.Setup(m => m.ResendOtpAsync(It.IsAny<string>(), It.IsAny<string>()))
+            _mfaManagement.Setup(m => m.ResendOtpAsync(It.IsAny<string>()))
                 .ReturnsAsync(new OtpGenerationResponse { Errors = new Dictionary<string, string> { { "e", "x" } } });
 
             var result = await CreateController().ResendOtp(new ResendOtpApiRequest { MfaId = "mfa-1" });
@@ -270,13 +270,20 @@ namespace XUnitTest.ApiTests
         [Fact]
         public async Task ResendOtp_Success_ReturnsOk()
         {
-            _mfaManagement.Setup(m => m.ResendOtpAsync("mfa-1", It.IsAny<string>()))
+            _mfaManagement.Setup(m => m.ResendOtpAsync("mfa-1"))
                 .ReturnsAsync(new OtpGenerationResponse { IsSuccess = true, MfaId = "mfa-1" });
 
-            var result = await CreateController().ResendOtp(new ResendOtpApiRequest { MfaId = "mfa-1", SendPhoneNumberAsEmailDomain = "d" });
+            var result = await CreateController().ResendOtp(new ResendOtpApiRequest { MfaId = "mfa-1" });
 
             result.Should().BeOfType<OkObjectResult>();
-            _mfaManagement.Verify(m => m.ResendOtpAsync("mfa-1", "d"), Times.Once);
+            _mfaManagement.Verify(m => m.ResendOtpAsync("mfa-1"), Times.Once);
+        }
+
+        [Fact]
+        public void ResendAndGenerateRequests_CannotNameADestination()
+        {
+            typeof(ResendOtpApiRequest).GetProperties().Select(p => p.Name).Should().Equal("MfaId");
+            typeof(GenerateOtpRequest).GetProperties().Select(p => p.Name).Should().Equal("MfaType");
         }
 
         // ---------- VerifyOtp ----------

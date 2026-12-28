@@ -35,7 +35,6 @@ namespace Authentication.DomainService.Authentication
 {
     public sealed class AuthenticationService : IAuthenticationService
     {
-        private static readonly HttpClient BackchannelHttpClient = new();
         private readonly ILogger<AuthenticationService> _logger;
         private readonly ICacheClient _cacheClient;
         private readonly IAuthenticationRepository _authenticationRepository;
@@ -45,6 +44,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IUserActivityDispatcher _userActivityDispatcher;
         private readonly IRefreshTokenRepository _refreshTokenRepository;
         private readonly ILoginPolicyService _loginPolicy;
+        private readonly IHttpClientFactory _httpClientFactory;
 
         private const string PublicCertCachePrefix = "tetocertpublic::";
 
@@ -57,7 +57,8 @@ namespace Authentication.DomainService.Authentication
             ITenants tenants,
             IUserActivityDispatcher userActivityDispatcher,
             IRefreshTokenRepository refreshTokenRepository,
-            ILoginPolicyService loginPolicy
+            ILoginPolicyService loginPolicy,
+            IHttpClientFactory httpClientFactory
         )
         {
             _logger = logger;
@@ -69,6 +70,7 @@ namespace Authentication.DomainService.Authentication
             _userActivityDispatcher = userActivityDispatcher;
             _refreshTokenRepository = refreshTokenRepository;
             _loginPolicy = loginPolicy;
+            _httpClientFactory = httpClientFactory;
         }
 
         public async Task<IActionResult> BuildFlowResultAsync(AuthenticationFlowResult result, HttpContext httpContext)
@@ -1095,10 +1097,13 @@ namespace Authentication.DomainService.Authentication
                 user_id = bc?.UserId,
                 tenant_id = bc?.TenantId,
                 event_name = "logout_all",
-                session_id = httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)],
+                // Never the session id itself: it is the sign-in cookie. A receiver that holds the
+                // token's sid can compute the same fingerprint (first 12 hex characters of its SHA-256).
+                session_id = SecretLogMask.Fingerprint(httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)]),
                 occurred_at_utc = DateTime.UtcNow
             };
 
+            using var httpClient = _httpClientFactory.CreateClient(OutboundHttpClients.BackchannelLogout);
             const int maxAttempts = 3;
             var allSucceeded = true;
             foreach (var uri in backchannelUris)
@@ -1110,7 +1115,7 @@ namespace Authentication.DomainService.Authentication
 
                     try
                     {
-                        var response = await BackchannelHttpClient.PostAsJsonAsync(uri!, requestPayload);
+                        using var response = await httpClient.PostAsJsonAsync(uri!, requestPayload);
                         if (response.IsSuccessStatusCode)
                         {
                             delivered = true;
@@ -1264,7 +1269,7 @@ namespace Authentication.DomainService.Authentication
             };
 
             var grantedScopes = GetGrantedScopes(principal);
-            var user = await _authenticationRepository.GetUserByIdAsync(sub);
+            var user = IsEnvironmentGone() ? null : await _authenticationRepository.GetUserByIdAsync(sub);
 
             if (HasScope(grantedScopes, "profile"))
             {
@@ -1300,6 +1305,13 @@ namespace Authentication.DomainService.Authentication
 
             return (true, userInfo);
         }
+
+        /// <summary>
+        /// The caller is inside an environment that was deleted: there is no user store left to read. The console still
+        /// has to learn who is signed in, or it cannot offer to leave the environment.
+        /// </summary>
+        private bool IsEnvironmentGone() =>
+            BlocksContext.GetContext() is { Impersonated: true } context && _tenants.GetTenantByID(context.TenantId) is null;
 
         public async Task<Dictionary<string, object>?> BuildStandardOidcUserInfoAsync(ClaimsPrincipal principal)
         {
@@ -1747,9 +1759,15 @@ namespace Authentication.DomainService.Authentication
             try
             {
                 var collection = _authenticationRepository.GetCollectionByName<BsonDocument>("ProjectPeoples");
+                // A row alone is an invitation, not membership: it counts once the person accepted it or
+                // owns the environment, the same rule blocks-os applies to the console's project list.
+                // Only the boolean true matches, so a missing flag or any other value reads as false.
                 var filter = Builders<BsonDocument>.Filter.And(
                     Builders<BsonDocument>.Filter.Eq("UserId", userId),
-                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId)
+                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId),
+                    Builders<BsonDocument>.Filter.Or(
+                        Builders<BsonDocument>.Filter.Eq("IsCreator", true),
+                        Builders<BsonDocument>.Filter.Eq("IsInvitationConfirmed", true))
                 );
 
                 return await collection.Find(filter).Limit(1).AnyAsync();

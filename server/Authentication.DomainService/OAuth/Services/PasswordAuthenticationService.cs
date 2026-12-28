@@ -20,15 +20,13 @@ namespace Authentication.DomainService.OAuth
         private readonly IAuthenticationRepository _oAuthRepository;
         private readonly ICryptoService _cryptoService;
         private readonly IPasswordCredentialVerifier _passwordVerifier;
-        private readonly IUnknownUserLoginGuard _unknownUserLoginGuard;
 
         public PasswordAuthenticationService(
             ILogger<PasswordAuthenticationService> logger,
             IOAuthJwtAccessTokenManager oAuthJwtAccessTokenManager,
             ICryptoService cryptoService,
             IAuthenticationRepository oAuthRepository,
-            IPasswordCredentialVerifier passwordVerifier,
-            IUnknownUserLoginGuard unknownUserLoginGuard
+            IPasswordCredentialVerifier passwordVerifier
         )
         {
             _logger = logger;
@@ -36,7 +34,6 @@ namespace Authentication.DomainService.OAuth
             _cryptoService = cryptoService;
             _oAuthRepository = oAuthRepository;
             _passwordVerifier = passwordVerifier;
-            _unknownUserLoginGuard = unknownUserLoginGuard;
         }
 
         public async Task<TokenResponse> AuthenticateAsync(TokenRequest request, IdentityConfiguration authenticationConfiguration, User? user = null)
@@ -51,25 +48,23 @@ namespace Authentication.DomainService.OAuth
             user ??= await _oAuthRepository.GetUserByUsernameAsync(request.Username, request.OrganizationId);
             if (!IsValidUser(user) || !IsUserActiveAndVerified(user!))
             {
-                // Same work and same signals as a wrong password on a real account: a BCrypt
-                // check, a counted failure, and the lock answer once the slots are gone.
-                var attempt = await _unknownUserLoginGuard.FailAsync(request.Username, request.Password, null, authenticationConfiguration);
-                return attempt.Reserved
-                    ? OAuthError.InValidResponse(request)
-                    : new TokenResponse
-                    {
-                        Error = OAuthError.AccountLocked,
-                        ErrorDescription = PasswordCredentialVerifier.LockedDescription,
-                        StatusCode = StatusCodes.Status423Locked
-                    };
+                // Same work and the same answer as a wrong password on a real account: one BCrypt
+                // check against the dummy hash, and no state kept for the name.
+                UnknownUserLoginGuard.VerifyAgainstDummy(request.Password, null);
+                return OAuthError.InValidResponse(request);
             }
 
-            // Lockout pre-check, password and failed-attempt accounting live in the shared
-            // verifier, so the signup-link password step runs the same code. Login maps every
-            // failure to the response it has always returned: 423 locked, otherwise 401.
+            // Lock check, password and failed-attempt accounting live in the shared verifier, so the
+            // signup-link password step runs the same code. Every sign-in failure, a locked account
+            // included, answers with the one generic 401.
             var tenantId = BlocksContext.GetContext()?.TenantId;
             var verification = await _passwordVerifier.VerifyPasswordAsync(
                 user, request.Password, authenticationConfiguration, request.Request, tenantId);
+            if (!verification.Succeeded && verification.StatusCode == StatusCodes.Status401Unauthorized)
+            {
+                return OAuthError.InValidResponse(request);
+            }
+
             if (!verification.Succeeded)
             {
                 return new TokenResponse
@@ -113,9 +108,8 @@ namespace Authentication.DomainService.OAuth
         // INVARIANT: Both `IsValidUser` and `IsUserActiveAndVerified` are combined in
         // `AuthenticateAsync` to collapse "user not found", "inactive", and "not verified"
         // into the same generic `OAuthError.InValidResponse`. Returning a different error
-        // for any of these branches leaks an account-state discriminator. The lockout path
-        // (423) is shown for unknown usernames too, at the same thresholds, through
-        // IUnknownUserLoginGuard, so it says nothing about whether the account exists.
+        // for any of these branches leaks an account-state discriminator. A locked account
+        // gets the same generic answer too (hidden lock), so no name keeps any visible state.
         private static bool IsValidUser(User? user) =>
             user != null;
 

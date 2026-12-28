@@ -73,5 +73,28 @@ namespace XUnitTest.ApiTests
 
             result.Should().BeSameAs(sentinel);
         }
+    
+        [Fact]
+        public async Task ReturnTarget_DelegatesWithTheQuery_AndIsNeverCached()
+        {
+            var sentinel = new OkObjectResult(new ReturnTargetResponse());
+            _idpService.Setup(s => s.GetReturnTargetAsync("portal-web", "https://app.example.com/callback")).ReturnsAsync(sentinel);
+            var controller = CreateController();
+
+            var result = await controller.ReturnTarget("portal-web", "https://app.example.com/callback");
+
+            result.Should().BeSameAs(sentinel);
+            controller.Response.Headers.CacheControl.ToString().Should().Be("no-store, no-cache, must-revalidate");
+        }
+
+        [Fact]
+        public void ReturnTarget_IsAnonymous_GetIdpReturnTarget()
+        {
+            var method = typeof(IdpController).GetMethod(nameof(IdpController.ReturnTarget))!;
+
+            method.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), false).Should().NotBeEmpty();
+            var get = (HttpGetAttribute)method.GetCustomAttributes(typeof(HttpGetAttribute), false).Single();
+            get.Template.Should().Be("return-target");
+        }
     }
 }

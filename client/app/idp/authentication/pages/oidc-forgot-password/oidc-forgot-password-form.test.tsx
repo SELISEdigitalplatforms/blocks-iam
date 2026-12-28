@@ -23,22 +23,28 @@ vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
   useCaptcha: () => ({ captcha: {}, code: "", reset: h.resetCaptcha }),
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
+  resolveTenantId: (override?: string) => override ?? "",
   useOidcUiConfig: () => ({ data: h.oidcUiConfig, captchaEnabled: h.captchaEnabled }),
 }));
 vi.mock("@/components/captcha", () => ({ Captcha: () => <div data-testid="captcha" /> }));
 
 import { OIDCForgotPasswordForm } from "./oidc-forgot-password-form";
+import { createWrapper } from "@/test-utils/test-providers/query-client";
 import {
   DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
   OIDC_UI_TEMPLATE_FIXTURE,
 } from "@blocks-idp/authentication/test-utils/oidc-ui-template-fixture";
 
-const renderForm = () =>
-  render(
-    <MemoryRouter>
-      <OIDCForgotPasswordForm />
-    </MemoryRouter>,
+const renderForm = () => {
+  const Wrapper = createWrapper();
+  return render(
+    <Wrapper>
+      <MemoryRouter>
+        <OIDCForgotPasswordForm />
+      </MemoryRouter>
+    </Wrapper>,
   );
+};
 
 const fillEmail = () =>
   fireEvent.input(screen.getByPlaceholderText("name@company.com"), {

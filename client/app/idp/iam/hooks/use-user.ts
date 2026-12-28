@@ -10,6 +10,10 @@ import {
   IUpdateUserPayload,
 } from "@blocks-idp/iam/models/user";
 import { userService } from "@blocks-idp/iam/services/user.service";
+import {
+  useRetryUnlessClientError,
+  type LoginPageQueryOptions,
+} from "@blocks-idp/authentication/hooks/login-page-query-options";
 import { isValidEmailFormat } from "@blocks-idp/iam/utils/email";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
@@ -159,11 +163,13 @@ export const useUpdateUser = (options: {
 
 export const useGetSignUpSetting = (
   tenantId?: string,
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean } & LoginPageQueryOptions,
 ) => {
+  const retry = useRetryUnlessClientError();
   return useQuery({
     queryKey: ["sign-up-setting", tenantId],
     queryFn: () => userService.getSignUpSetting(tenantId),
+    retry,
     ...options,
   });
 };

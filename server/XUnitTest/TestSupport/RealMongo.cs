@@ -95,3 +95,15 @@ public sealed class RealMongoFactAttribute : FactAttribute
         }
     }
 }
+
+/// <summary>A theory that runs only when the local test Mongo answers; otherwise it is skipped with a reason.</summary>
+public sealed class RealMongoTheoryAttribute : TheoryAttribute
+{
+    public RealMongoTheoryAttribute()
+    {
+        if (!RealMongo.IsAvailable)
+        {
+            Skip = $"No test Mongo at {RealMongo.ConnectionString} (docker start blocks-test-mongo).";
+        }
+    }
+}

@@ -42,6 +42,7 @@ vi.mock("@blocks-idp/authentication/hooks/use-auth", () => ({
   useGetLoginOptions: vi.fn(() => ({ data: h.loginOption, isLoading: false })),
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
+  resolveTenantId: (override?: string) => override ?? "",
   useOidcUiConfig: vi.fn(() => ({ data: h.oidcUiConfig, captchaEnabled: false })),
 }));
 vi.mock("@blocks-idp/iam/hooks/use-user", () => ({
@@ -55,6 +56,7 @@ vi.mock("@blocks-idp/captcha/hooks/use-captcha", () => ({
 }));
 
 import { OidcLoginForm } from "./oidc-login-form";
+import { createWrapper } from "@/test-utils/test-providers/query-client";
 import { emailFirstHeading } from "./oidc-email-step";
 import {
   DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
@@ -116,7 +118,8 @@ const renderForm = (
       />
     </MemoryRouter>
   );
-  return render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+  // The login page's dialogs ask the server for the way back (react-query).
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree, { wrapper: createWrapper() });
 };
 
 const emailField = () => screen.getByLabelText("Email") as HTMLInputElement;

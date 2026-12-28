@@ -16,6 +16,15 @@ namespace Iam.DomainService.Services
         /// or null when the tenant has none.
         /// </summary>
         Task<DefaultOidcClient?> GetDefaultClientAsync();
+
+        /// <summary>
+        /// The pair an account-action email should carry for a caller-supplied <paramref name="clientId"/>
+        /// and <paramref name="redirectUri"/>: that pair when the client is usable in the current tenant
+        /// and the address is registered for it exactly; otherwise the tenant's default client
+        /// (see <see cref="GetDefaultClientAsync"/>), or null when there is none. A failed lookup counts
+        /// as not registered.
+        /// </summary>
+        Task<DefaultOidcClient?> ResolveReturnContextAsync(string clientId, string redirectUri);
     }
 
     /// <param name="ClientId">Public OIDC client identifier.</param>

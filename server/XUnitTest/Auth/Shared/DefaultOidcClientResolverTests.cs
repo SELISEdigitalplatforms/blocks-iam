@@ -97,5 +97,88 @@ namespace XUnitTest.Auth.Shared
 
             result.Should().BeNull();
         }
+    
+        // ================= #782: the caller's pair only when it is registered (H8, C12, C17) =================
+
+        private const string Registered = "https://app.example.com/callback";
+
+        private void PortalWeb(OidcClientRegistration? client) =>
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("portal-web")).ReturnsAsync(client!);
+
+        private void DefaultIsOsWeb() => Clients(Client("os-web", true, "https://os.example.com/callback"));
+
+        [Fact]
+        public async Task ResolveReturnContext_KeepsARegisteredPairOfAUsableClient()
+        {
+            PortalWeb(Client("portal-web", true, Registered, "com.example.app://callback"));
+            DefaultIsOsWeb();
+
+            var result = await Create().ResolveReturnContextAsync("portal-web", Registered);
+
+            result.Should().Be(new Iam.DomainService.Services.DefaultOidcClient("portal-web", Registered));
+            _repo.Verify(r => r.GetOIDCCredentialsByTenantAsync(), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("https://elsewhere.example.net/cb")]
+        [InlineData("https://app.example.com/callback/")]
+        [InlineData("HTTPS://APP.EXAMPLE.COM/callback")]
+        public async Task ResolveReturnContext_UnregisteredAddress_UsesTheDefaultClient(string requested)
+        {
+            PortalWeb(Client("portal-web", true, Registered));
+            DefaultIsOsWeb();
+
+            var result = await Create().ResolveReturnContextAsync("portal-web", requested);
+
+            result.Should().Be(new Iam.DomainService.Services.DefaultOidcClient("os-web", "https://os.example.com/callback"));
+        }
+
+        [Fact]
+        public async Task ResolveReturnContext_UnknownOrInactiveClient_UsesTheDefaultClient()
+        {
+            DefaultIsOsWeb();
+            PortalWeb(null);
+            (await Create().ResolveReturnContextAsync("portal-web", Registered))!.ClientId.Should().Be("os-web");
+
+            PortalWeb(Client("portal-web", false, Registered));
+            (await Create().ResolveReturnContextAsync("portal-web", Registered))!.ClientId.Should().Be("os-web");
+        }
+
+        [Fact]
+        public async Task ResolveReturnContext_NoDefaultClient_AnswersNull()
+        {
+            PortalWeb(null);
+            Clients();
+
+            (await Create().ResolveReturnContextAsync("portal-web", Registered)).Should().BeNull();
+        }
+
+        [Fact]
+        public async Task ResolveReturnContext_LookupFailure_CountsAsNotRegistered_AndLogsNoAddress()
+        {
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("db down"));
+            DefaultIsOsWeb();
+            var logger = new XUnitTest.TestDoubles.CapturingLogger<DefaultOidcClientResolver>();
+
+            var result = await new DefaultOidcClientResolver(_repo.Object, logger)
+                .ResolveReturnContextAsync("portal-web", "https://elsewhere.example.net/cb");
+
+            result!.ClientId.Should().Be("os-web");
+            logger.Entries.Should().Contain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error && e.Message.Contains("portal-web"));
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(t => t.Should().NotContain("elsewhere.example.net"));
+        }
+
+        [Fact]
+        public async Task ResolveReturnContext_UnregisteredPair_LogsTheClientOnly()
+        {
+            PortalWeb(Client("portal-web", true, Registered));
+            DefaultIsOsWeb();
+            var logger = new XUnitTest.TestDoubles.CapturingLogger<DefaultOidcClientResolver>();
+
+            await new DefaultOidcClientResolver(_repo.Object, logger).ResolveReturnContextAsync("portal-web", "https://elsewhere.example.net/cb");
+
+            logger.Entries.Should().Contain(e => e.Message.Contains("portal-web"));
+            logger.Entries.Select(e => e.AllText).Should().AllSatisfy(t => t.Should().NotContain("elsewhere.example.net"));
+        }
     }
 }

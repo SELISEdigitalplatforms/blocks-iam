@@ -657,6 +657,7 @@ test.describe("profile", () => {
       // loading state. Reload to force a fresh fetch, same as the other
       // mocked-skeleton steps (Profile/MFA) do.
       await page.getByRole("tab", { name: "Sessions" }).click();
+      await expect(page).toHaveURL(/userDetails=devices/);
       await page.reload();
       await expect(page.locator('[class*="animate-pulse"]').first()).toBeVisible({
         timeout: 15000,
@@ -872,6 +873,10 @@ test.describe("profile", () => {
       });
 
       await page.getByRole("tab", { name: "History" }).click({ timeout: 60000 });
+      // The tab is kept in the userDetails query, which is written after the
+      // click returns. Reloading before it lands brings the page back on the
+      // previous tab, so wait for it first (as the tab-in-URL step does).
+      await expect(page).toHaveURL(/userDetails=history/);
       await page.reload();
       await expect(page.locator('[class*="animate-pulse"]').first()).toBeVisible({
         timeout: 15000,

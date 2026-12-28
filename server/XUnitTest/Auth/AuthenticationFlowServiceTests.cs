@@ -39,7 +39,6 @@ namespace XUnitTest.Auth
         private readonly Mock<IAuthenticationDomainService> _authDomain = new();
         private readonly Mock<IUserActivityDispatcher> _activity = new();
         private readonly Mock<Iam.DomainService.Services.IAccessStampWriter> _stamps = new();
-        private readonly Mock<IUnknownUserLoginGuard> _guard = XUnitTest.TestSupport.UnknownLoginGuardStub.Create();
         private FakeLoginPolicy LoginPolicy { get; } = new();
         private readonly OidcLoginAuditWriter _auditWriter;
 
@@ -77,7 +76,7 @@ namespace XUnitTest.Auth
 
         private AuthenticationFlowService Create() =>
             new(_repo.Object, _strategy.Object, _refresher.Object, _authService.Object, _captcha.Object,
-                _auditWriter, NullLogger<AuthenticationFlowService>.Instance, _refreshRepo.Object, _sessionResolver.Object, _guard.Object, LoginPolicy, _stamps.Object);
+                _auditWriter, NullLogger<AuthenticationFlowService>.Instance, _refreshRepo.Object, _sessionResolver.Object, LoginPolicy, _stamps.Object);
 
         private static HttpRequest Req() => new DefaultHttpContext().Request;
 
@@ -146,16 +145,23 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
-        public async Task EmbeddedLogin_AccountLocked_Returns423_AndAudits()
+        public async Task EmbeddedLogin_AccountLocked_AnswersLikeAWrongPassword_AndAuditsTheLockOnly()
         {
+            // SPEC36 C1/H2: the hidden lock. The password step still runs (one hash check inside it) and
+            // answers 401; only the audit records the lock.
             _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()))
                 .ReturnsAsync(new User { ItemId = "user-1", Active = true, IsVerified = true, LockoutUntilUtc = DateTime.UtcNow.AddMinutes(10) });
+            _strategy.Setup(s => s.AuthenticatePasswordAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>()))
+                .ReturnsAsync(new TokenResponse { Error = OAuthError.InValidUseNamePassword, ErrorDescription = OAuthError.InvalidUsernamePasswordDescription, StatusCode = 401 });
 
             var result = await Create().ExecuteEmbeddedLoginAsync(new EmbeddedLoginRequest { Username = "u", Password = "p" }, Req());
 
-            result.StatusCode.Should().Be(StatusCodes.Status423Locked);
-            result.Error.Should().Be(OAuthError.AccountLocked);
-            _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once);
+            result.StatusCode.Should().NotBe(StatusCodes.Status423Locked);
+            result.Error.Should().BeNull();
+            result.TokenResponse!.StatusCode.Should().Be(401);
+            result.TokenResponse.Error.Should().Be(OAuthError.InValidUseNamePassword);
+            _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == LoginAuditEvents.LoginFailureAccountLocked)), Times.Once);
+            _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once, "no second failure audit");
         }
 
         [Fact]
@@ -183,33 +189,82 @@ namespace XUnitTest.Auth
             _strategy.Verify(s => s.AuthenticateMfaAsync(It.Is<TokenRequest>(t => t.GrantType == GrantTypes.MfaCode), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()), Times.Once);
         }
 
+        private void EnforceCaptcha() =>
+            _captcha.Setup(c => c.GetEnforcedConfigurationAsync()).ReturnsAsync(new CaptchaConfiguration { IsEnable = true, CaptchaKey = "site-key", Provider = "recaptcha", CaptchaSecret = "s" });
+
         [Fact]
-        public async Task EmbeddedLogin_CaptchaRequired_NoCode_ReturnsCaptchaEnabled()
+        public async Task EmbeddedLogin_CaptchaEnforced_NoCode_ReturnsCaptchaEnabled_OnTheFirstAttempt_WithoutReadingTheUser()
         {
-            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()))
-                .ReturnsAsync(new User { ItemId = "user-1", Active = true, IsVerified = true, FailedLoginCount = CaptchaGate.FailedAttemptsBeforeCaptcha });
-            _captcha.Setup(c => c.GetConfigurationAsync()).ReturnsAsync(new CaptchaConfiguration { IsEnable = true, CaptchaKey = "site-key" });
+            EnforceCaptcha();
 
             var result = await Create().ExecuteEmbeddedLoginAsync(new EmbeddedLoginRequest { Username = "u", Password = "p" }, Req());
 
+            result.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
             result.Error.Should().Be(OAuthError.CaptchaEnabled);
+            result.ErrorDescription.Should().Be("Captcha verification is required");
             result.CaptchaRequired.Should().BeTrue();
             result.CaptchaSiteKey.Should().Be("site-key");
+            _repo.Verify(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _strategy.Verify(s => s.AuthenticatePasswordAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>()), Times.Never);
         }
 
         [Fact]
-        public async Task EmbeddedLogin_CaptchaInvalid_ReturnsCaptchaInvalid_AndAudits()
+        public async Task EmbeddedLogin_CaptchaInvalid_ReturnsCaptchaInvalid_WithoutReadingTheUser()
         {
-            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()))
-                .ReturnsAsync(new User { ItemId = "user-1", Active = true, IsVerified = true, FailedLoginCount = CaptchaGate.FailedAttemptsBeforeCaptcha });
-            _captcha.Setup(c => c.GetConfigurationAsync()).ReturnsAsync(new CaptchaConfiguration { IsEnable = true, CaptchaKey = "site-key" });
+            EnforceCaptcha();
             _captcha.Setup(c => c.VerifyAsync("wrong", It.IsAny<string>())).ReturnsAsync((object)new { Verified = false });
 
             var result = await Create().ExecuteEmbeddedLoginAsync(new EmbeddedLoginRequest { Username = "u", Password = "p", CaptchaCode = "wrong" }, Req());
 
+            result.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
             result.Error.Should().Be(OAuthError.CaptchaInvalid);
+            result.ErrorDescription.Should().Be("Captcha answer is invalid. Please try again.");
             result.CaptchaRequired.Should().BeTrue();
-            _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once);
+            result.CaptchaSiteKey.Should().Be("site-key");
+            _repo.Verify(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task EmbeddedLogin_CaptchaVerified_RunsThePasswordStep()
+        {
+            EnforceCaptcha();
+            _captcha.Setup(c => c.VerifyAsync("good", "recaptcha")).ReturnsAsync((object)new { Verified = true });
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(new User { ItemId = "user-1" });
+            _strategy.Setup(s => s.AuthenticatePasswordAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>()))
+                .ReturnsAsync(new TokenResponse { AccessToken = "pwd-at" });
+
+            var result = await Create().ExecuteEmbeddedLoginAsync(new EmbeddedLoginRequest { Username = "u", Password = "p", CaptchaCode = "good" }, Req());
+
+            result.TokenResponse!.AccessToken.Should().Be("pwd-at");
+        }
+
+        [Fact]
+        public async Task EmbeddedLogin_CaptchaNotEnforced_IgnoresAnyCode_WithoutCallingTheProvider()
+        {
+            _captcha.Setup(c => c.GetEnforcedConfigurationAsync()).ReturnsAsync((CaptchaConfiguration?)null);
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(new User { ItemId = "user-1" });
+            _strategy.Setup(s => s.AuthenticatePasswordAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>()))
+                .ReturnsAsync(new TokenResponse { AccessToken = "pwd-at" });
+
+            var result = await Create().ExecuteEmbeddedLoginAsync(new EmbeddedLoginRequest { Username = "u", Password = "p", CaptchaCode = "anything" }, Req());
+
+            result.TokenResponse!.AccessToken.Should().Be("pwd-at");
+            _captcha.Verify(c => c.VerifyAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task EmbeddedLogin_MfaVerification_SkipsTheCaptchaGate()
+        {
+            EnforceCaptcha();
+            _repo.Setup(r => r.GetUserByUsernameAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(new User { ItemId = "user-1" });
+            _strategy.Setup(s => s.AuthenticateMfaAsync(It.IsAny<TokenRequest>(), It.IsAny<IdentityConfiguration>(), It.IsAny<User>()))
+                .ReturnsAsync(new TokenResponse { AccessToken = "mfa-at" });
+
+            var request = new EmbeddedLoginRequest { Username = "u", Password = "p", MfaId = "m1", MfaCode = "123456", MfaType = UserMfaType.TOTP };
+            var result = await Create().ExecuteEmbeddedLoginAsync(request, Req());
+
+            result.TokenResponse!.AccessToken.Should().Be("mfa-at");
+            _captcha.Verify(c => c.GetEnforcedConfigurationAsync(), Times.Never);
         }
 
         [Fact]

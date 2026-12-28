@@ -1,6 +1,8 @@
 using Authentication.DomainService.Services;
 using Authentication.DomainService.OAuth.SocialServices;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System.Text.Json;
 
@@ -13,7 +15,7 @@ namespace Authentication.DomainService.OAuth
         public BYOSsoLogInService(
             ILogger<BYOSsoLogInService> logger,
             IAuthenticationRepository authenticationRepository,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IExternalUserMapperRegistry mapperRegistry,
             IIdentityProviderSecretResolver secretResolver
         ) : base(logger, authenticationRepository, httpService, secretResolver)

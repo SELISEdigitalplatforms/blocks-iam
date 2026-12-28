@@ -57,7 +57,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IIamDataAccess, IamDataAccess>();
 
             #region Authentication
-            serviceCollection.AddHttpClient(OidcDiscoveryClient.HttpClientName);
+            serviceCollection.AddGuardedOutboundHttpClients();
             serviceCollection.AddSingleton<OidcDiscoveryClient>();
             serviceCollection.AddSingleton<AuthenticationRequestValidators>();
             serviceCollection.AddSingleton<IAuthenticationDomainService, AuthenticationDomainService>();
@@ -68,6 +68,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IUserSessionTerminator, UserSessionTerminator>();
             serviceCollection.AddSingleton<IAccessStampWriter, AccessStampWriter>();
             serviceCollection.AddSingleton<IFailedLoginTracker, FailedLoginTracker>();
+            serviceCollection.AddSingleton<IRequestClientInfoProvider, RequestClientInfoProvider>();
             serviceCollection.AddSingleton<IOidcClientRegistrationLookup, OidcClientRegistrationLookup>();
 
             serviceCollection.AddSingleton<IOAuthJwtAccessTokenManager, OAuthJwtAccessTokenManager>();
@@ -106,7 +107,6 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IIdpSessionService, IdpSessionService>();
 
             serviceCollection.AddSingleton<IPasswordCredentialVerifier, PasswordCredentialVerifier>();
-            serviceCollection.AddSingleton<IUnknownUserLoginGuard, UnknownUserLoginGuard>();
             serviceCollection.AddSingleton<PasswordAuthenticationService>();
             serviceCollection.AddSingleton<MfaAuthorizationService>();
             serviceCollection.AddSingleton<IMfaPolicyService, MfaPolicyService>();
@@ -220,6 +220,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IResourceQueryService, ResourceQueryService>();
 
             serviceCollection.AddSingleton<ISignupOrganizationResolver, SignupOrganizationResolver>();
+            serviceCollection.AddSingleton<IAccountLockNoticeLimiter, AccountLockNoticeLimiter>();
             serviceCollection.AddSingleton<IAccountService, AccountService>();
             serviceCollection.AddSingleton<ILoginPolicySettingsService, LoginPolicySettingsService>();
             serviceCollection.AddSingleton<IAdminPasswordResetService, AdminPasswordResetService>();
