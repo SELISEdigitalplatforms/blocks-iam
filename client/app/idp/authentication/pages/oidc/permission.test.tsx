@@ -4,10 +4,15 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   context: {} as Record<string, unknown>,
+  template: null as unknown,
+  useOidcUiConfig: vi.fn(),
 }));
 
 vi.mock("@/layouts/oidc-layout", () => ({
   useOIDCContext: () => h.context,
+}));
+vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", () => ({
+  useOidcUiConfig: h.useOidcUiConfig,
 }));
 
 import { OIDCPermissionScreen } from "./permission";
@@ -36,6 +41,8 @@ const renderScreen = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   h.context = { ...baseContext };
+  h.template = null;
+  h.useOidcUiConfig.mockImplementation(() => ({ data: { captcha: null, template: h.template } }));
   hrefSetter = vi.fn();
   search = "";
   sessionStorage.clear();
@@ -70,6 +77,33 @@ describe("OIDCPermissionScreen", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
+  });
+
+  const legalLinks = () => screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+
+  it("links to the terms and privacy pages of the tenant that signs in", () => {
+    h.template = {
+      pages: {
+        signup: {
+          termsLinkUrl: "https://tenant.example/terms",
+          privacyLinkUrl: "https://tenant.example/privacy",
+        },
+      },
+    };
+    renderScreen();
+    expect(h.useOidcUiConfig).toHaveBeenCalledWith("tenant-1");
+    expect(legalLinks()).toEqual(["https://tenant.example/terms", "https://tenant.example/privacy"]);
+    for (const link of screen.getAllByRole("link")) {
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
+  });
+
+  it("keeps today's terms and privacy pages when the tenant has none", () => {
+    renderScreen();
+    expect(legalLinks()).toEqual([
+      "https://selisegroup.com/software-development-terms/",
+      "https://selisegroup.com/privacy-policy/",
+    ]);
   });
 
   it("omits the user name block when no user name is present", () => {

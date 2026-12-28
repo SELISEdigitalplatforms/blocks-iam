@@ -32,10 +32,10 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.BrandName).RequiredText(80);
                 RuleFor(x => x.LogoUrlLight)
                     .Must(TemplateValidationRules.BeOptionalHttpUrl)
-                    .WithMessage("must be an absolute http or https URL");
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.LogoUrlDark)
                     .Must(TemplateValidationRules.BeOptionalHttpUrl)
-                    .WithMessage("must be an absolute http or https URL");
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
             }
         }
 
@@ -146,7 +146,13 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.CreatingButton).RequiredText(200);
                 RuleFor(x => x.TermsPrefix).RequiredText(200);
                 RuleFor(x => x.TermsLinkText).RequiredText(200);
+                RuleFor(x => x.TermsLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrl)
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.PrivacyLinkText).RequiredText(200);
+                RuleFor(x => x.PrivacyLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrl)
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.TermsConjunction).RequiredText(200);
                 RuleFor(x => x.LoginPrompt).RequiredText(200);
                 RuleFor(x => x.LoginLink).RequiredText(200);
@@ -269,6 +275,7 @@ namespace Authentication.DomainService.OAuth
 
     internal static class TemplateValidationRules
     {
+        public const string HttpUrlMessage = "must be an absolute http or https URL";
         private const string HexColorMessage = "must be a valid hex color (#RGB or #RRGGBB)";
         private const string HexOrRgbaColorMessage = "must be a valid hex color (#RGB or #RRGGBB) or rgba(r,g,b,a) color";
 

@@ -45,7 +45,9 @@ export interface IOidcUiTemplate {
       creatingButton: string;
       termsPrefix: string;
       termsLinkText: string;
+      termsLinkUrl: string;
       privacyLinkText: string;
+      privacyLinkUrl: string;
       termsConjunction: string;
       loginPrompt: string;
       loginLink: string;
@@ -215,7 +217,9 @@ export const DEFAULT_OIDC_UI_TEMPLATE: IOidcUiTemplate = {
         creatingButton: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_CREATING_BUTTON"),
         termsPrefix: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_TERMS_PREFIX"),
         termsLinkText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_TERMS_LINK_TEXT"),
+        termsLinkUrl: "https://selisegroup.com/software-development-terms/",
         privacyLinkText: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_PRIVACY_LINK_TEXT"),
+        privacyLinkUrl: "https://selisegroup.com/privacy-policy/",
         termsConjunction: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_TERMS_CONJUNCTION"),
         loginPrompt: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_LOGIN_PROMPT"),
         loginLink: tStatic(IAM_SHARED_MODULE, "OIDC_UI_TEMPLATE.SIGNUP_LOGIN_LINK"),

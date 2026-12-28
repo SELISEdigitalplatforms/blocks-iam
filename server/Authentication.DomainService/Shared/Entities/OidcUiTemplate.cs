@@ -165,7 +165,13 @@ namespace Authentication.DomainService.Entities
         public string? CreatingButton { get; set; }
         public string? TermsPrefix { get; set; }
         public string? TermsLinkText { get; set; }
+
+        /// <summary>Absolute http(s) address of the tenant's terms page. Null means the hosted pages keep their own link; a blank value is kept as null.</summary>
+        public string? TermsLinkUrl { get; set => field = NullIfBlank(value); }
         public string? PrivacyLinkText { get; set; }
+
+        /// <summary>Absolute http(s) address of the tenant's privacy page. Null and blank as for <see cref="TermsLinkUrl"/>.</summary>
+        public string? PrivacyLinkUrl { get; set => field = NullIfBlank(value); }
         public string? TermsConjunction { get; set; }
         public string? LoginPrompt { get; set; }
         public string? LoginLink { get; set; }
@@ -179,6 +185,8 @@ namespace Authentication.DomainService.Entities
         public string? ResendButton { get; set; }
         public string? LoginSentPrompt { get; set; }
         public string? LoginSentLink { get; set; }
+
+        private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     [BsonIgnoreExtraElements]

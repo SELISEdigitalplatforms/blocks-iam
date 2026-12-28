@@ -201,6 +201,45 @@ namespace XUnitTest.Auth
             }
         }
 
+        // ---------- blocks-iam#738: optional terms and privacy addresses ----------
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("http://tenant.example/terms")]
+        [InlineData("https://tenant.example/terms?lang=en#top")]
+        public async Task LegalLinkUrls_AcceptAbsoluteHttpAndHttpsAndBlank(string? value)
+        {
+            var request = OidcUiTemplateTestData.ValidRequest();
+            request.Pages!.Signup!.TermsLinkUrl = value;
+            request.Pages.Signup.PrivacyLinkUrl = value;
+
+            (await _validator.ValidateAsync(request)).IsValid.Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("javascript:alert(1)")]
+        [InlineData("data:text/html,hello")]
+        [InlineData("mailto:legal@tenant.example")]
+        [InlineData("/terms")]
+        [InlineData("//tenant.example/terms")]
+        [InlineData("tenant.example/terms")]
+        public async Task LegalLinkUrls_RejectAnythingElseAndNameTheField(string value)
+        {
+            foreach (var (path, setValue) in LegalLinkFields())
+            {
+                var request = OidcUiTemplateTestData.ValidRequest();
+                setValue(request, value);
+
+                var result = await _validator.ValidateAsync(request);
+
+                result.Errors.Should().ContainSingle().Which.Should().Match<FluentValidation.Results.ValidationFailure>(e =>
+                    e.PropertyName == path &&
+                    e.ErrorMessage == "must be an absolute http or https URL");
+            }
+        }
+
         [Theory]
         [InlineData("#abc")]
         [InlineData("#A1b2C3")]
@@ -416,6 +455,12 @@ namespace XUnitTest.Auth
         [
             ("Branding.LogoUrlLight", (r, v) => r.Branding!.LogoUrlLight = v),
             ("Branding.LogoUrlDark", (r, v) => r.Branding!.LogoUrlDark = v)
+        ];
+
+        private static IReadOnlyList<(string Path, Action<SaveOidcUiTemplateRequest, string?> SetValue)> LegalLinkFields() =>
+        [
+            ("Pages.Signup.TermsLinkUrl", (r, v) => r.Pages!.Signup!.TermsLinkUrl = v),
+            ("Pages.Signup.PrivacyLinkUrl", (r, v) => r.Pages!.Signup!.PrivacyLinkUrl = v)
         ];
 
         private static IReadOnlyList<(string Path, Action<SaveOidcUiTemplateRequest, string?> SetValue)> RequiredColorFields() =>

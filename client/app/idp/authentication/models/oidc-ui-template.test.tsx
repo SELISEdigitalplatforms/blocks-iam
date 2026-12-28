@@ -62,6 +62,29 @@ describe("OIDC layout defaults", () => {
   });
 });
 
+describe("Terms and privacy addresses (blocks-iam#738)", () => {
+  const signupWith = (urls: Record<string, unknown>) =>
+    normalizeOidcUiTemplate({ pages: { signup: urls } } as unknown as IOidcUiTemplate).pages.signup;
+
+  it("keeps the tenant's addresses", () => {
+    const signup = signupWith({
+      termsLinkUrl: "https://tenant.example/terms",
+      privacyLinkUrl: "https://tenant.example/privacy",
+    });
+    expect(signup.termsLinkUrl).toBe("https://tenant.example/terms");
+    expect(signup.privacyLinkUrl).toBe("https://tenant.example/privacy");
+  });
+
+  it.each([{}, { termsLinkUrl: null, privacyLinkUrl: null }])(
+    "keeps today's pages when none are stored: %j",
+    (urls) => {
+      const signup = signupWith(urls);
+      expect(signup.termsLinkUrl).toBe("https://selisegroup.com/software-development-terms/");
+      expect(signup.privacyLinkUrl).toBe("https://selisegroup.com/privacy-policy/");
+    },
+  );
+});
+
 describe("Email-first page (blocks-iam#754, §6.5, H11, H12)", () => {
   const ENGLISH_DEFAULTS = {
     heading: "Sign in",
