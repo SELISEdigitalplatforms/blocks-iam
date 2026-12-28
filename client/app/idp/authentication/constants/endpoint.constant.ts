@@ -12,6 +12,7 @@ export const AUTH_ENDPOINTS = {
   CHANGE_PASSWORD: `/api/auth/change-password`,
   REFRESH: `/api/auth/refresh`,
   LOGOUT: `/api/auth/logout`,
+  LOGOUT_ALL: `/api/auth/logout-all`,
   IMPERSONATE: `/api/auth/impersonate`,
   STOP_IMPERSONATION: `/api/auth/impersonation/stop`,
   SOCIAL_AUTHORIZE: `/api/auth/social/authorize`,

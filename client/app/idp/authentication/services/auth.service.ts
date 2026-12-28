@@ -165,6 +165,11 @@ export class AuthService {
     return serviceInstances.idpService.post(AUTH_ENDPOINTS.LOGOUT, {});
   }
 
+  /** Signs the caller out of every session, this device included. */
+  logoutAll() {
+    return serviceInstances.idpService.post(AUTH_ENDPOINTS.LOGOUT_ALL, {});
+  }
+
   signinByOidcEmail(payload: {
     provider?: string;
     clientId: string;

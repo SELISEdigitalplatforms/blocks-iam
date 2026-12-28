@@ -197,6 +197,23 @@ namespace Iam.DomainService.AccessGrant
             return user is null || Authorize(scope, AccessGrantRules.CheckManageUser(scope, user));
         }
 
+        public async Task<bool?> AuthorizeRevokeAllSessionsAsync(string userId)
+        {
+            var user = await _repository.GetUserAsync(userId).ConfigureAwait(false);
+            if (user is null)
+            {
+                return null;
+            }
+
+            if (!await AuthorizeManageUserAsync(userId).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            return !AccessGrantRules.IsMemberOfAnotherOrganization(user, CurrentCaller().OrganizationId)
+                || await AuthorizeSystemOnlyAsync(AccessGrantRules.RevokeAllSessionsTarget).ConfigureAwait(false);
+        }
+
         public async Task<bool> AuthorizeGrantAsync(GrantScope scope, IEnumerable<string>? roles, IEnumerable<string>? permissions, string? rule = null)
         {
             ArgumentNullException.ThrowIfNull(scope);

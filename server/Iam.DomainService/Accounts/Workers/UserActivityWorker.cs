@@ -50,14 +50,20 @@ namespace Iam.DomainService.Accounts
                 CreatedBy = bc?.UserId ?? e.ActorUserId ?? e.UserId
             };
 
+            // The sender notifies the user once for the whole action (ending all sessions of a user).
+            var notify = _notificationSender != null && !e.SuppressNotification;
+
             // Read before the insert, so this login is not counted as its own history.
-            var loginHistory = _notificationSender != null && ActivityNotificationRules.NeedsLoginHistory(doc)
+            var loginHistory = notify && ActivityNotificationRules.NeedsLoginHistory(doc)
                 ? await TryGetLoginHistoryAsync(doc)
                 : null;
 
             await _repo.InsertAsync(doc, CancellationToken.None);
 
-            await NotifyAsync(doc, loginHistory);
+            if (notify)
+            {
+                await NotifyAsync(doc, loginHistory);
+            }
         }
 
         private async Task<LoginHistory?> TryGetLoginHistoryAsync(UserActivity doc)

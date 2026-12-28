@@ -1,4 +1,5 @@
 using Blocks.Genesis;
+using Blocks.Genesis.Entities.Iam;
 using FluentAssertions;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Dtos;
@@ -193,6 +194,133 @@ namespace XUnitTest.IamTests.AccessGrant
             (await service.AuthorizeManageUserAsync("boss")).Should().BeFalse();
             (await service.AuthorizeManageUserAsync("junior")).Should().BeTrue();
             (await service.AuthorizeManageUserAsync("missing")).Should().BeTrue("a missing user is answered by the path itself");
+        }
+
+        // ---------- ending all sessions of a user (#802 §6.1 checks 5 to 7) ----------
+
+        private const string OtherOrg = "org-other-5678";
+
+        [Fact]
+        public async Task C7_RevokeAllSessions_UnknownUserIsNull()
+        {
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("missing")).Should().BeNull();
+        }
+
+        [Fact]
+        public async Task H5_RevokeAllSessions_AManagedMemberOfOnlyTheCallersOrganizationNeedsNoTopUser()
+        {
+            _kit.WithUser("junior", ["viewer"]);
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("junior")).Should().BeTrue();
+            _kit.Logger.Messages.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task H6_RevokeAllSessions_AnInactiveUserIsTreatedLikeAnActiveOne()
+        {
+            _kit.WithUser("junior", ["viewer"]).Active = false;
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("junior")).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task C4_RevokeAllSessions_AUserTheCallerMayNotManageIsRefused()
+        {
+            _kit.WithUser("boss", ["owner"]);
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("boss")).Should().BeFalse();
+            _kit.Logged("R3-ManageUser").Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("organization")]
+        [InlineData("role")]
+        [InlineData("permission")]
+        public async Task C5_RevokeAllSessions_AMemberOfAnotherOrganizationIsRefusedForAnOrganizationAdmin(string membership)
+        {
+            AddMembership(_kit.WithUser("junior", ["viewer"]), OtherOrg, membership);
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("junior")).Should().BeFalse();
+            _kit.Logged($"AccessGrant denied R6-SystemOnly caller {Org} {AccessGrantRules.RevokeAllSessionsTarget} system_user_only").Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task C5_RevokeAllSessions_DefaultCountsAsAnotherOrganization()
+        {
+            AddMembership(_kit.WithUser("junior", ["viewer"]), IdpConstants.DefaultOrganizationId, "role");
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("junior")).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task H4_RevokeAllSessions_TheConsoleActingForTheWholeEnvironmentAcceptsAMemberOfSeveralOrganizations()
+        {
+            AddMembership(_kit.WithUser("cara", ["owner"]), OtherOrg, "organization");
+            AccessGrantTestKit.SignIn("caller", IdpConstants.DefaultOrganizationId, impersonated: true);
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("cara")).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task RevokeAllSessions_ATenantWideTopUserAcceptsAMemberOfSeveralOrganizations()
+        {
+            const string Default = IdpConstants.DefaultOrganizationId;
+            _kit.WithStandardTree(Default);
+            _kit.WithUser("top", ["admin"], organizationId: Default);
+            AddMembership(_kit.WithUser("cara", ["viewer"], organizationId: Default), OtherOrg, "organization");
+            _kit.Http = new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
+            AccessGrantTestKit.SignIn("top", Default);
+
+            (await _kit.Service().AuthorizeRevokeAllSessionsAsync("cara")).Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task C5_RevokeAllSessions_ATenantWideUserBelowTheTopIsRefusedForAMemberOfAnotherOrganization()
+        {
+            const string Default = IdpConstants.DefaultOrganizationId;
+            _kit.WithStandardTree(Default);
+            _kit.WithUser("mid", ["manager"], organizationId: Default);
+            AddMembership(_kit.WithUser("cara", ["viewer"], organizationId: Default), OtherOrg, "organization");
+            _kit.Http = new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
+            AccessGrantTestKit.SignIn("mid", Default);
+
+            var service = _kit.Service();
+            (await service.AuthorizeRevokeAllSessionsAsync("cara")).Should().BeFalse();
+
+            _kit.WithUser("only-default", ["viewer"], organizationId: Default);
+            (await service.AuthorizeRevokeAllSessionsAsync("only-default")).Should().BeTrue();
+        }
+
+        [Fact]
+        public void IsMemberOfAnotherOrganization_IgnoresBlankOrganizations()
+        {
+            var user = new User
+            {
+                ItemId = "u",
+                OrganizationIds = [Org, " "],
+                Roles = new Dictionary<string, List<string>> { [Org] = ["viewer"] },
+                Permissions = null!,
+            };
+
+            AccessGrantRules.IsMemberOfAnotherOrganization(user, Org).Should().BeFalse();
+            AccessGrantRules.IsMemberOfAnotherOrganization(user, OtherOrg).Should().BeTrue();
+            FluentActions.Invoking(() => AccessGrantRules.IsMemberOfAnotherOrganization(null!, Org)).Should().Throw<ArgumentNullException>();
+        }
+
+        private static void AddMembership(User user, string organizationId, string membership)
+        {
+            switch (membership)
+            {
+                case "organization":
+                    user.OrganizationIds = [.. user.OrganizationIds, organizationId];
+                    break;
+                case "role":
+                    user.Roles[organizationId] = ["viewer"];
+                    break;
+                default:
+                    user.Permissions[organizationId] = ["read"];
+                    break;
+            }
         }
 
         // ---------- R11 ----------

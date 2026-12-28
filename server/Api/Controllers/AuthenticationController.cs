@@ -435,6 +435,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// </summary>
     [HttpPost("logout-all")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> ExecuteGlobalLogout([FromBody] LogoutAllRequest? request = null)
     {
         request ??= new LogoutAllRequest();

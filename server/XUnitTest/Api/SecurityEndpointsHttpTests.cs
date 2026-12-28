@@ -188,6 +188,174 @@ public sealed class SecurityEndpointsHttpTests : IAsyncDisposable
         (await ErrorOf(response)).Should().Be("session_not_found");
     }
 
+    // ---------- ending all sessions of a user (#802 §6.1): statuses, exact bodies, order of checks ----------
+
+    private const string RevokeAllPath = "/security/users/" + OtherUser + "/sessions/revoke";
+
+    private void AllowRevokeAll(bool? allowed = true)
+    {
+        _accessGrant.Setup(a => a.AuthorizeRevokeAllSessionsAsync(OtherUser)).ReturnsAsync(allowed);
+        _query.Setup(q => q.GetUserSessionsAsync(OtherUser, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<UserSessionDto> { new() { SessionId = "s1", UserId = OtherUser } });
+        _revocation.Setup(r => r.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string sessionId, string _, string _, string? _, bool _, CancellationToken _) =>
+                new RevokeSessionResponse { SessionId = sessionId, RevokedAt = DateTime.UtcNow });
+    }
+
+    private void VerifyNothingEnded() =>
+        _revocation.Verify(r => r.RevokeSessionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+
+    [Fact]
+    public async Task RevokeAll_ByTheConsole_AnswersTheCounts()
+    {
+        AllowRevokeAll();
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason":"  Lost laptop  ","userId":"ignored","extra":1}"""));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"revokedSessions":1,"failedSessions":0}""");
+        _revocation.Verify(r => r.RevokeSessionAsync("s1", OtherUser, "current-session", "Lost laptop", false, CancellationToken.None), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(3, HttpStatusCode.OK)]
+    [InlineData(500, HttpStatusCode.OK)]
+    [InlineData(2, HttpStatusCode.BadRequest)]
+    [InlineData(501, HttpStatusCode.BadRequest)]
+    public async Task C1_RevokeAll_TheTrimmedReasonHas3To500Characters(int length, HttpStatusCode expected)
+    {
+        AllowRevokeAll();
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json(JsonSerializer.Serialize(new { reason = " " + new string('r', length) + " " })));
+
+        response.StatusCode.Should().Be(expected);
+        if (expected == HttpStatusCode.BadRequest)
+        {
+            (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"invalid_reason"}""");
+            VerifyNothingEnded();
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("""{"reason":null}""")]
+    [InlineData("""{"reason":"     "}""")]
+    public async Task C1_RevokeAll_AMissingBodyOrReason_IsInvalidReason(string body)
+    {
+        AllowRevokeAll();
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json(body));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"invalid_reason"}""");
+        VerifyNothingEnded();
+    }
+
+    [Fact]
+    public async Task RevokeAll_MalformedJson_GetsTheFrameworksAnswer()
+    {
+        AllowRevokeAll();
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason": """));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().NotContain("invalid_reason");
+        VerifyNothingEnded();
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("client")]
+    public async Task C3_RevokeAll_IsForbiddenWithoutAnEnvironmentSession(string caller)
+    {
+        AllowRevokeAll();
+        var client = await StartAsync(caller == "project" ? ProjectUser() : ClientCredential());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason":"Lost laptop"}"""));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"Access_Grant_Not_Allowed"}""");
+        VerifyNothingEnded();
+    }
+
+    [Fact]
+    public async Task C3_RevokeAll_TheEnvironmentCheckComesBeforeTheOwnIdCheck()
+    {
+        var client = await StartAsync(ProjectUser());
+
+        var response = await client.PostAsync($"/security/users/{Caller}/sessions/revoke", Json("{}"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task C6_RevokeAll_OfTheCallersOwnSessions_IsRefusedWithTheHint_BeforeTheReasonIsChecked()
+    {
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync("/security/users/os-admin/sessions/revoke", Json("{}"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"cannot_revoke_own_sessions","hint":"POST /auth/logout-all"}""");
+        VerifyNothingEnded();
+    }
+
+    [Fact]
+    public async Task C1_RevokeAll_TheReasonIsCheckedBeforeTheUserIsLookedUp()
+    {
+        AllowRevokeAll(allowed: null);
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason":"ab"}"""));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        _accessGrant.Verify(a => a.AuthorizeRevokeAllSessionsAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task C7_RevokeAll_OfAnUnknownUser_IsNotFound()
+    {
+        AllowRevokeAll(allowed: null);
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason":"Lost laptop"}"""));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"user_not_found"}""");
+        VerifyNothingEnded();
+    }
+
+    [Fact]
+    public async Task C4_C5_RevokeAll_RefusedByTheAccessGrant_IsForbidden()
+    {
+        AllowRevokeAll(allowed: false);
+        var client = await StartAsync(ConsoleUser());
+
+        var response = await client.PostAsync(RevokeAllPath, Json("""{"reason":"Lost laptop"}"""));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await response.Content.ReadAsStringAsync()).Should().Be("""{"error":"Access_Grant_Not_Allowed"}""");
+        _query.Verify(q => q.GetUserSessionsAsync(OtherUser, It.IsAny<CancellationToken>()), Times.Never);
+        VerifyNothingEnded();
+    }
+
+    [Fact]
+    public void C2_RevokeAll_ChecksItsOwnPermission_AndIsNotOpenToARootToken()
+    {
+        var action = typeof(SecurityController).GetMethod(nameof(SecurityController.RevokeUserSessions))!;
+
+        action.GetCustomAttributes().OfType<ProtectedEndPointAttribute>().Should().ContainSingle()
+            .Which.ResourceName.Should().Be("blocks-iam::iam::revoke-user-sessions", "not mutate-security-audit, which only ends single sessions");
+        action.GetCustomAttribute<RootConsoleApiAttribute>().Should().BeNull();
+        Iam.DomainService.Users.UserPermissions.All.Should().NotContain("blocks-iam::iam::revoke-user-sessions",
+            "that list decides who counts as a user manager");
+    }
+
     // ---------- host ----------
 
     private async Task<HttpClient> StartAsync(BlocksContext caller)

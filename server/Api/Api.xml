@@ -573,6 +573,20 @@
             All routes live under <c>/security</c>.
             </summary>
         </member>
+        <member name="M:Api.Controllers.SecurityController.RevokeUserSessions(System.String,Authentication.DomainService.Security.Contracts.RevokeUserSessionsRequest)">
+            <summary>
+            Ends every session of another user of this environment, with a reason, and sends that user one
+            "Session ended" notification when at least one session ended. Only an environment session (the console
+            inside an environment) may call it, never for itself (<c>POST /auth/logout-all</c> is for that).
+            Each session ends through the single-session sign-out, which stores its audit record with the reason.
+            </summary>
+            <param name="userId">The user whose sessions end.</param>
+            <param name="req">The reason, 3 to 500 characters after trimming.</param>
+            <response code="200"><c>{ revokedSessions, failedSessions }</c>; a session that was already gone counts in neither.</response>
+            <response code="400"><c>invalid_reason</c>, or <c>cannot_revoke_own_sessions</c> for the caller's own id.</response>
+            <response code="403"><c>Access_Grant_Not_Allowed</c>: not an environment session, or the caller may not manage the user.</response>
+            <response code="404"><c>user_not_found</c>.</response>
+        </member>
         <member name="M:Api.Controllers.SecurityController.MayActForAsync(System.String)">
             <summary>
             Whose sessions and activity a call may read or revoke. A user may always act on themselves.

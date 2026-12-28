@@ -153,6 +153,25 @@ describe("AuthService", () => {
     });
   });
 
+  // ─── logoutAll ──────────────────────────────────────────────────────────────
+  describe("logoutAll", () => {
+    it("should POST once to the LOGOUT_ALL endpoint", async () => {
+      vi.mocked(http.post).mockResolvedValue(undefined);
+
+      await service.logoutAll();
+
+      expect(AUTH_ENDPOINTS.LOGOUT_ALL).toBe("/api/auth/logout-all");
+      expect(http.post).toHaveBeenCalledTimes(1);
+      expect(http.post).toHaveBeenCalledWith(AUTH_ENDPOINTS.LOGOUT_ALL, {});
+    });
+
+    it("should throw when the API call fails", async () => {
+      vi.mocked(http.post).mockRejectedValue(new Error("Network error"));
+
+      await expect(service.logoutAll()).rejects.toThrow("Network error");
+    });
+  });
+
   // ─── signinByEmail (client id side effects) ──────────────────────────────────
   describe("signinByEmail client id handling", () => {
     it("persists clientId to sessionStorage when provided", async () => {

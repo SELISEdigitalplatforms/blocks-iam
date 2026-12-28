@@ -49,7 +49,10 @@ namespace Authentication.DomainService.Security.Services
             _userActivityDispatcher = userActivityDispatcher;
         }
 
-        public async Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, CancellationToken ct)
+        public Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, CancellationToken ct) =>
+            RevokeSessionAsync(sessionId, userId, currentSessionId, reason, notifyUser: true, ct);
+
+        public async Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, bool notifyUser, CancellationToken ct)
         {
             var response = new RevokeSessionResponse
             {
@@ -160,7 +163,8 @@ namespace Authentication.DomainService.Security.Services
                     {
                         IpAddress = session.PrimaryIpAddress
                     },
-                    Metadata = new Dictionary<string, string> { { "actionBy", actionBy } }
+                    Metadata = new Dictionary<string, string> { { "actionBy", actionBy } },
+                    SuppressNotification = !notifyUser
                 });
             }
             catch (Exception ex)
