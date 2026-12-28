@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -27,10 +27,10 @@ const openDialog = () => {
   return screen.getByRole("dialog");
 };
 
-const confirmButton = () => {
-  const buttons = screen.getAllByRole("button", { name: /Sign out everywhere|Signing out/ });
-  return buttons[buttons.length - 1];
-};
+const confirmButton = () =>
+  within(screen.getByRole("dialog")).getByRole("button", {
+    name: /Sign out everywhere|Signing out/,
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -115,7 +115,11 @@ describe("SignOutEverywhere", () => {
 
   it("C12: a second click while the request runs sends nothing more", async () => {
     let finish: () => void = () => undefined;
-    h.logoutAll.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    h.logoutAll.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
     render(<SignOutEverywhere />);
     openDialog();
 

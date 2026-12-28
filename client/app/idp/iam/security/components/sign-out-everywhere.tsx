@@ -45,7 +45,7 @@ export const SignOutEverywhere = () => {
       showErrorToast({
         errors:
           typeof error === "object" && error !== null && "errors" in error
-            ? (error as { errors: unknown }).errors
+            ? error.errors
             : t("SESSION_LIST_CARD.SOMETHING_WENT_WRONG"),
       });
       sending.current = false;
