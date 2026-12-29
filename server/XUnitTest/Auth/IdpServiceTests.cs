@@ -1080,6 +1080,47 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
+        public async Task SignIn_PublicClientProviderWithoutASecret_InitiateThenCallback_ReturnsTokens()
+        {
+            // #752: what `blocks new web` creates. The proof is the PKCE verifier; no secret exists.
+            var provider = ActiveProvider();
+            provider.ProviderType = Iam.DomainService.Utilities.IdpConstants.BlocksOidcProviderType;
+            provider.ClientSecret = null!;
+            provider.ClientSecretReference = null;
+            provider.TokenEndpointAuthMethod = "none";
+            provider.RequirePkce = true;
+            _authRepo.Setup(r => r.GetIdentityProviderByClientIdAsync("client-1")).ReturnsAsync(provider);
+            var cached = new Dictionary<string, string>();
+            _cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((key, value, _) => cached[key] = value)
+                .ReturnsAsync(true);
+            _cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>())).ReturnsAsync((string key) => cached.GetValueOrDefault(key)!);
+            _cache.Setup(c => c.RemoveKeyAsync(It.IsAny<string>())).ReturnsAsync(true);
+            Dictionary<string, string>? form = null;
+            _httpService.Setup(h => h.SendFormUrlEncoded<OidcTokenEndpointResponse>(
+                    It.IsAny<HttpMethod>(), It.IsAny<Dictionary<string, string>>(), It.IsAny<string>(),
+                    It.IsAny<Dictionary<string, string>>(), It.IsAny<CancellationToken>(), It.IsAny<int?>()))
+                .Callback<HttpMethod, Dictionary<string, string>, string, Dictionary<string, string>, CancellationToken, int?>((_, f, _, _, _, _) => form = f)
+                .ReturnsAsync((new OidcTokenEndpointResponse { AccessToken = "at", RefreshToken = "rt", IdToken = "id", TokenType = "Bearer", ExpiresIn = 3600 }, ""));
+            _authCodeRepo.Setup(c => c.GetByCodeAsync("code-1")).ReturnsAsync(new AuthorizationCodeModel { Impersonated = false });
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(BuildTenant(new List<Applications>()));
+
+            var started = (OkObjectResult)await Create().StartAuthenticationFlowAsync("client-1", "https://app.example.com/callback", null);
+            var authorize = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri((string)Prop(started.Value, "redirect_uri")!).Query);
+            var (req, res) = HttpPair();
+            var result = await Create().HandleCallbackAsync("code-1", authorize["state"]!, null, null, req, res);
+
+            Prop(result.Should().BeOfType<OkObjectResult>().Subject.Value, "access_token").Should().Be("at");
+            form!["client_id"].Should().Be("client-1");
+            form["client_secret"].Should().BeEmpty();
+            Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(form["code_verifier"])))
+                .Should().Be(authorize["code_challenge"].ToString());
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
         public async Task HandleCallback_ReturnsIdTokenOnly_WhenDomainResolved()
         {
             var ctx = new DefaultHttpContext();

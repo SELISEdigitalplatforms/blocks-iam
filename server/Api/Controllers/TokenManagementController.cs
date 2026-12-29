@@ -1,11 +1,13 @@
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Oidc.Repositories;
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Shared.Services;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Services;
 using Iam.DomainService.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using System.IdentityModel.Tokens.Jwt;
 using System.Text;
 using Blocks.Genesis.Entities.Iam;
 
@@ -44,7 +46,9 @@ namespace Blocks.Api.Controllers
 
         /// <summary>
         /// RFC 7009: Token Revocation Endpoint
-        /// Allows clients and resource owners to revoke access and refresh tokens
+        /// Allows clients and resource owners to revoke access and refresh tokens.
+        /// A public client has no secret and is accepted by its client_id alone (RFC 7009 2.1), for
+        /// refresh tokens only: their owner is checked against the store.
         /// </summary>
         [HttpPost("revoke")]
         [AllowAnonymous]
@@ -62,7 +66,7 @@ namespace Blocks.Api.Controllers
                     return BadRequest(new { error = "invalid_request", error_description = "token parameter is required" });
                 }
 
-                var (authenticatedClientId, secretUnavailable) = await AuthenticateClientAsync(client_id, client_secret);
+                var (authenticatedClientId, secretUnavailable, byIdOnly) = await AuthenticateClientAsync(client_id, client_secret, acceptPublicClientById: true);
                 if (secretUnavailable)
                 {
                     return SecretUnavailable();
@@ -71,6 +75,12 @@ namespace Blocks.Api.Controllers
                 if (string.IsNullOrWhiteSpace(authenticatedClientId))
                 {
                     return Unauthorized(new { error = "invalid_client", error_description = "Client authentication failed" });
+                }
+
+                // Refresh tokens are opaque, so a readable JWT is never one.
+                if (byIdOnly && new JwtSecurityTokenHandler().CanReadToken(token))
+                {
+                    return BadRequest(new { error = "unsupported_token_type", error_description = "Public clients can revoke refresh tokens only" });
                 }
 
                 var result = await _revocationService.RevokeTokenAsync(token, token_type_hint ?? string.Empty, authenticatedClientId);
@@ -130,7 +140,7 @@ namespace Blocks.Api.Controllers
                     return BadRequest(new { error = "invalid_request", error_description = "token parameter is required" });
                 }
 
-                var (authenticatedClientId, secretUnavailable) = await AuthenticateClientAsync(client_id, client_secret);
+                var (authenticatedClientId, secretUnavailable, _) = await AuthenticateClientAsync(client_id, client_secret);
                 if (secretUnavailable)
                 {
                     return SecretUnavailable();
@@ -186,13 +196,20 @@ namespace Blocks.Api.Controllers
                 error_description = OidcClientSecretResolverExtensions.UnavailableDescription
             });
 
+        /// <param name="ClientId">Null when the client is unknown, inactive or presented the wrong secret.</param>
+        /// <param name="SecretUnavailable">
+        /// The client's secret cannot be read from the secret store: the caller answers 503, never "wrong secret".
+        /// </param>
+        /// <param name="ByIdOnly">A public client that presented no secret, so nothing proves who is calling.</param>
+        private readonly record struct ClientAuthentication(string? ClientId, bool SecretUnavailable = false, bool ByIdOnly = false);
+
         /// <summary>
-        /// The authenticated client id, or null when the client is unknown, inactive or presented the
-        /// wrong secret. <c>SecretUnavailable</c> is true when the client's secret cannot be read from
-        /// the secret store: the caller answers 503, never "wrong secret".
+        /// Authenticates the calling client by its secret. With <paramref name="acceptPublicClientById"/>
+        /// a public client may leave the secret out; one it does present is still checked.
         /// </summary>
-        private async Task<(string? ClientId, bool SecretUnavailable)> AuthenticateClientAsync(string? clientIdFromForm, string? clientSecretFromForm)
+        private async Task<ClientAuthentication> AuthenticateClientAsync(string? clientIdFromForm, string? clientSecretFromForm, bool acceptPublicClientById = false)
         {
+            var refused = new ClientAuthentication(null);
             string? basicClientId = null;
             string? basicClientSecret = null;
 
@@ -212,37 +229,46 @@ namespace Blocks.Api.Controllers
                 }
                 catch
                 {
-                    return (null, false);
+                    return refused;
                 }
             }
 
             var resolvedClientId = basicClientId ?? clientIdFromForm;
             var resolvedClientSecret = basicClientSecret ?? clientSecretFromForm;
 
-            if (string.IsNullOrWhiteSpace(resolvedClientId) || string.IsNullOrWhiteSpace(resolvedClientSecret))
+            var secretMissing = string.IsNullOrWhiteSpace(resolvedClientSecret);
+
+            if (string.IsNullOrWhiteSpace(resolvedClientId) || (secretMissing && !acceptPublicClientById))
             {
-                return (null, false);
+                return refused;
             }
 
             if (!string.IsNullOrWhiteSpace(basicClientId)
                 && !string.IsNullOrWhiteSpace(clientIdFromForm)
                 && !string.Equals(basicClientId, clientIdFromForm, StringComparison.Ordinal))
             {
-                return (null, false);
+                return refused;
             }
 
             var registration = await _authenticationRepository.GetOidcClientRegistrationAsync(resolvedClientId);
             if (registration == null || !registration.IsActive)
             {
-                return (null, false);
+                return refused;
             }
 
-            // A blank stored secret never matches, so a client without one cannot authenticate here.
+            if (secretMissing)
+            {
+                return OidcClientValidator.IsPublicClient(registration)
+                    ? new ClientAuthentication(resolvedClientId, ByIdOnly: true)
+                    : refused;
+            }
+
+            // A blank stored secret never matches, so a client without one cannot authenticate with a secret.
             return await _clientSecrets.CheckSecretAsync(registration, resolvedClientSecret) switch
             {
-                OidcClientSecretCheck.Matches => (resolvedClientId, false),
-                OidcClientSecretCheck.Unavailable => (null, true),
-                _ => (null, false),
+                OidcClientSecretCheck.Matches => new ClientAuthentication(resolvedClientId),
+                OidcClientSecretCheck.Unavailable => new ClientAuthentication(null, SecretUnavailable: true),
+                _ => refused,
             };
         }
 
