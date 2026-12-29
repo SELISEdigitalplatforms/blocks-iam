@@ -798,7 +798,8 @@ namespace XUnitTest.IamTests.Users
                 OrganizationIds = new List<string> { "default" },
                 LockoutUntilUtc = Now.AddHours(2),
                 Roles = new Dictionary<string, List<string>> { { "default", new List<string> { "admin" } } },
-                Permissions = new Dictionary<string, List<string>> { { "default", new List<string> { "read" } } }
+                Permissions = new Dictionary<string, List<string>> { { "default", new List<string> { "read" } } },
+                Tags = new List<string> { "vip", "pilot" }
             };
             _repo.Setup(r => r.GetUserByIdAsync<GetAccounts>("u9")).ReturnsAsync(account);
 
@@ -826,6 +827,7 @@ namespace XUnitTest.IamTests.Users
                 ["userMfaType"] = account.UserMfaType,
                 ["externalIdentities"] = account.ExternalIdentities,
                 ["attributes"] = account.Attributes,
+                ["tags"] = new List<string> { "vip", "pilot" },
                 ["logInCount"] = 3,
                 ["lastLoggedInTime"] = account.LastLoggedInTime,
                 ["lastLoggedInDeviceInfo"] = "cli",
@@ -836,6 +838,32 @@ namespace XUnitTest.IamTests.Users
                 ["OrganizationsRoles"] = account.Roles,
                 ["OrganizationsPermissions"] = account.Permissions
             });
+        }
+
+        [Fact]
+        public async Task GetUser_WithoutStoredTags_ReturnsAnEmptyArray()
+        {
+            InstallContext();
+            _repo.Setup(r => r.GetUserByIdAsync<GetAccounts>("u1")).ReturnsAsync(MemberOf("u1", "default"));
+
+            var result = await CreateAt(Now).GetUserAsync("u1", "default");
+
+            result.Data!["tags"].Should().BeEquivalentTo(new List<string>());
+            JsonSerializer.Serialize(result.Data["tags"]).Should().Be("[]");
+        }
+
+        [Fact]
+        public void GetAccounts_ReadsTheStoredTags_AndToleratesDocumentsWithoutThem()
+        {
+            var stored = new User { ItemId = "u1", Email = "u1@e.com", Tags = ["vip", "pilot"] }.ToBsonDocument();
+            var missing = new User { ItemId = "u2", Email = "u2@e.com" }.ToBsonDocument();
+            missing.Remove("Tags");
+            var nullTags = new User { ItemId = "u3", Email = "u3@e.com" }.ToBsonDocument();
+            nullTags["Tags"] = BsonNull.Value;
+
+            BsonSerializer.Deserialize<GetAccounts>(stored).Tags.Should().Equal("vip", "pilot");
+            BsonSerializer.Deserialize<GetAccounts>(missing).Tags.Should().BeNull();
+            BsonSerializer.Deserialize<GetAccounts>(nullTags).Tags.Should().BeNull();
         }
 
         [Fact]

@@ -450,13 +450,33 @@ namespace XUnitTest.IamTests.Users
         }
 
         [Fact]
-        public void MapUser_WithPassword_HashesAndActive()
+        public void MapUser_WithPassword_HashesAndPendingVerification()
         {
             var user = Create().MapUser(new CreateUserRequest { Email = "z@test.com", Password = "secret", VerifiedType = UserVerifiedType.Email });
 
             user.Password.Should().Be("hash:secret");
-            user.Status.Should().Be(UserLifecycleStatus.Active);
+            user.Status.Should().Be(UserLifecycleStatus.PendingVerification);
             user.EmailVerifiedAtUtc.Should().NotBeNull();
+        }
+
+        [Theory]
+        [InlineData(null, UserVerifiedType.Email)] // the invite form
+        [InlineData("Passw0rd!", UserVerifiedType.Email)]
+        [InlineData("Passw0rd!", UserVerifiedType.None)]
+        public async Task CreateUser_IsStoredPending_UntilActivated(string? password, UserVerifiedType verifiedType)
+        {
+            // #752
+            User? stored = null;
+            _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).Callback<User>(u => stored = u).ReturnsAsync(true);
+
+            var result = await Create().CreateUserAsync(new CreateUserRequest { Email = "new@test.com", Password = password, VerifiedType = verifiedType });
+
+            result.IsSuccess.Should().BeTrue();
+            stored!.Status.Should().Be(UserLifecycleStatus.PendingVerification);
+            stored.Active.Should().BeFalse();
+            stored.IsVerified.Should().BeFalse();
+            stored.VerifiedType.Should().Be(verifiedType);
+            UserAccountStates.Resolve(stored.Active, stored.Status, stored.IsVerified).ToString().Should().Be("PendingVerification");
         }
 
         // ---------- CreateSignupUserWithoutOrganizationAsync ----------
@@ -817,6 +837,20 @@ namespace XUnitTest.IamTests.Users
             user.Active.Should().BeTrue();
             user.Status.Should().Be(UserLifecycleStatus.Active);
             _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == "USER_ACTIVATED")), Times.Once);
+        }
+
+        [Fact]
+        public async Task Activate_NewUserStoredPending_EndsActive()
+        {
+            // #752
+            var user = Create().MapUser(new CreateUserRequest { Email = "new@test.com", VerifiedType = UserVerifiedType.Email });
+            _userRepo.Setup(r => r.GetUserByIdAsync(user.ItemId)).ReturnsAsync(user);
+
+            var result = await Create().ActivateUserAsync(new ActivateUserByAdminRequest { UserId = user.ItemId, Reason = "joined by phone" });
+
+            result.IsSuccess.Should().BeTrue();
+            user.Active.Should().BeTrue();
+            user.Status.Should().Be(UserLifecycleStatus.Active);
         }
 
         // ---------- ActivateAndLinkSocialIdentityAsync ----------

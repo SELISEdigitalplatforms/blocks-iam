@@ -84,6 +84,14 @@ namespace Authentication.DomainService.Shared.Services
                 && CryptographicOperations.FixedTimeEquals(presented, registered);
         }
 
+        /// <summary>
+        /// Whether the client is public (RFC 6749 2.1): registered as such, or a device-flow client.
+        /// It cannot keep a secret, so it gets none and is known by its client id alone.
+        /// </summary>
+        public static bool IsPublicClient(OidcClientRegistration? client) =>
+            client != null
+            && (client.IsDeviceFlowClient || string.Equals(client.ClientType, "public", StringComparison.OrdinalIgnoreCase));
+
         public static bool IsPublicClient(OidcClientRegistration? client, string grantType)
         {
             if (client == null)
