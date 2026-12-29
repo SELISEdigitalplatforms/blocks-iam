@@ -243,7 +243,7 @@ namespace Blocks.Api.Controllers
             // offers the way back to the application.
             if (!string.IsNullOrWhiteSpace(result.ClientId) && !string.IsNullOrWhiteSpace(result.RedirectUri))
             {
-                return Redirect(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
+                return LocalRedirect(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
                     new OidcLoginUrlRequest
                     {
                         ClientId = result.ClientId!,
@@ -263,7 +263,7 @@ namespace Blocks.Api.Controllers
             // No request left to rebuild -- an expired or already-consumed state. There is no
             // login card to raise a dialog over and no application to offer a way back to, so
             // the error gets a page of its own rather than a body in the address bar.
-            return Redirect(OidcRedirectUrlBuilder.BuildErrorPageUrl(errorCode, errorMessage, result.TenantId));
+            return LocalRedirect(OidcRedirectUrlBuilder.BuildErrorPageUrl(errorCode, errorMessage, result.TenantId));
         }
 
         /// <summary>
