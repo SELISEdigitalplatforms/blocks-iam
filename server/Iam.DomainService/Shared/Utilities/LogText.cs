@@ -21,16 +21,16 @@ namespace Iam.DomainService.Utilities
         }
 
         /// <summary>
-        /// Stands in for an email address: the first 12 hex characters of its SHA-256. Lines about the
-        /// same address share a fingerprint, and the address itself never reaches the log. To find the
+        /// Stands in for a private value such as an email address: the first 12 hex characters of its SHA-256. Lines about the
+        /// same value share a fingerprint, and the value itself never reaches the log. To find the
         /// lines about a known address, compute the fingerprint of its normalized form and search for it.
         /// </summary>
-        public static string EmailFingerprint(string? email)
+        public static string Fingerprint(string? value)
         {
-            if (string.IsNullOrEmpty(email))
+            if (string.IsNullOrEmpty(value))
                 return string.Empty;
 
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(email));
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
             return Convert.ToHexString(hash, 0, FingerprintLength / 2).ToLowerInvariant();
         }
     }
