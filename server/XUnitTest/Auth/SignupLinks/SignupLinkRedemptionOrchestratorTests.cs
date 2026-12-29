@@ -198,7 +198,8 @@ public class SignupLinkRedemptionOrchestratorTests : IDisposable
 
     private void SetupNewUserCreate(string userId, string email)
     {
-        var mapped = new User { ItemId = userId, Email = email };
+        // MapUser hands back every new user pending (#752).
+        var mapped = new User { ItemId = userId, Email = email, Status = UserLifecycleStatus.PendingVerification };
         _mutation.Setup(m => m.MapUser(It.IsAny<CreateUserRequest>())).Returns(mapped);
         _users.Setup(u => u.CreateUserAsync(It.IsAny<User>())).ReturnsAsync(true);
         _users.Setup(u => u.GetUserByIdAsync(userId)).ReturnsAsync(mapped);
@@ -228,6 +229,8 @@ public class SignupLinkRedemptionOrchestratorTests : IDisposable
         http.Response.Headers.SetCookie.ToString().Should().Contain("blocks-link-session-t1");
         _redemptions.Verify(r => r.InsertAsync(It.Is<UserActivity>(x =>
             x.Outcome == "UserCreated" && x.Metadata!["UserId"] == "user-new"), It.IsAny<CancellationToken>()), Times.Once);
+        _users.Verify(u => u.CreateUserAsync(It.Is<User>(x =>
+            x.Active && x.IsVerified && x.Status == UserLifecycleStatus.Active)), Times.Once);
     }
 
     [Fact]

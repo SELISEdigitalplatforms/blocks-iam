@@ -405,7 +405,7 @@ namespace XUnitTest.IamTests.Accounts.Services
         [Fact]
         public async Task InvitedUser_StoredAsStatusActiveButInactive_StillActivates()
         {
-            // An invite whose VerifiedType is not None is stored Status Active, Active false.
+            // Older invites whose VerifiedType is not None are stored Status Active, Active false.
             var service = CreateService();
             var user = AddUser("u1", active: false, UserLifecycleStatus.Active, isVerified: false);
             var code = await IssueActivationAsync(service, user);

@@ -824,7 +824,8 @@ namespace Iam.DomainService.Users
                 MfaMethods = new List<UserMfaEnrollment>(),
                 MailPurpose = string.IsNullOrWhiteSpace(command.MailPurpose) ? "AccountActivation" : command.MailPurpose,
                 ProvisioningSource = ResolveProvisioningSource(command.UserCreationType),
-                Status = command.VerifiedType == UserVerifiedType.None ? UserLifecycleStatus.PendingVerification : UserLifecycleStatus.Active,
+                // Active is false here, so the account is pending whatever VerifiedType says; activation sets both.
+                Status = UserLifecycleStatus.PendingVerification,
                 EmailVerifiedAtUtc = command.VerifiedType == UserVerifiedType.Email ? DateTime.UtcNow : null,
                 PhoneVerifiedAtUtc = command.VerifiedType is UserVerifiedType.Sms or UserVerifiedType.WhatsApp ? DateTime.UtcNow : null,
                 SecurityStamp = Guid.NewGuid().ToString("N"),

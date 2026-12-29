@@ -1526,9 +1526,9 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
     }
 
     /// <summary>
-    /// Created and never activated. Status alone does not say so: an invite whose
-    /// VerifiedType is not None -- Email is the default -- is stored with Status Active and
-    /// Active false, and so are documents written before Status existed. This is the rule
+    /// Created and never activated. Status alone does not say so: older invites whose
+    /// VerifiedType is not None are stored with Status Active and Active false, and so are
+    /// documents written before Status existed. This is the rule
     /// the user list applies, so an account it shows as pending is one a link will activate.
     /// An inactive account that was ever verified reads as deactivated and stays refused.
     /// </summary>
