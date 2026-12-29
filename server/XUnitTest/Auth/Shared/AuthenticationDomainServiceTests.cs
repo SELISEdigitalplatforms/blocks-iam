@@ -356,6 +356,182 @@ namespace XUnitTest.Auth.Shared
             _secrets.VerifyNoOtherCalls();
         }
 
+        // ---------- Spaces around the values of a create or update ----------
+
+        [Fact]
+        public async Task CreateIdp_PaddedValues_AreTrimmedBeforeValidationAndStoredTrimmed()
+        {
+            string? validatedClientId = null;
+            _saveIdpValidator.Setup(v => v.ValidateAsync(It.IsAny<SaveIdentityProviderRequest>(), It.IsAny<CancellationToken>()))
+                .Callback<SaveIdentityProviderRequest, CancellationToken>((r, _) => validatedClientId = r.ClientId)
+                .ReturnsAsync(new ValidationResult());
+            IdentityProvider? inserted = null;
+            _repo.Setup(r => r.CreateIdentityProviderAsync(It.IsAny<IdentityProvider>())).Callback<IdentityProvider>(p => inserted = p).ReturnsAsync(Idp());
+            IReadOnlyCollection<SetSecretRequest>? secrets = null;
+            _secrets.Setup(s => s.SetManyAsync(It.IsAny<IReadOnlyCollection<SetSecretRequest>>(), It.IsAny<CancellationToken>()))
+                .Callback<IReadOnlyCollection<SetSecretRequest>, CancellationToken>((r, _) => secrets = r)
+                .ReturnsAsync(new Dictionary<string, string> { ["identity-provider-client-secret"] = "cs-ref", ["identity-provider-private-key"] = "pk-ref" });
+
+            var result = await Create().CreateIdentityProviderAsync(new SaveIdentityProviderRequest
+            {
+                Provider = " okta ",
+                ProviderType = " byos ",
+                Protocol = " oidc ",
+                ClientId = "\tcid  ",
+                ClientSecret = " s3cret \n",
+                DisplayName = " Staff accounts ",
+                Issuer = " https://issuer ",
+                JwksUri = " https://jwks ",
+                WellKnownUrl = " https://okta.example/.well-known/openid-configuration ",
+                RedirectUris = [" https://cb-1 ", "https://cb-2 "],
+                Scope = " openid email ",
+                ResponseType = " code ",
+                GrantTypes = [" authorization_code ", "authorization_code"],
+                TokenEndpointAuthMethod = " client_secret_basic ",
+                InitialRoles = [" role-1 "],
+                InitialPermissions = [" perm-1 "],
+                Icon = " icon ",
+                TeamId = " team ",
+                KeyId = " key ",
+                PrivateKey = " PEM\n",
+                AppleAudience = " aud "
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            validatedClientId.Should().Be("cid");
+            inserted.Should().BeEquivalentTo(new
+            {
+                Provider = "okta",
+                ProviderType = "byos",
+                Protocol = "oidc",
+                ClientId = "cid",
+                DisplayName = "Staff accounts",
+                Issuer = "https://issuer",
+                JwksUri = "https://jwks",
+                WellKnownUrl = "https://okta.example/.well-known/openid-configuration",
+                RedirectUris = new[] { "https://cb-1", "https://cb-2" },
+                Scope = "openid email",
+                ResponseType = "code",
+                GrantTypes = new[] { "authorization_code" },
+                TokenEndpointAuthMethod = "client_secret_basic",
+                InitialRoles = new[] { "role-1" },
+                InitialPermissions = new[] { "perm-1" },
+                Icon = "icon",
+                TeamId = "team",
+                KeyId = "key",
+                AppleAudience = "aud"
+            });
+            secrets!.Select(s => s.Value).Should().BeEquivalentTo("s3cret", "PEM");
+        }
+
+        [Fact]
+        public async Task CreateIdp_MissingValues_StayNull_AndDomainsReachValidationAsSent()
+        {
+            SaveIdentityProviderRequest? validated = null;
+            _saveIdpValidator.Setup(v => v.ValidateAsync(It.IsAny<SaveIdentityProviderRequest>(), It.IsAny<CancellationToken>()))
+                .Callback<SaveIdentityProviderRequest, CancellationToken>((r, _) => validated = r)
+                .ReturnsAsync(new ValidationResult(new[] { new ValidationFailure("RedirectUris", "invalid") }));
+            var request = SaveReq();
+            request.RedirectUris = [null!, " https://cb "];
+            request.Domains = [" Example.com "];
+
+            await Create().CreateIdentityProviderAsync(request);
+
+            validated!.ClientSecret.Should().BeNull();
+            validated.GrantTypes.Should().BeNull();
+            validated.RedirectUris.Should().Equal(null, "https://cb");
+            validated.Domains.Should().Equal(" Example.com ");
+        }
+
+        [Fact]
+        public async Task UpdateIdp_PaddedValues_AreStoredTrimmed()
+        {
+            var existing = Idp(provider: "okta");
+            existing.ProviderType = "byos";
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(existing);
+            _repo.Setup(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>())).ReturnsAsync(existing);
+            _secrets.Setup(s => s.SetAsync(It.Is<SetSecretRequest>(r => r.Value == "new-secret"), It.IsAny<CancellationToken>())).ReturnsAsync("ref-new");
+
+            var result = await Create().UpdateIdentityProviderAsync("idp-1", new UpdateIdentityProviderRequest
+            {
+                Provider = " okta ",
+                ProviderType = " byos ",
+                Protocol = " oidc ",
+                ClientId = " cid ",
+                ClientSecret = " new-secret ",
+                DisplayName = " Staff accounts ",
+                TokenUrl = " https://token ",
+                RedirectUris = [" https://cb "],
+                Scope = " openid "
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            existing.ClientSecretReference.Should().Be("ref-new");
+            existing.DisplayName.Should().Be("Staff accounts");
+            existing.TokenUrl.Should().Be("https://token");
+            existing.RedirectUris.Should().Equal("https://cb");
+            existing.Scope.Should().Be("openid");
+        }
+
+        [Theory]
+        [InlineData("cid")]
+        [InlineData(" cid  ")] // the console form sends the stored value back
+        public async Task UpdateIdp_PaddedStoredClientId_IsRepaired_AndAnEmptySecretKeepsTheStoredOne(string requested)
+        {
+            var existing = Idp(clientId: " cid  ");
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(existing);
+            _repo.Setup(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>())).ReturnsAsync(existing);
+
+            var result = await Create().UpdateIdentityProviderAsync("idp-1", new UpdateIdentityProviderRequest { ClientId = requested, ClientSecret = "" });
+
+            result.IsSuccess.Should().BeTrue();
+            _repo.Verify(r => r.UpdateIdentityProviderAsync(It.Is<IdentityProvider>(p => p.ClientId == "cid" && p.ClientSecret == "secret")), Times.Once);
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData("other")]
+        [InlineData("CID")]
+        [InlineData("c id")]
+        public async Task UpdateIdp_PaddedStoredClientId_ADifferentClientId_IsStillRefused(string requested)
+        {
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(Idp(clientId: " cid "));
+
+            var result = await Create().UpdateIdentityProviderAsync("idp-1", new UpdateIdentityProviderRequest { ClientId = requested });
+
+            result.Errors.Should().ContainKey("immutable_field");
+            _repo.Verify(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task UpdateIdp_PaddedStoredClientId_UsedCleanByAnotherEntry_IsRefusedBeforeAnythingIsWritten()
+        {
+            // Sign-in finds an entry by its client id, so a repair must not leave two entries with the same one.
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(Idp(clientId: " cid "));
+            _repo.Setup(r => r.GetIdentityProviderByClientIdAsync("cid")).ReturnsAsync(Idp(id: "idp-2"));
+
+            var result = await Create().UpdateIdentityProviderAsync("idp-1", new UpdateIdentityProviderRequest { ClientId = "cid", ClientSecret = "new-secret" });
+
+            result.Errors.Should().ContainKey("duplicate_client_id");
+            _repo.Verify(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>()), Times.Never);
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task UpdateIdp_PaddedStoredNames_MatchTheirCleanValues()
+        {
+            var existing = Idp(provider: " google ");
+            existing.ProviderType = "social ";
+            existing.Protocol = " oidc";
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(existing);
+            _repo.Setup(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>())).ReturnsAsync(existing);
+
+            var result = await Create().UpdateIdentityProviderAsync("idp-1",
+                new UpdateIdentityProviderRequest { Provider = "google", ProviderType = "social", Protocol = "oidc" });
+
+            result.IsSuccess.Should().BeTrue();
+        }
+
         // ---------- DeleteIdentityProviderAsync ----------
 
         [Fact]

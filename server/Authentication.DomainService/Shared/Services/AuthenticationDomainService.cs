@@ -1277,8 +1277,53 @@ namespace Authentication.DomainService.Services
             return credentials;
         }
 
+        /// <summary>
+        /// Removes the spaces around every text value of an identity provider create or update, list entries
+        /// included, so what is validated is what is stored. Null stays null. Domains are left as sent:
+        /// <see cref="EmailDomainNormalizer"/> owns their form.
+        /// </summary>
+        private static void TrimTextFields<TRequest>(TRequest request) where TRequest : class
+        {
+            foreach (var property in typeof(TRequest).GetProperties())
+            {
+                if (property.Name == nameof(SaveIdentityProviderRequest.Domains))
+                    continue;
+
+                var value = property.GetValue(request);
+                if (value is string text)
+                    property.SetValue(request, text.Trim());
+                else if (value is List<string?> entries)
+                    property.SetValue(request, entries.ConvertAll(entry => entry?.Trim()));
+            }
+        }
+
+        /// <summary>
+        /// An older save could keep spaces around the client id, which breaks sign-in. A request that names
+        /// the same client id without them repairs the entry, unless another entry already uses that client
+        /// id: sign-in finds an entry by its client id, so no two may share one.
+        /// </summary>
+        private async Task<BaseResponse?> RepairPaddedClientIdAsync(IdentityProvider existing, string? clientId)
+        {
+            if (clientId == null || string.Equals(clientId, existing.ClientId, StringComparison.Ordinal))
+                return null;
+
+            if (await _authenticationRepository.GetIdentityProviderByClientIdAsync(clientId) != null)
+                return DuplicateClientId(clientId);
+
+            existing.ClientId = clientId;
+            return null;
+        }
+
+        private static BaseResponse DuplicateClientId(string clientId) => new()
+        {
+            IsSuccess = false,
+            Errors = new Dictionary<string, string> { { "duplicate_client_id", $"An identity provider with ClientId '{clientId}' already exists." } }
+        };
+
         public async Task<BaseResponse> CreateIdentityProviderAsync(SaveIdentityProviderRequest request)
         {
+            TrimTextFields(request);
+
             var validation = await _saveIdpValidator.ValidateAsync(request);
             if (!validation.IsValid)
             {
@@ -1299,7 +1344,7 @@ namespace Authentication.DomainService.Services
 
             var existingByClientId = await _authenticationRepository.GetIdentityProviderByClientIdAsync(clientId);
             if (existingByClientId != null)
-                return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "duplicate_client_id", $"An identity provider with ClientId '{clientId}' already exists." } } };
+                return DuplicateClientId(clientId);
 
             var blocksContext = BlocksContext.GetContext();
             var now = DateTime.UtcNow;
@@ -1700,6 +1745,8 @@ namespace Authentication.DomainService.Services
             if (string.IsNullOrWhiteSpace(id))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "id_required", "Provider ID is required." } } };
 
+            TrimTextFields(request);
+
             var validation = await _updateIdpValidator.ValidateAsync(request);
             if (!validation.IsValid)
             {
@@ -1717,19 +1764,24 @@ namespace Authentication.DomainService.Services
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { ErrorNotFound, "Provider not found." } } };
 
             // Immutability check: Provider, ProviderType, Protocol, ClientId cannot change after create.
-            if (request.Provider != null && !string.Equals(request.Provider, existing.Provider, StringComparison.OrdinalIgnoreCase))
+            // The request is trimmed above; the stored side is trimmed here because older saves kept spaces.
+            if (request.Provider != null && !string.Equals(request.Provider, existing.Provider?.Trim(), StringComparison.OrdinalIgnoreCase))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "Provider is immutable and must match the existing value." } } };
-            if (request.ProviderType != null && !string.Equals(request.ProviderType, existing.ProviderType, StringComparison.OrdinalIgnoreCase))
+            if (request.ProviderType != null && !string.Equals(request.ProviderType, existing.ProviderType?.Trim(), StringComparison.OrdinalIgnoreCase))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "ProviderType is immutable and must match the existing value." } } };
-            if (request.Protocol != null && !string.Equals(request.Protocol, existing.Protocol, StringComparison.OrdinalIgnoreCase))
+            if (request.Protocol != null && !string.Equals(request.Protocol, existing.Protocol?.Trim(), StringComparison.OrdinalIgnoreCase))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "Protocol is immutable and must match the existing value." } } };
-            if (request.ClientId != null && !string.Equals(request.ClientId, existing.ClientId, StringComparison.Ordinal))
+            if (request.ClientId != null && !string.Equals(request.ClientId, existing.ClientId?.Trim(), StringComparison.Ordinal))
                 return new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { { "immutable_field", "ClientId is immutable and must match the existing value." } } };
 
             // Domains are for social providers only; checked on the stored type, before anything is written.
             var domainsRefusal = DomainsOnNonSocialProvider(existing, request.Domains);
             if (domainsRefusal != null)
                 return domainsRefusal;
+
+            var repairRefusal = await RepairPaddedClientIdAsync(existing, request.ClientId);
+            if (repairRefusal != null)
+                return repairRefusal;
 
             // A provider made by "register as identity provider" mirrors its OIDC client's secret;
             // that secret changes only by rotating the OIDC client, or the next client save would undo it.
