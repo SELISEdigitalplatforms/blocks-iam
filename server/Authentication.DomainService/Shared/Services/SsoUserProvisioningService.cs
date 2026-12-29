@@ -394,7 +394,7 @@ namespace Authentication.DomainService.Shared.Services
                 {
                     _logger.LogInformation(
                         "SSO signup is disabled for this tenant; refusing to provision {EmailFingerprint} from {Provider}",
-                        LogText.EmailFingerprint(normalizedEmail),
+                        LogText.Fingerprint(normalizedEmail),
                         provider);
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.SignupDisabled);
                 }
@@ -707,7 +707,7 @@ namespace Authentication.DomainService.Shared.Services
                 {
                     _logger.LogWarning(
                         "Organization creation failed for SSO signup {EmailFingerprint}; provisioning with no organization",
-                        LogText.EmailFingerprint(NormalizeEmail(externalUser.Email)));
+                        LogText.Fingerprint(NormalizeEmail(externalUser.Email)));
                     return null;
                 }
 
@@ -739,7 +739,7 @@ namespace Authentication.DomainService.Shared.Services
             {
                 _logger.LogInformation(
                     "User {EmailFingerprint} appeared while provisioning; reusing it instead of creating a duplicate",
-                    LogText.EmailFingerprint(normalizedEmail));
+                    LogText.Fingerprint(normalizedEmail));
                 return (raced, false);
             }
 
@@ -804,7 +804,7 @@ namespace Authentication.DomainService.Shared.Services
 
             if (!await _userRepository.CreateUserAsync(user))
             {
-                _logger.LogError("Failed to write provisioned SSO user {EmailFingerprint}", LogText.EmailFingerprint(normalizedEmail));
+                _logger.LogError("Failed to write provisioned SSO user {EmailFingerprint}", LogText.Fingerprint(normalizedEmail));
                 return (null, false);
             }
 

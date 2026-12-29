@@ -17,20 +17,20 @@ public class LogTextTests
     }
 
     [Fact]
-    public void EmailFingerprint_IsStable_AndHidesTheAddress()
+    public void Fingerprint_IsStable_AndHidesTheAddress()
     {
-        var fingerprint = LogText.EmailFingerprint("jdoe@example.com");
+        var fingerprint = LogText.Fingerprint("jdoe@example.com");
 
         fingerprint.Should().MatchRegex("^[0-9a-f]{12}$");
-        fingerprint.Should().Be(LogText.EmailFingerprint("jdoe@example.com"));
-        fingerprint.Should().NotBe(LogText.EmailFingerprint("other@example.com"));
+        fingerprint.Should().Be(LogText.Fingerprint("jdoe@example.com"));
+        fingerprint.Should().NotBe(LogText.Fingerprint("other@example.com"));
     }
 
     [Theory]
     [InlineData("")]
     [InlineData(null)]
-    public void EmailFingerprint_OfNothing_IsEmpty(string? email)
+    public void Fingerprint_OfNothing_IsEmpty(string? email)
     {
-        LogText.EmailFingerprint(email).Should().BeEmpty();
+        LogText.Fingerprint(email).Should().BeEmpty();
     }
 }

@@ -1567,8 +1567,8 @@ namespace Iam.DomainService.Users
 
             await AccountCodes.IssueAsync(_cacheClient, AccountCodes.Activation, key, user.ItemId, config.ActivationUrlLifetimeInMinutes * 60);
 
-            var emailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
-            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, emailPurpose);
+            var mailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
+            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, mailPurpose);
 
             await _userRepository.InsertUserKeyMapAsync(new UserKeyMap
             {
@@ -1578,7 +1578,7 @@ namespace Iam.DomainService.Users
                 IssueDate = DateTime.Now,
                 ExpireDate = DateTime.Now.AddMinutes(config.ActivationUrlLifetimeInMinutes),
                 Value = accountActivationUri,
-                MailPurpose = emailPurpose
+                MailPurpose = mailPurpose
             });
 
             _logger.LogInformation("Send Activation for {Id} is {Send}", user.ItemId, result ? "sent" : "not sent");

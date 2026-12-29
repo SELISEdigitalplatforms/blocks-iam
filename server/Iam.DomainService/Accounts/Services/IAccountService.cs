@@ -25,7 +25,7 @@ namespace Iam.DomainService.Accounts
         Task NotifyAccountLockedAsync(User lockedUser, AccountLockNotice notice);
         Task<BaseAccountResponse> ActivateAndLinkSocialIdentityAsync(ActivateAndLinkSocialIdentityRequest request);
         /// <summary>Issues a reset code and queues the reset mail; true only when the mail was queued.</summary>
-        Task<bool> ProcessRecoverAccountAsync(User user, string emailPurpose, string? clientId = null, string? redirectUri = null);
+        Task<bool> ProcessRecoverAccountAsync(User user, string mailPurpose, string? clientId = null, string? redirectUri = null);
     }
 }
 
