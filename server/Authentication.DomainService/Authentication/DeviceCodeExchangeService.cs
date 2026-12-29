@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Oidc.Contracts;
@@ -90,7 +91,7 @@ namespace Authentication.DomainService.Authentication
 
             if (!string.Equals(entity.ClientId, clientId, StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Device code client mismatch: presented={Presented} actual={Actual}", clientId, entity.ClientId);
+                _logger.LogWarning("Device code client mismatch: presented={Presented} actual={Actual}", LogText.Clean(clientId), LogText.Clean(entity.ClientId));
                 return DeviceEndpointErrors.InvalidGrant("client_id does not match device_code");
             }
 
@@ -169,7 +170,7 @@ namespace Authentication.DomainService.Authentication
             if (!string.IsNullOrWhiteSpace(cookieTenantId)
                 && !string.Equals(cookieTenantId, entity.TenantId, StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Device code tenant mismatch: presented={Presented} actual={Actual}", cookieTenantId, entity.TenantId);
+                _logger.LogWarning("Device code tenant mismatch: presented={Presented} actual={Actual}", LogText.Clean(cookieTenantId), entity.TenantId);
                 return DeviceEndpointErrors.InvalidGrant("tenant mismatch");
             }
 

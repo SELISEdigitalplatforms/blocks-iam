@@ -1262,7 +1262,7 @@ namespace Iam.DomainService.Resources
             // that cleanup and leaving permissions pointing at a retired role.
             if (isExist.IsArchived)
             {
-                _logger.LogWarning("Refusing to change permissions for archived role '{Slug}' in organization '{OrganizationId}'", command.Slug, currentOrganizationId);
+                _logger.LogWarning("Refusing to change permissions for archived role '{Slug}' in organization '{OrganizationId}'", LogText.Clean(command.Slug), LogText.Clean(currentOrganizationId));
                 return new SetRolesResponse
                 {
                     Errors = new Dictionary<string, string>
@@ -2763,8 +2763,8 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogWarning(
                     "Rejected an organization update targeting {RequestedOrganizationId}: the caller is scoped to {ScopedOrganizationId}.",
-                    id,
-                    scope.OrganizationId);
+                    LogText.Clean(id),
+                    LogText.Clean(scope.OrganizationId));
 
                 return new BaseResponse
                 {
@@ -2967,8 +2967,8 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogWarning(
                     "Rejected an organization read of {RequestedOrganizationId}: the caller is scoped to {ScopedOrganizationId}.",
-                    id,
-                    scope.OrganizationId);
+                    LogText.Clean(id),
+                    LogText.Clean(scope.OrganizationId));
 
                 return new GetOrganizationResponse
                 {
@@ -3301,7 +3301,7 @@ namespace Iam.DomainService.Resources
                 {
                     _logger.LogWarning(
                         "Role hierarchy for parent '{ParentRoleSlug}' does not terminate (stopped at depth {Depth}).",
-                        parentRoleSlug,
+                        LogText.Clean(parentRoleSlug),
                         ancestors.Count);
 
                     return (null, "Role_Hierarchy_Cycle_Detected");
@@ -3353,7 +3353,7 @@ namespace Iam.DomainService.Resources
                 _logger.LogError(
                     ex,
                     "Could not count organizations already using the role name '{Name}'. Refusing the create rather than risking an unnoticed duplicate; the caller may confirm to proceed.",
-                    name);
+                    LogText.Clean(name));
 
                 return new CreateRoleResponse
                 {
@@ -3458,7 +3458,7 @@ namespace Iam.DomainService.Resources
 
                 _logger.LogWarning(
                     "Role slug '{Candidate}' is already held by another organization; lengthening the organization fragment.",
-                    candidate);
+                    LogText.Clean(candidate));
             }
 
             return (null, "Role_Slug_Already_In_Use_Including_Archived_Roles");
@@ -3509,7 +3509,7 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogWarning(
                     "Rejected a role/permission write: organization '{OrganizationId}' has no document.",
-                    scope.OrganizationId);
+                    LogText.Clean(scope.OrganizationId));
 
                 return (null, Failure(ForbiddenKey, "Organization_Not_Found"));
             }
@@ -3518,7 +3518,7 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogWarning(
                     "Rejected a role/permission write: organization '{OrganizationId}' is disabled.",
-                    scope.OrganizationId);
+                    LogText.Clean(scope.OrganizationId));
 
                 return (null, Failure(ForbiddenKey, "Organization_Disabled"));
             }

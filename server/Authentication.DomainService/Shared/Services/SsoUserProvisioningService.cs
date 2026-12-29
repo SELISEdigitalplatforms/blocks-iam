@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using System.Security.Cryptography;
 using Authentication.DomainService.OAuth;
 using Blocks.Genesis;
@@ -392,8 +393,8 @@ namespace Authentication.DomainService.Shared.Services
                 if (!(tenantConfig?.IsSSoSignUpEnabled ?? false))
                 {
                     _logger.LogInformation(
-                        "SSO signup is disabled for this tenant; refusing to provision {Email} from {Provider}",
-                        normalizedEmail,
+                        "SSO signup is disabled for this tenant; refusing to provision {EmailFingerprint} from {Provider}",
+                        LogText.EmailFingerprint(normalizedEmail),
                         provider);
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.SignupDisabled);
                 }
@@ -705,8 +706,8 @@ namespace Authentication.DomainService.Shared.Services
                 if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.ItemId))
                 {
                     _logger.LogWarning(
-                        "Organization creation failed for SSO signup {Email}; provisioning with no organization",
-                        NormalizeEmail(externalUser.Email));
+                        "Organization creation failed for SSO signup {EmailFingerprint}; provisioning with no organization",
+                        LogText.EmailFingerprint(NormalizeEmail(externalUser.Email)));
                     return null;
                 }
 
@@ -737,8 +738,8 @@ namespace Authentication.DomainService.Shared.Services
             if (raced != null)
             {
                 _logger.LogInformation(
-                    "User {Email} appeared while provisioning; reusing it instead of creating a duplicate",
-                    normalizedEmail);
+                    "User {EmailFingerprint} appeared while provisioning; reusing it instead of creating a duplicate",
+                    LogText.EmailFingerprint(normalizedEmail));
                 return (raced, false);
             }
 
@@ -803,7 +804,7 @@ namespace Authentication.DomainService.Shared.Services
 
             if (!await _userRepository.CreateUserAsync(user))
             {
-                _logger.LogError("Failed to write provisioned SSO user {Email}", normalizedEmail);
+                _logger.LogError("Failed to write provisioned SSO user {EmailFingerprint}", LogText.EmailFingerprint(normalizedEmail));
                 return (null, false);
             }
 

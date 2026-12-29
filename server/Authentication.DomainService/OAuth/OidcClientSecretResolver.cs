@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Shared.Services;
 using Blocks.Genesis;
 using Blocks.Genesis.Entities.Iam;
@@ -291,7 +292,7 @@ namespace Authentication.DomainService.OAuth
             {
                 _logger.LogWarning(
                     "Retiring the secret of OIDC client {ClientId} failed: {FailureClass}. The secret is left orphaned.",
-                    client.ClientId, ex.GetType().Name);
+                    LogText.Clean(client.ClientId), ex.GetType().Name);
             }
         }
 
