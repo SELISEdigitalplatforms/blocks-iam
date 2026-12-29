@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.Oidc.Repositories;
@@ -142,7 +143,7 @@ namespace Authentication.DomainService.Oidc.Services
             var verificationUri = OidcRedirectUrlBuilder.BuildVerificationUri(apiBase, null, blocksContext.TenantId);
             var verificationUriComplete = OidcRedirectUrlBuilder.BuildVerificationUriComplete(apiBase, userCode, blocksContext.TenantId);
 
-            _logger.LogInformation("Device authorization request created {Id} for client {ClientId} tenant {TenantId}", entity.Id, request.ClientId, blocksContext.TenantId);
+            _logger.LogInformation("Device authorization request created {Id} for client {ClientId} tenant {TenantId}", entity.Id, LogText.Clean(request.ClientId), LogText.Clean(blocksContext.TenantId));
 
             return new DeviceAuthorizationResponse
             {

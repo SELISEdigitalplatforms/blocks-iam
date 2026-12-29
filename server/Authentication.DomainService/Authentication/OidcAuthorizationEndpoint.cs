@@ -161,7 +161,7 @@ namespace Authentication.DomainService.Authentication
 
                 if (!validationResult.IsValid)
                 {
-                    _logger.LogWarning("Authorization request validation failed for {ClientId}: {Errors}", client_id, string.Join(", ", validationResult.Errors));
+                    _logger.LogWarning("Authorization request validation failed for {ClientId}: {Errors}", LogText.Clean(client_id), LogText.Clean(string.Join(", ", validationResult.Errors)));
 
                     // Never bounce to redirect_uri until it has been matched to a registered
                     // client (RFC 6749 §4.1.2.1 / CWE-601). An unvalidated URI here is exactly
@@ -176,7 +176,7 @@ namespace Authentication.DomainService.Authentication
                 // error page, and redirect_uri is never used.
                 if (earlyClient == null || !earlyClient.IsActive)
                 {
-                    _logger.LogWarning("Unknown or inactive client refused: {ClientId}", client_id);
+                    _logger.LogWarning("Unknown or inactive client refused: {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
 
@@ -201,7 +201,7 @@ namespace Authentication.DomainService.Authentication
 
                 if (!policyDecision.IsAllowed)
                 {
-                    _logger.LogInformation("Sign-in refused by the login policy for client {ClientId}", client_id);
+                    _logger.LogInformation("Sign-in refused by the login policy for client {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(LoginPolicyRules.Error, policyDecision.Message!);
                 }
 
@@ -211,7 +211,7 @@ namespace Authentication.DomainService.Authentication
                     && earlyClient.RequirePkce
                     && string.IsNullOrWhiteSpace(code_challenge))
                 {
-                    _logger.LogWarning("Authorize without PKCE refused for client {ClientId}", client_id);
+                    _logger.LogWarning("Authorize without PKCE refused for client {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "PKCE code_challenge is required");
                 }
 
@@ -310,12 +310,12 @@ namespace Authentication.DomainService.Authentication
 
                 if (string.IsNullOrWhiteSpace(resolvedUserId))
                 {
-                    _logger.LogInformation("Unauthenticated authorization request for {ClientId}", client_id);
+                    _logger.LogInformation("Unauthenticated authorization request for {ClientId}", LogText.Clean(client_id));
                     // An app's login_hint (OIDC Core 3.1.2.1) is passed on to the login page as given; only
                     // this redirect carries it. IAM's own log line masks its local part and names the client
                     // by its stored registration.
                     if (!string.IsNullOrWhiteSpace(loginHint))
-                        _logger.LogDebug("Authorization request for {ClientId} carries a login hint {LoginHint}", earlyClient?.ClientId, EmailLogMask.Mask(loginHint));
+                        _logger.LogDebug("Authorization request for {ClientId} carries a login hint {LoginHint}", LogText.Clean(earlyClient?.ClientId), LogText.Clean(EmailLogMask.Mask(loginHint)));
                     return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginUrl(client_id, response_type, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, tenant_id, loginHint));
                 }
 
@@ -333,7 +333,7 @@ namespace Authentication.DomainService.Authentication
                 var client = await _authenticationRepository.GetOidcClientRegistrationAsync(client_id);
                 if (client == null || !client.IsActive)
                 {
-                    _logger.LogWarning("Unknown client: {ClientId}", client_id);
+                    _logger.LogWarning("Unknown client: {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
 
@@ -343,7 +343,7 @@ namespace Authentication.DomainService.Authentication
                     // and establish the IdP session above — there is no redirect_uri to validate
                     // and no authorization code to mint. The SPA already knows to return to the
                     // device verification page (returnUrl) on success.
-                    _logger.LogInformation("Device-flow login completed for user {UserId}, client {ClientId}", resolvedUserId, client_id);
+                    _logger.LogInformation("Device-flow login completed for user {UserId}, client {ClientId}", LogText.Clean(resolvedUserId), LogText.Clean(client_id));
                     return new OkObjectResult(new { success = true });
                 }
 
@@ -480,7 +480,7 @@ namespace Authentication.DomainService.Authentication
 
                 await _authCodeRepo.CreateAsync(codeModel);
 
-                _logger.LogInformation("Authorization code issued for user {UserId}, client {ClientId}", resolvedUserId, client_id);
+                _logger.LogInformation("Authorization code issued for user {UserId}, client {ClientId}", LogText.Clean(resolvedUserId), LogText.Clean(client_id));
 
                 // A link session carries one redemption into its application and is spent by the code
                 // it produces. Left alive for its 30 minutes, it outlived the application's own logout --
@@ -642,7 +642,7 @@ namespace Authentication.DomainService.Authentication
                 _logger.LogInformation(
                     "Revoking IdP session {SessionFingerprint}: re-authenticated as a different user for tenant {TenantId}",
                     SecretLogMask.Fingerprint(session.SessionId),
-                    tenantId);
+                    LogText.Clean(tenantId));
 
                 await _sessionService.RevokeSessionAsync(session.SessionId, "reauthenticated_as_different_user");
                 session = null;

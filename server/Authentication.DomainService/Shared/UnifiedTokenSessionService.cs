@@ -300,10 +300,11 @@ namespace Authentication.DomainService.Shared
 
             var resolution = await ResolveAfterLostClaimAsync(presentedToken, configuration);
             var successor = resolution.Session;
+            var isRefreshGrant = string.Equals(tokenRequest.GrantType, GrantTypes.RefreshToken, StringComparison.Ordinal);
             var handBack = successor != null
                            && !string.IsNullOrWhiteSpace(successor.RefreshToken)
                            && !string.Equals(successor.RefreshToken, presentedToken, StringComparison.Ordinal)
-                           && string.Equals(tokenRequest.GrantType, GrantTypes.RefreshToken, StringComparison.Ordinal);
+                           && isRefreshGrant;
 
             // A refresh that lost to an impersonation change: the winner moved the session, so there is
             // nothing in this caller's tenant to hand back. Reported as such rather than as an invalid token,
@@ -311,9 +312,9 @@ namespace Authentication.DomainService.Shared
             tokenRequest.SessionChanged = resolution.SessionChanged;
 
             _logger.LogInformation(
-                "Refresh token rotation lost the claim on its predecessor. reason=rotation_claim_lost tokenFingerprint={TokenFingerprint} grantType={GrantType} successorReturned={SuccessorReturned}",
+                "Refresh token rotation lost the claim on its predecessor. reason=rotation_claim_lost tokenFingerprint={TokenFingerprint} refreshGrant={RefreshGrant} successorReturned={SuccessorReturned}",
                 Fingerprint(presentedToken),
-                tokenRequest.GrantType,
+                isRefreshGrant,
                 handBack);
 
             if (!handBack)
@@ -448,9 +449,9 @@ namespace Authentication.DomainService.Shared
                     "Refresh token lineages superseded by login. reason={Reason} sessionFingerprint={SessionFingerprint} userId={UserId} clientId={ClientId} newRefreshTokenSessionId={NewRefreshTokenSessionId} revokedCount={RevokedCount}",
                     SupersededByLoginReason,
                     SecretLogMask.Fingerprint(newToken.SessionId),
-                    newToken.UserId,
-                    newToken.ClientId,
-                    refreshTokenSessionId,
+                    LogText.Clean(newToken.UserId),
+                    LogText.Clean(newToken.ClientId),
+                    LogText.Clean(refreshTokenSessionId),
                     revokedCount);
             }
             catch (Exception ex)
@@ -466,7 +467,7 @@ namespace Authentication.DomainService.Shared
         private static string Fingerprint(string token)
         {
             const int visibleLength = 8;
-            return token.Length <= visibleLength ? token : string.Concat(token.AsSpan(0, visibleLength), "...");
+            return token.Length <= visibleLength ? LogText.Clean(token)! : LogText.Clean(token[..visibleLength]) + "...";
         }
 
         private async Task UpdateUserByLoginInfoAsync(string userId, DeviceInformation deviceInformation)

@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.Oidc.Repositories;
@@ -273,7 +274,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to revoke refresh token {TokenFingerprint}", tokenId.Length <= 8 ? tokenId : tokenId.Substring(0, 8));
+                _logger.LogWarning(ex, "Failed to revoke refresh token {TokenFingerprint}", LogText.Clean(tokenId.Length <= 8 ? tokenId : tokenId.Substring(0, 8)));
                 response.Warnings.Add("refresh_token_revoke_skipped:db_unreachable");
             }
 

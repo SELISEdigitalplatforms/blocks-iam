@@ -155,7 +155,7 @@ namespace Iam.DomainService.Users
                 if (existing != null && IsOrganizationMember(existing, organizationId))
                 {
                     _logger.LogInformation(
-                        "User creation end -- email already belongs to organization {OrganizationId}", organizationId);
+                        "User creation end -- email already belongs to organization {OrganizationId}", LogText.Clean(organizationId));
                     return new BaseMutationResponse
                     {
                         Errors = new Dictionary<string, string>
@@ -187,7 +187,7 @@ namespace Iam.DomainService.Users
 
                 _logger.LogInformation(
                     "User creation end -- email already has an account; granted organization {OrganizationId} instead of creating a duplicate",
-                    organizationId);
+                    LogText.Clean(organizationId));
 
                 // Only for an admin acting through the API. Anonymous signup and queue consumers also
                 // land here, and an "added to organization" mail would be noise on those paths.
@@ -543,12 +543,12 @@ namespace Iam.DomainService.Users
                 });
 
                 _logger.LogInformation("Organization membership mail {Purpose} queued for {UserId} in {OrganizationId}",
-                    mailPurpose, user.ItemId, organizationId);
+                    mailPurpose, user.ItemId, LogText.Clean(organizationId));
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Organization membership mail {Purpose} could not be queued for {UserId} in {OrganizationId}",
-                    mailPurpose, user.ItemId, organizationId);
+                    mailPurpose, user.ItemId, LogText.Clean(organizationId));
             }
         }
 
@@ -1134,7 +1134,7 @@ namespace Iam.DomainService.Users
             {
                 _logger.LogWarning(
                     "User update for {UserId} carried retired field(s) {Fields}; ignored. Roles and permissions belong to POST users/access, MFA state to the MFA endpoints.",
-                    userId, string.Join(", ", retired));
+                    LogText.Clean(userId), LogText.Clean(string.Join(", ", retired)));
             }
         }
 
@@ -1213,7 +1213,7 @@ namespace Iam.DomainService.Users
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Ending sessions inline failed for user {UserId}; queueing logout-all", userId);
+                    _logger.LogError(ex, "Ending sessions inline failed for user {UserId}; queueing logout-all", LogText.Clean(userId));
                 }
             }
 
@@ -1228,7 +1228,7 @@ namespace Iam.DomainService.Users
             {
                 // The account is already deactivated and every refresh is refused by the account-state
                 // guard, so a lost logout-all only leaves dead sessions behind; it must not fail the call.
-                _logger.LogError(ex, "Queueing logout-all failed for deactivated user {UserId}", userId);
+                _logger.LogError(ex, "Queueing logout-all failed for deactivated user {UserId}", LogText.Clean(userId));
             }
         }
 
@@ -1487,7 +1487,7 @@ namespace Iam.DomainService.Users
                 }
             });
 
-            _logger.LogInformation("User activation via social link -- Success for {Id} provider={Provider}", user.ItemId, request.Provider);
+            _logger.LogInformation("User activation via social link -- Success for {Id} provider={Provider}", user.ItemId, LogText.Clean(request.Provider));
             return new BaseMutationResponse
             {
                 IsSuccess = true,
@@ -1567,8 +1567,8 @@ namespace Iam.DomainService.Users
 
             await AccountCodes.IssueAsync(_cacheClient, AccountCodes.Activation, key, user.ItemId, config.ActivationUrlLifetimeInMinutes * 60);
 
-            var emailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
-            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, emailPurpose);
+            var mailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
+            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, mailPurpose);
 
             await _userRepository.InsertUserKeyMapAsync(new UserKeyMap
             {
@@ -1578,7 +1578,7 @@ namespace Iam.DomainService.Users
                 IssueDate = DateTime.Now,
                 ExpireDate = DateTime.Now.AddMinutes(config.ActivationUrlLifetimeInMinutes),
                 Value = accountActivationUri,
-                MailPurpose = emailPurpose
+                MailPurpose = mailPurpose
             });
 
             _logger.LogInformation("Send Activation for {Id} is {Send}", user.ItemId, result ? "sent" : "not sent");
@@ -1708,7 +1708,7 @@ namespace Iam.DomainService.Users
             var result = await _userRepository.UpdateUserAsync(user);
             if (!result)
             {
-                _logger.LogError("Update User Access Control end -- Repository Error for UserId {UserId}", command.UserId);
+                _logger.LogError("Update User Access Control end -- Repository Error for UserId {UserId}", LogText.Clean(command.UserId));
                 return new BaseMutationResponse();
             }
 
@@ -1858,7 +1858,7 @@ namespace Iam.DomainService.Users
             var result = await _userRepository.UpdateUserAsync(user);
             if (!result)
             {
-                _logger.LogError("Revoke User Access Control end -- Repository Error for UserId {UserId}", command.UserId);
+                _logger.LogError("Revoke User Access Control end -- Repository Error for UserId {UserId}", LogText.Clean(command.UserId));
                 return new BaseMutationResponse
                 {
                     IsSuccess = false,

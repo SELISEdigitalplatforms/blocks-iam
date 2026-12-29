@@ -536,7 +536,7 @@ namespace Authentication.DomainService.Authentication
                     // the old organization at the next login, which is the worse of the two outcomes.
                     _logger.LogWarning(ex,
                         "Failed to persist last used organization {OrganizationId} for user {UserId} after switch",
-                        organizationId, user.ItemId);
+                        LogText.Clean(organizationId), user.ItemId);
                 }
             }
         }
