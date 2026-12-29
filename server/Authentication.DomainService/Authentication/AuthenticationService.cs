@@ -732,7 +732,7 @@ namespace Authentication.DomainService.Authentication
                   ?? [];
             var providers = allowed.Where(p => matching.Contains(p.ItemId)).Select(SsoInfoItem.From).ToList();
 
-            _logger.LogDebug("Login options by email for domain {Domain}: {MatchCount} match(es)", LogText.Clean(domain), providers.Count);
+            _logger.LogDebug("Login options by email: {MatchCount} match(es)", providers.Count);
 
             return new OkObjectResult(new { method = providers.Count > 0 ? "provider" : "password", providers });
         }
