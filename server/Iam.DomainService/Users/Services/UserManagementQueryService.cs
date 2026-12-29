@@ -308,6 +308,7 @@ namespace Iam.DomainService.Users
                 ["userMfaType"] = user.UserMfaType,
                 ["externalIdentities"] = user.ExternalIdentities,
                 ["attributes"] = user.Attributes,
+                ["tags"] = user.Tags ?? new List<string>(),
                 ["logInCount"] = user.LogInCount,
                 ["lastLoggedInTime"] = user.LastLoggedInTime,
                 ["lastLoggedInDeviceInfo"] = user.LastLoggedInDeviceInfo ?? string.Empty,
