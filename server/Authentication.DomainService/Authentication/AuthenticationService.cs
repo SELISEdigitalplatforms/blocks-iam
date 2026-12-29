@@ -311,7 +311,7 @@ namespace Authentication.DomainService.Authentication
 
                 _logger.LogInformation(
                     "Logout from all sites processed cookie {CookieKey} (success={Success})",
-                    cookie.Key,
+                    LogText.Clean(cookie.Key),
                     result);
             }
 
@@ -713,7 +713,7 @@ namespace Authentication.DomainService.Authentication
                   ?? [];
             var providers = allowed.Where(p => matching.Contains(p.ItemId)).Select(SsoInfoItem.From).ToList();
 
-            _logger.LogDebug("Login options by email for domain {Domain}: {MatchCount} match(es)", domain, providers.Count);
+            _logger.LogDebug("Login options by email for domain {Domain}: {MatchCount} match(es)", LogText.Clean(domain), providers.Count);
 
             return new OkObjectResult(new { method = providers.Count > 0 ? "provider" : "password", providers });
         }
@@ -851,7 +851,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error getting social authorization URL for provider: {Provider}", clientId);
+                _logger.LogError(ex, "Error getting social authorization URL for provider: {Provider}", LogText.Clean(clientId));
                 return AuthorizationUrlFailed();
             }
         }
@@ -941,7 +941,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error getting OIDC social authorization URL for provider: {ClientId}", providerClientId);
+                _logger.LogError(ex, "Error getting OIDC social authorization URL for provider: {ClientId}", LogText.Clean(providerClientId));
                 return AuthorizationUrlFailed();
             }
         }
@@ -969,7 +969,7 @@ namespace Authentication.DomainService.Authentication
             if (!LoginHintRules.IsAbsent(loginHint))
             {
                 parameters += $"&login_hint={Uri.EscapeDataString(loginHint!)}";
-                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", provider.ClientId, EmailLogMask.Mask(loginHint));
+                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", LogText.Clean(provider.ClientId), LogText.Clean(EmailLogMask.Mask(loginHint)));
             }
 
             if (!LoginHintRules.IsAbsent(prompt))
@@ -1774,7 +1774,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to validate ProjectPeople share for user {UserId} and tenant {TenantId}", userId, targetTenantId);
+                _logger.LogError(ex, "Failed to validate ProjectPeople share for user {UserId} and tenant {TenantId}", LogText.Clean(userId), LogText.Clean(targetTenantId));
                 return false;
             }
         }
@@ -1887,14 +1887,14 @@ namespace Authentication.DomainService.Authentication
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Failed to create impersonation session record for user {UserId}", userId);
+                    _logger.LogError(ex, "Failed to create impersonation session record for user {UserId}", LogText.Clean(userId));
                     return new ObjectResult(new { error = OAuthError.SessionCreationFailed, error_description = "Failed to create impersonation session" })
                     {
                         StatusCode = StatusCodes.Status500InternalServerError
                     };
                 }
 
-                _logger.LogInformation("Impersonation started by user {UserId} from root tenant {RootTenantId} to target tenant {TargetTenantId}", userId, rootTenant.TenantId, request.TargetTenantId);
+                _logger.LogInformation("Impersonation started by user {UserId} from root tenant {RootTenantId} to target tenant {TargetTenantId}", LogText.Clean(userId), rootTenant.TenantId, LogText.Clean(request.TargetTenantId));
                 await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStarted, userId, request.TargetTenantId, IdpConstants.SeverityInfo, IdpConstants.StatusSuccess, rootTenant.TenantId);
 
                 var tokenRequest = new TokenRequest
@@ -1934,7 +1934,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error during impersonation for user {UserId} to tenant {TargetTenantId}", userId, request.TargetTenantId);
+                _logger.LogError(ex, "Unexpected error during impersonation for user {UserId} to tenant {TargetTenantId}", LogText.Clean(userId), LogText.Clean(request.TargetTenantId));
                 return new ObjectResult(new { error = "impersonation_failed", error_description = "An unexpected error occurred during impersonation" })
                 {
                     StatusCode = StatusCodes.Status500InternalServerError
@@ -2095,7 +2095,7 @@ namespace Authentication.DomainService.Authentication
             if (isRetryOfFinishedStop)
             {
                 // Recorded and audited by the attempt whose answer was lost.
-                _logger.LogInformation("Impersonation stop retried after it had already finished; root session issued again for session {SessionId}", impersonationSessionId);
+                _logger.LogInformation("Impersonation stop retried after it had already finished; root session issued again for session {SessionId}", LogText.Clean(impersonationSessionId));
             }
             else
             {
@@ -2111,7 +2111,7 @@ namespace Authentication.DomainService.Authentication
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to cleanup impersonation session {SessionId}", impersonationSessionId);
+                    _logger.LogWarning(ex, "Failed to cleanup impersonation session {SessionId}", LogText.Clean(impersonationSessionId));
                 }
 
                 await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStopped, bc!.UserId, session.TargetTenantId, IdpConstants.SeverityInfo, IdpConstants.StatusSuccess, rootTenant.TenantId);
@@ -2248,7 +2248,7 @@ namespace Authentication.DomainService.Authentication
 
                 if (!string.IsNullOrWhiteSpace(newTokenResponse.Error))
                 {
-                    _logger.LogError("Token issuance failed during org switch for session {SessionId}. Error: {Error}", existingSessionId, newTokenResponse.Error);
+                    _logger.LogError("Token issuance failed during org switch for session {SessionId}. Error: {Error}", LogText.Clean(existingSessionId), LogText.Clean(newTokenResponse.Error));
                     return new ObjectResult(new { error = newTokenResponse.Error, error_description = "Failed to issue new tokens after organization switch" })
                     {
                         StatusCode = StatusCodes.Status500InternalServerError
@@ -2260,7 +2260,7 @@ namespace Authentication.DomainService.Authentication
                 var cookiesSet = AppendCookies(newTokenResponse, httpResponse, rootDomain);
                 if (cookiesSet)
                 {
-                    _logger.LogInformation("Organization switched by user {UserId} in impersonation session {SessionId} to org {OrgId} with new tokens", bcUserId, existingSessionId, request.OrganizationId);
+                    _logger.LogInformation("Organization switched by user {UserId} in impersonation session {SessionId} to org {OrgId} with new tokens", LogText.Clean(bcUserId), LogText.Clean(existingSessionId), LogText.Clean(request.OrganizationId));
                 }
 
                 var orgSwitchPayload = TokenResponsePayload.Build(newTokenResponse, cookiesSet);
@@ -2270,7 +2270,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error during organization switch for session {SessionId}", existingSessionId);
+                _logger.LogError(ex, "Unexpected error during organization switch for session {SessionId}", LogText.Clean(existingSessionId));
                 return new ObjectResult(new { error = "org_switch_failed", error_description = "An unexpected error occurred during organization switch" })
                 {
                     StatusCode = StatusCodes.Status500InternalServerError
