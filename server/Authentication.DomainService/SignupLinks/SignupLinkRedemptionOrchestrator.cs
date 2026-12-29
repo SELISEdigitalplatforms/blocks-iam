@@ -115,8 +115,8 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
             // the value SignupLinks.CodeHash holds.
             _logger.LogWarning(
                 "Signup link redeem rejected: no link matches code hash {CodeHash} (tenant hint {TenantIdHint}). The code is wrong, or the link was generated in another tenant",
-                hash,
-                tenantIdHint);
+                LogText.Clean(hash),
+                LogText.Clean(tenantIdHint));
             return InvalidLink();
         }
 
@@ -1797,13 +1797,12 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
         // Every rejection answers the caller with the same invalid-link body on purpose, so
         // this line and the signup-link-redeem activity event are the only places the reason shows.
         _logger.LogWarning(
-            "Signup link redeem rejected ({Reason}) for link {LinkId} in tenant {TenantId}, invitee {MaskedEmail}, user {UserId}: {Detail}",
-            reason,
+            "Signup link redeem rejected ({Reason}) for link {LinkId} in tenant {TenantId}, user {UserId}: {Detail}",
+            LogText.Clean(reason),
             link.ItemId,
             link.TenantId,
-            SignupLinkCodeHasher.MaskEmail(link.Email),
-            userId,
-            detail ?? reason);
+            LogText.Clean(userId),
+            LogText.Clean(detail ?? reason));
 
         try
         {

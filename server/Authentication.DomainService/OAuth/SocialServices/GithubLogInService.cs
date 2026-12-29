@@ -81,14 +81,14 @@ namespace Authentication.DomainService.OAuth
             {
                 // GitHub email endpoint (hardcoded as it's provider-specific)
                 var githubEmailUrl = IdpConstants.GithubUserEmailsUrl;
-                var (emailResponse, emailError) = await _httpService.Get<List<GithubEmail>>(
+                var (emailResponse, lookupError) = await _httpService.Get<List<GithubEmail>>(
                 githubEmailUrl,
                 headers: new Dictionary<string, string> { { "Authorization", $"Bearer {tokenResponse.AccessToken}" },
                 { "User-Agent", $"{stateInfo.Audience}" },{ "Accept", "application/vnd.github.v3+json" } });
 
-                if (!string.IsNullOrWhiteSpace(emailError) || emailResponse == null)
+                if (!string.IsNullOrWhiteSpace(lookupError) || emailResponse == null)
                 {
-                    _logger.LogError("Error while getting GitHub user email: {EmailError}", emailError);
+                    _logger.LogError("Error while getting GitHub user email: {LookupError}", lookupError);
                     return new SocialCallbackResult
                     {
                         ExternalUserData = userResponse,

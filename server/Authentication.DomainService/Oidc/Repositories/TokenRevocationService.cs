@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Blocks.Genesis;
 using Authentication.DomainService.Services;
 using Idp.DomainService.Oidc.Contracts;
@@ -318,8 +319,8 @@ namespace Authentication.DomainService.Oidc.Repositories
         {
             const int visibleLength = 8;
             return string.IsNullOrEmpty(token) || token.Length <= visibleLength
-                ? token
-                : string.Concat(token.AsSpan(0, visibleLength), "...");
+                ? LogText.Clean(token) ?? string.Empty
+                : LogText.Clean(token[..visibleLength]) + "...";
         }
 
         // Helper methods

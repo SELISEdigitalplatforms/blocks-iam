@@ -1224,7 +1224,7 @@ namespace Authentication.DomainService.Services
 
             if (stored == null && keepWhenMissing)
             {
-                _logger?.LogWarning("OIDC client {ClientId} could not be read back after the update; its secret is kept.", client.ClientId);
+                _logger?.LogWarning("OIDC client {ClientId} could not be read back after the update; its secret is kept.", LogText.Clean(client.ClientId));
                 return;
             }
 
@@ -1252,7 +1252,7 @@ namespace Authentication.DomainService.Services
 
         // Type only: a repository exception message can carry document values.
         private void LogOidcClientReReadFailed(OidcClientRegistration client, Exception ex) =>
-            _logger?.LogWarning("OIDC client {ClientId} could not be re-read ({FailureClass}); its secret is kept.", client.ClientId, ex.GetType().Name);
+            _logger?.LogWarning("OIDC client {ClientId} could not be re-read ({FailureClass}); its secret is kept.", LogText.Clean(client.ClientId), ex.GetType().Name);
 
         public async Task<List<ClientCredential>> GetClientCredentialsAsync(GetAllClientCredentialsRequest request)
         {

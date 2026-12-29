@@ -391,7 +391,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Unreadable pending SSO sign-up {ConfirmationId}", confirmationId);
+                _logger.LogWarning(ex, "Unreadable pending SSO sign-up {ConfirmationId}", LogText.Clean(confirmationId));
                 pending = null;
             }
 
@@ -403,14 +403,14 @@ namespace Authentication.DomainService.Oidc.Services
             var tenantId = CurrentTenantId();
             if (!string.Equals(Blank(pending.TenantId), Blank(tenantId), StringComparison.Ordinal))
             {
-                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for from another tenant", confirmationId);
+                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for from another tenant", LogText.Clean(confirmationId));
                 return SsoSignupConfirmationOutcome<PendingLookup>.Failure(SsoSignupConfirmationError.NotThisBrowser);
             }
 
             var secret = SsoSignupCookie.Read(request, tenantId);
             if (string.IsNullOrEmpty(secret) || !HashMatches(secret, pending.SecretHash))
             {
-                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for without its browser cookie", confirmationId);
+                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for without its browser cookie", LogText.Clean(confirmationId));
                 return SsoSignupConfirmationOutcome<PendingLookup>.Failure(SsoSignupConfirmationError.NotThisBrowser);
             }
 

@@ -184,7 +184,7 @@ namespace Authentication.DomainService.Oidc.Services
                 // Check account exists in session
                 if (!session.Accounts.Any(a => a.UserId == userId))
                 {
-                    _logger.LogWarning("Account not found in session: {UserId}", userId);
+                    _logger.LogWarning("Account not found in session: {UserId}", LogText.Clean(userId));
                     return false;
                 }
 
@@ -192,7 +192,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var success = await _sessionRepo.UpdateActivityAsync(sessionId);
                 if (success)
                 {
-                    _logger.LogInformation("Account selected in session: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(sessionId), userId);
+                    _logger.LogInformation("Account selected in session: {SessionFingerprint}, user: {UserId}", SecretLogMask.Fingerprint(sessionId), LogText.Clean(userId));
                     await LogSessionEvent(SessionAuditEvents.AccountSelected, userId, sessionId);
                 }
 
@@ -200,7 +200,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error selecting account: {userId}");
+                _logger.LogError(ex, "Error selecting account: {UserId}", LogText.Clean(userId));
                 throw;
             }
         }
@@ -240,7 +240,7 @@ namespace Authentication.DomainService.Oidc.Services
 
                 if (success)
                 {
-                    _logger.LogInformation("Account removed from session: {SessionFingerprint}, user: {UserId}, tenant: {TenantId}", SecretLogMask.Fingerprint(sessionId), userId, accountToRemove.TenantId);
+                    _logger.LogInformation("Account removed from session: {SessionFingerprint}, user: {UserId}, tenant: {TenantId}", SecretLogMask.Fingerprint(sessionId), LogText.Clean(userId), accountToRemove.TenantId);
                     await LogSessionEvent(SessionAuditEvents.AccountRemoved, userId, sessionId);
                 }
 
@@ -443,7 +443,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var success = await _sessionRepo.DeleteAsync(sessionId);
                 if (success)
                 {
-                    _logger.LogInformation("Session revoked: {SessionFingerprint}, reason: {Reason}", SecretLogMask.Fingerprint(sessionId), reason);
+                    _logger.LogInformation("Session revoked: {SessionFingerprint}, reason: {Reason}", SecretLogMask.Fingerprint(sessionId), LogText.Clean(reason));
 
                     // Log for each account in session
                     foreach (var account in session.Accounts)

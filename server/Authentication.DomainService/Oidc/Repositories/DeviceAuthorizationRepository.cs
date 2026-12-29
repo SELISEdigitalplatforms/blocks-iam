@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using MongoDB.Driver;
 using Blocks.Genesis;
 using Iam.DomainService.Services;
@@ -88,7 +89,7 @@ namespace Authentication.DomainService.Oidc.Repositories
             await _dataAccess.EnsureInsertAllowedAsync(IamSchemas.DeviceAuthorizationRequestModel, "DeviceAuthorizationRepository.CreateAsync");
             await _dataAccess.PrepareWriteAsync(IamSchemas.DeviceAuthorizationRequestModel, entity, isInsert: true, "DeviceAuthorizationRepository.CreateAsync");
             await Collection().InsertOneAsync(entity, cancellationToken: ct);
-            _logger.LogInformation("Device authorization request persisted {Id} for client {ClientId}", entity.Id, entity.ClientId);
+            _logger.LogInformation("Device authorization request persisted {Id} for client {ClientId}", entity.Id, LogText.Clean(entity.ClientId));
         }
 
         public async Task<DeviceAuthorizationRequestModel?> GetByDeviceCodeHashAsync(string hash, CancellationToken ct = default)

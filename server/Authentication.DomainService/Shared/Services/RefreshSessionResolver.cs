@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using System.Text.Json;
 using Authentication.DomainService.Dtos;
 using Authentication.DomainService.Entities;
@@ -248,10 +249,10 @@ namespace Authentication.DomainService.Shared.Services
                 _logger.LogInformation(
                     "Refresh token grace chain reached no usable successor. reason=grace_chain_dead_end tokenFingerprint={TokenFingerprint} refreshTokenSessionId={RefreshTokenSessionId} userId={UserId} tenantId={TenantId} clientId={ClientId}",
                     fingerprint,
-                    lineageId,
-                    persisted.UserId,
-                    persisted.TenantId,
-                    persisted.ClientId);
+                    LogText.Clean(lineageId),
+                    LogText.Clean(persisted.UserId),
+                    LogText.Clean(persisted.TenantId),
+                    LogText.Clean(persisted.ClientId));
                 return RefreshSessionResolution.None;
             }
 
@@ -261,10 +262,10 @@ namespace Authentication.DomainService.Shared.Services
                 "Refresh token replayed onto its rotation successor inside the grace window. reason=grace_successor_returned tokenFingerprint={TokenFingerprint} successorFingerprint={SuccessorFingerprint} refreshTokenSessionId={RefreshTokenSessionId} userId={UserId} tenantId={TenantId} clientId={ClientId}",
                 fingerprint,
                 Fingerprint(successor.TokenId),
-                successor.EffectiveRefreshTokenSessionId,
-                successor.UserId,
-                successor.TenantId,
-                successor.ClientId);
+                LogText.Clean(successor.EffectiveRefreshTokenSessionId),
+                LogText.Clean(successor.UserId),
+                LogText.Clean(successor.TenantId),
+                LogText.Clean(successor.ClientId));
 
             return new RefreshSessionResolution(resolved, false);
         }
@@ -331,11 +332,11 @@ namespace Authentication.DomainService.Shared.Services
             _logger.LogWarning(
                 "Potential refresh token reuse detected; lineage revoked. reason=reuse_detected tokenFingerprint={TokenFingerprint} refreshTokenSessionId={RefreshTokenSessionId} revokedCount={RevokedCount} userId={UserId} tenantId={TenantId} clientId={ClientId}",
                 fingerprint,
-                lineageId,
+                LogText.Clean(lineageId),
                 revokedCount,
-                persisted.UserId,
-                persisted.TenantId,
-                persisted.ClientId);
+                LogText.Clean(persisted.UserId),
+                LogText.Clean(persisted.TenantId),
+                LogText.Clean(persisted.ClientId));
         }
 
         /// <summary>
@@ -402,20 +403,20 @@ namespace Authentication.DomainService.Shared.Services
         {
             _logger.LogInformation(
                 "Refresh token rejected. reason={Reason} tokenFingerprint={TokenFingerprint} refreshTokenSessionId={RefreshTokenSessionId} userId={UserId} tenantId={TenantId} clientId={ClientId}",
-                reason,
+                LogText.Clean(reason),
                 fingerprint,
-                refreshTokenSessionId,
-                userId,
-                tenantId,
-                clientId);
+                LogText.Clean(refreshTokenSessionId),
+                LogText.Clean(userId),
+                LogText.Clean(tenantId),
+                LogText.Clean(clientId));
         }
 
         private static string Fingerprint(string token)
         {
             const int visibleLength = 8;
             return string.IsNullOrEmpty(token) || token.Length <= visibleLength
-                ? token
-                : string.Concat(token.AsSpan(0, visibleLength), "...");
+                ? LogText.Clean(token) ?? string.Empty
+                : LogText.Clean(token[..visibleLength]) + "...";
         }
     }
 }

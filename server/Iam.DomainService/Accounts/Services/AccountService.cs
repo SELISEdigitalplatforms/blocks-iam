@@ -354,9 +354,9 @@ namespace Iam.DomainService.Accounts
             {
                 await _resourceMutationService.DeleteOrganizationAsync(organizationId);
                 _logger.LogInformation(
-                    "Rolled back organization {OrganizationId} after failed signup for {Email}",
-                    organizationId,
-                    email);
+                    "Rolled back organization {OrganizationId} after failed signup for {EmailFingerprint}",
+                    LogText.Clean(organizationId),
+                    LogText.EmailFingerprint(email));
             }
             catch (Exception ex)
             {
@@ -364,9 +364,9 @@ namespace Iam.DomainService.Accounts
                 // caller sees, so log and move on.
                 _logger.LogError(
                     ex,
-                    "Failed to roll back organization {OrganizationId} after failed signup for {Email}",
-                    organizationId,
-                    email);
+                    "Failed to roll back organization {OrganizationId} after failed signup for {EmailFingerprint}",
+                    LogText.Clean(organizationId),
+                    LogText.EmailFingerprint(email));
             }
         }
 
@@ -481,7 +481,7 @@ namespace Iam.DomainService.Accounts
                     return SignupAccepted();
                 }
 
-                _logger.LogWarning("ActivateAndLink failed for {Email}: {Errors}", normalizedEmail, string.Join(",", linkResult.Errors?.Keys ?? Enumerable.Empty<string>()));
+                _logger.LogWarning("ActivateAndLink failed for {EmailFingerprint}: {Errors}", LogText.EmailFingerprint(normalizedEmail), LogText.Clean(string.Join(",", linkResult.Errors?.Keys ?? Enumerable.Empty<string>())));
                 return new BaseAccountResponse
                 {
                     IsSuccess = false,
@@ -675,7 +675,7 @@ namespace Iam.DomainService.Accounts
             {
                 // Suggestions are a nicety layered on top of an error that is already being
                 // returned; failing to produce them must not change what the caller sees.
-                _logger.LogWarning(ex, "Could not generate organization name suggestions for {OrganizationName}", organizationName);
+                _logger.LogWarning(ex, "Could not generate organization name suggestions for {OrganizationName}", LogText.Clean(organizationName));
                 return new List<string>();
             }
         }
@@ -764,7 +764,7 @@ namespace Iam.DomainService.Accounts
                 : await _userManagementMutationService.CreateUserAsync(createUserRequest);
             if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.ItemId))
             {
-                _logger.LogWarning("Signup user creation failed for email: {Email}", normalizedEmail);
+                _logger.LogWarning("Signup user creation failed for email: {EmailFingerprint}", LogText.EmailFingerprint(normalizedEmail));
                 return new BaseAccountResponse
                 {
                     IsSuccess = false,
@@ -1108,9 +1108,9 @@ namespace Iam.DomainService.Accounts
             return result;
         }
 
-        public async Task<bool> SendActivationToEmailAsync(User user, string recoverAccountUrl, string emailPurpose)
+        public async Task<bool> SendActivationToEmailAsync(User user, string recoverAccountUrl, string mailPurpose)
         {
-            _logger.LogInformation("Sending recovery for {Aid} by email: {MPurpose}", user.ItemId, emailPurpose);
+            _logger.LogInformation("Sending recovery for {Aid} by email: {MPurpose}", user.ItemId, mailPurpose);
             var sendMailCommand = new SendMail
             {
                 Cc = Array.Empty<string>(),
@@ -1121,7 +1121,7 @@ namespace Iam.DomainService.Accounts
                     { "EmailVerification.PageUrl" , recoverAccountUrl}
                 },
                 Language = user.Language ?? "en-US",
-                Purpose = emailPurpose,
+                Purpose = mailPurpose,
                 To = new string[] { NormalizeEmail(user.Email) }
             };
 
@@ -1357,7 +1357,7 @@ namespace Iam.DomainService.Accounts
             var user = await _repository.GetUserByIdAsync(resendActivationRequest.UserId);
             if (user == null)
             {
-                _logger.LogError("User not found for user id: {RuserId}", resendActivationRequest.UserId);
+                _logger.LogError("User not found for user id: {RuserId}", LogText.Clean(resendActivationRequest.UserId));
                 return new BaseAccountResponse
                 {
                     Errors = new Dictionary<string, string> { { nameof(ResendActivationRequest.UserId), "User_Not_Found" } }

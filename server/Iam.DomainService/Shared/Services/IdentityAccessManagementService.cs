@@ -88,9 +88,9 @@ namespace Iam.DomainService.Services
             return true;
         }
 
-        public async Task<bool> SendActivationToEmailAsync(User user, string accountActivationUri, string emailPurpose)
+        public async Task<bool> SendActivationToEmailAsync(User user, string accountActivationUri, string mailPurpose)
         {
-            _logger.LogInformation("Sending Activation for {Id} by email: {MPurpose}", user.ItemId, emailPurpose);
+            _logger.LogInformation("Sending Activation for {Id} by email: {MPurpose}", user.ItemId, mailPurpose);
 
             // The mail service drops a mail with no recipient without telling anyone, so it is
             // never queued and the caller hears that nothing was sent.
@@ -102,12 +102,12 @@ namespace Iam.DomainService.Services
             }
 
             // A resend reuses the purpose stored on the user, which predates the template rename.
-            if (emailPurpose == IdpConstants.LegacyProjectInvitationMailPurpose)
+            if (mailPurpose == IdpConstants.LegacyProjectInvitationMailPurpose)
             {
-                emailPurpose = IdpConstants.ProjectInvitationMailPurpose;
+                mailPurpose = IdpConstants.ProjectInvitationMailPurpose;
             }
 
-            var bodyContext = await GetBodyContextAsync(user, emailPurpose, accountActivationUri);
+            var bodyContext = await GetBodyContextAsync(user, mailPurpose, accountActivationUri);
 
             var sendMailCommand = new SendMail
             {
@@ -115,7 +115,7 @@ namespace Iam.DomainService.Services
                 Bcc = Array.Empty<string>(),
                 BodyDataContext = bodyContext,
                 Language = await MailLanguageOfAsync(user),
-                Purpose = emailPurpose,
+                Purpose = mailPurpose,
                 To = new string[] { to }
             };
 
