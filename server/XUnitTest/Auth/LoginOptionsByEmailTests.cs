@@ -532,7 +532,7 @@ namespace XUnitTest.Auth
         // ---------- C21: logging ----------
 
         [Fact]
-        public async Task C21_TheDebugLine_HasTheDomainAndMatchCount_NeverTheEmailOrLocalPart()
+        public async Task C21_TheDebugLine_HasTheMatchCount_NeverTheEmailOrItsParts()
         {
             PolicyAnswers(null, Places([MsA, MsB], []));
             DomainsMatch(["ms-a-id", "ms-b-id"], Domain, "ms-a-id", "ms-b-id");
@@ -541,12 +541,12 @@ namespace XUnitTest.Auth
 
             var line = _logger.Entries.Should().ContainSingle(e => e.Message.Contains("Login options by email")).Subject;
             line.Level.Should().Be(LogLevel.Debug);
-            line.Message.Should().Be("Login options by email for domain selisegroup.com: 2 match(es)");
+            line.Message.Should().Be("Login options by email: 2 match(es)");
             _logger.Entries.Select(e => e.AllText).Should().AllSatisfy(text =>
             {
                 text.Should().NotContain("jdoe");
                 text.Should().NotContain("private");
-                text.Should().NotContain("jdoe.private+tag@selisegroup.com");
+                text.Should().NotContain("selisegroup.com");
             });
         }
 

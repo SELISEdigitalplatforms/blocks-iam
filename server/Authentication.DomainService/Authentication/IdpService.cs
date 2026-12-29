@@ -321,7 +321,7 @@ namespace Authentication.DomainService.Authentication
                 if (isResolved && !string.IsNullOrWhiteSpace(domain))
                 {
                     AppendCookies(tokenResponseObj, httpResponse, domain);
-                    _logger.LogInformation("Successfully completed authentication flow for state: {State}", state);
+                    _logger.LogInformation("Successfully completed authentication flow for state: {State}", LogText.Clean(state));
 
                     return new OkObjectResult(new
                     {
@@ -333,7 +333,7 @@ namespace Authentication.DomainService.Authentication
                 }
 
 
-                _logger.LogInformation("Successfully completed authentication flow for state: {State}", state);
+                _logger.LogInformation("Successfully completed authentication flow for state: {State}", LogText.Clean(state));
 
                 return new OkObjectResult(new
                 {
@@ -364,7 +364,7 @@ namespace Authentication.DomainService.Authentication
             // Check for IdP errors
             if (!string.IsNullOrWhiteSpace(error))
             {
-                _logger.LogWarning("IdP returned error: {Error}, description: {ErrorDescription}", error, error_description);
+                _logger.LogWarning("IdP returned error: {Error}, description: {ErrorDescription}", LogText.Clean(error), LogText.Clean(error_description));
                 return (new BadRequestObjectResult(new
                 {
                     error = error,
@@ -391,7 +391,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(flowContextJson))
             {
-                _logger.LogWarning("Flow context not found or expired for state: {State}", state);
+                _logger.LogWarning("Flow context not found or expired for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = "invalid_state", error_description = "State not found or expired (5 minute timeout)" }), null, null, string.Empty);
             }
 
@@ -399,13 +399,13 @@ namespace Authentication.DomainService.Authentication
             var flowContext = System.Text.Json.JsonSerializer.Deserialize<FlowContext>(flowContextJson);
             if (flowContext == null)
             {
-                _logger.LogWarning("Failed to deserialize flow context for state: {State}", state);
+                _logger.LogWarning("Failed to deserialize flow context for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = ErrorServerError, error_description = "Invalid flow context" }), null, null, cacheKey);
             }
 
             if (string.IsNullOrWhiteSpace(flowContext.Provider))
             {
-                _logger.LogWarning("Flow context missing provider for state: {State}", state);
+                _logger.LogWarning("Flow context missing provider for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = "invalid_provider", error_description = "Provider missing in flow context" }), null, null, cacheKey);
             }
 

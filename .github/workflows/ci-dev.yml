@@ -41,6 +41,10 @@ env:
 concurrency:
   group: ${{ github.ref_name }}
   cancel-in-progress: true
+# Least privilege: jobs that need more ask for it below.
+permissions:
+  contents: read
+
 jobs:
   # Initialize configuration
   initialization:
@@ -171,6 +175,9 @@ jobs:
 
   # Run SonarQube analysis on both push and pull_request
   sonarqube_server:
+    permissions:
+      contents: read
+      pull-requests: write
     # if: github.event_name == 'pull_request' && needs.initialization.outputs.run_sonarqube == 'true'
     if: needs.initialization.outputs.run_sonarqube == 'true'
     needs: [ initialization ]
@@ -204,6 +211,9 @@ jobs:
   # SCA Scan for .NET - Dependency Analysis
   # ==============================================
   sca_server:
+    permissions:
+      contents: read
+      id-token: write
     if: needs.initialization.outputs.run_sca_scan == 'true'
     needs: [ initialization ]
     uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sca-scan-dotnet.yml@a9c7946993ffc683744ade542039bcf90242d52c # main
@@ -242,6 +252,9 @@ jobs:
       SELISE_GITHUB_PAT: ${{ secrets.SELISE_GITHUB_PAT }}
 
   sonarqube_client:
+    permissions:
+      contents: read
+      pull-requests: write
     if: needs.initialization.outputs.run_sonarqube == 'true'
     needs: [initialization]
     uses: ./.github/workflows/sonarqube-client.yml
@@ -281,6 +294,9 @@ jobs:
 
   # Build and push image
   build-client:
+    permissions:
+      contents: read
+      id-token: write
     # needs: [initialization, sonarqube_server, sonarqube_client, sca_server, sca_client]
     needs: [ initialization, sonarqube_server, sonarqube_client ]
     # if: ${{ github.event_name == 'push' && (success() || needs.sonarqube_server.result == 'skipped' ) && (success() || needs.sca_server.result == 'skipped' ) }}
@@ -309,6 +325,8 @@ jobs:
 
   # Update GitOps repository
   update-gitops-client:
+    permissions:
+      contents: write
     needs: [ initialization, build-client ]
     if: |
       github.event_name == 'push' &&
@@ -336,6 +354,9 @@ jobs:
 
   # Build and push image
   build-worker:
+    permissions:
+      contents: read
+      id-token: write
     # needs: [initialization, sonarqube_server, sonarqube_client, sca_server, sca_client]
     needs: [ initialization, sonarqube_server, sonarqube_client ]
     # if: ${{ github.event_name == 'push' && (success() || needs.sonarqube_server.result == 'skipped' ) && (success() || needs.sca_server.result == 'skipped' ) }}
@@ -364,6 +385,8 @@ jobs:
 
   # Update GitOps repository
   update-gitops-worker:
+    permissions:
+      contents: write
     needs: [ initialization, build-worker ]
     if: |
       github.event_name == 'push' &&
