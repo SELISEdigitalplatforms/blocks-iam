@@ -41,6 +41,10 @@ env:
 concurrency:
   group: ${{ github.ref_name }}
   cancel-in-progress: true
+# Least privilege: jobs that need more ask for it below.
+permissions:
+  contents: read
+
 jobs:
   # Initialize configuration
   initialization:
@@ -168,6 +172,9 @@ jobs:
 
   # Run SonarQube analysis on both push and pull_request
   sonarqube:
+    permissions:
+      contents: read
+      pull-requests: write
     # if: github.event_name == 'pull_request' && needs.initialization.outputs.run_sonarqube == 'true'
     if: needs.initialization.outputs.run_sonarqube == 'true'
     needs: [ initialization ]
@@ -282,6 +289,8 @@ jobs:
 
   # Update GitOps repository
   update-gitops-client:
+    permissions:
+      contents: write
     needs: [ initialization, build-client ]
     if: |
       github.event_name == 'push' &&
@@ -334,6 +343,8 @@ jobs:
 
   # Update GitOps repository
   update-gitops-worker:
+    permissions:
+      contents: write
     needs: [ initialization, build-worker ]
     if: |
       github.event_name == 'push' &&
