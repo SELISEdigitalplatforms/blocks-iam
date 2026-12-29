@@ -208,6 +208,9 @@ jobs:
   # SCA Scan for .NET - Dependency Analysis
   # ==============================================
   sca-scan-dotnet:
+    permissions:
+      contents: read
+      id-token: write
     if: needs.initialization.outputs.run_sca_scan == 'true'
     needs: [ initialization ]
     uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sca-scan-dotnet.yml@a9c7946993ffc683744ade542039bcf90242d52c # main
@@ -262,6 +265,9 @@ jobs:
 
   # Build and push image
   build-client:
+    permissions:
+      contents: read
+      id-token: write
     # needs: [initialization, sonarqube, sca-scan-dotnet]
     needs: [ initialization, sonarqube ]
     # if: ${{ github.event_name == 'push' && (success() || needs.sonarqube.result == 'skipped' ) && (success() || needs.sca-scan-dotnet.result == 'skipped' ) }}
@@ -318,6 +324,9 @@ jobs:
 
   # Build and push image
   build-worker:
+    permissions:
+      contents: read
+      id-token: write
     needs: [ initialization, sonarqube ]
     if: |
       github.event_name == 'push' &&
