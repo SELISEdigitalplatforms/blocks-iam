@@ -1370,6 +1370,10 @@ namespace Authentication.DomainService.Services
                 ClientId = clientId,
                 ClientSecret = request.ClientSecret,
                 Issuer = request.Issuer,
+                // The repository replaces these with the discovery document's or the built-in ones, if there are any.
+                AuthorizationUrl = request.AuthorizationUrl,
+                TokenUrl = request.TokenUrl,
+                UserInfoUrl = request.UserInfoUrl,
                 JwksUri = request.JwksUri,
                 WellKnownUrl = request.WellKnownUrl,
                 RedirectUris = request.RedirectUris ?? new List<string>(),
@@ -1852,7 +1856,8 @@ namespace Authentication.DomainService.Services
             if (request.JwksUri != null) existing.JwksUri = request.JwksUri;
             if (request.WellKnownUrl != null) existing.WellKnownUrl = request.WellKnownUrl;
             if (request.RedirectUris != null) existing.RedirectUris = request.RedirectUris;
-            if (request.Scope != null) existing.Scope = request.Scope;
+            // An empty scope is what a form without the field sends; no provider can sign in without scopes.
+            if (!string.IsNullOrWhiteSpace(request.Scope)) existing.Scope = request.Scope;
             if (request.ResponseType != null) existing.ResponseType = request.ResponseType;
             if (request.GrantTypes != null) existing.GrantTypes = request.GrantTypes;
             if (request.RequirePkce.HasValue) existing.RequirePkce = request.RequirePkce.Value;

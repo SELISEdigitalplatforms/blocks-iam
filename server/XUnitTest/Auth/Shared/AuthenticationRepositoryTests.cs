@@ -170,6 +170,120 @@ namespace XUnitTest.Auth.Shared
             result.TokenUrl.Should().BeNull();
         }
 
+        /// <summary>Google, Microsoft and an own provider, without a discovery URL: what was sent is added to the login scopes.</summary>
+        [Theory]
+        [InlineData("google", "social")]
+        [InlineData("microsoft", "social")]
+        [InlineData("google-staff", "social")]
+        [InlineData("okta", "byos")]
+        [InlineData("my-client", "blocks-oidc")]
+        public async Task CreateIdentityProviderAsync_WithoutDiscovery_KeepsTheExtraScopes(string name, string type)
+        {
+            Register<IdentityProvider>();
+            var expected = new Dictionary<string, string>
+            {
+                ["openid bft.extra"] = "openid profile email bft.extra",
+                ["bft.extra openid  email bft.extra\tbft.more"] = "openid profile email bft.extra bft.more",
+                ["openid,bft.extra"] = "openid profile email bft.extra",
+                ["openid"] = "openid profile email",
+                ["openid profile email"] = "openid profile email",
+                [""] = "openid profile email"
+            };
+
+            foreach (var (sent, stored) in expected)
+            {
+                var provider = Idp(provider: name, providerType: type);
+                provider.Scope = sent;
+                (await Sut().CreateIdentityProviderAsync(provider)).Scope.Should().Be(stored);
+            }
+
+            (await Sut().CreateIdentityProviderAsync(Idp(provider: name, providerType: type))).Scope.Should().Be("openid profile email");
+        }
+
+        [Theory]
+        [InlineData("google", "https://accounts.google.com/.well-known/openid-configuration")]
+        [InlineData("microsoft", "https://login.microsoftonline.com/contoso.com/v2.0/.well-known/openid-configuration")]
+        public async Task CreateIdentityProviderAsync_BuiltInWithDiscovery_KeepsTheExtraScopes(string name, string wellKnown)
+        {
+            Register<IdentityProvider>();
+            var provider = Idp(provider: name, providerType: "social", wellKnown: wellKnown);
+            provider.Scope = "openid bft.extra";
+
+            (await Sut().CreateIdentityProviderAsync(provider)).Scope.Should().Be("openid profile email bft.extra");
+        }
+
+        [Theory]
+        [InlineData("okta")]
+        [InlineData("google-workspace")]
+        public async Task CreateIdentityProviderAsync_ByosWithoutDiscovery_KeepsItsOwnEndpoints(string name)
+        {
+            Register<IdentityProvider>();
+
+            var result = await Sut().CreateIdentityProviderAsync(WithEndpoints(Idp(provider: name, providerType: "byos")));
+
+            result.AuthorizationUrl.Should().Be("https://own/auth");
+            result.TokenUrl.Should().Be("https://own/token");
+            result.UserInfoUrl.Should().Be("https://own/userinfo");
+            result.WellKnownUrl.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task CreateIdentityProviderAsync_ByosWithOneOwnEndpoint_GetsNoneOfGoogles()
+        {
+            Register<IdentityProvider>();
+            var provider = Idp(provider: "google-workspace", providerType: "byos");
+            provider.AuthorizationUrl = "https://own/auth";
+
+            var result = await Sut().CreateIdentityProviderAsync(provider);
+
+            result.AuthorizationUrl.Should().Be("https://own/auth");
+            result.TokenUrl.Should().BeNull();
+            result.UserInfoUrl.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task CreateIdentityProviderAsync_ByosNamedLikeGoogle_WithoutEndpoints_StillGetsGoogles()
+        {
+            Register<IdentityProvider>();
+
+            (await Sut().CreateIdentityProviderAsync(Idp(provider: "google-workspace", providerType: "byos"))).TokenUrl.Should().Contain("googleapis.com");
+        }
+
+        [Fact]
+        public async Task CreateIdentityProviderAsync_Social_IgnoresEndpointsOfTheRequest()
+        {
+            Register<IdentityProvider>();
+
+            (await Sut().CreateIdentityProviderAsync(WithEndpoints(Idp(provider: "google", providerType: "social")))).TokenUrl.Should().Contain("googleapis.com");
+            (await Sut().CreateIdentityProviderAsync(WithEndpoints(Idp(provider: "unknown", providerType: "social")))).TokenUrl.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task CreateIdentityProviderAsync_ByosWithDiscovery_TakesItsEndpoints_AndKeepsTheScopesAsSent()
+        {
+            var handler = new StubHandler(
+                "{\"issuer\":\"https://idp/\",\"authorization_endpoint\":\"https://idp/auth\",\"token_endpoint\":\"https://idp/token\"}");
+            _httpFactory.Setup(f => f.CreateClient(OidcDiscoveryClient.HttpClientName))
+                .Returns(new HttpClient(handler) { BaseAddress = new Uri("https://idp/") });
+            Register<IdentityProvider>();
+            var provider = WithEndpoints(Idp(provider: "okta", providerType: "byos", wellKnown: "https://idp/.well-known/openid-configuration"));
+            provider.Scope = "openid bft.extra";
+
+            var result = await Sut().CreateIdentityProviderAsync(provider);
+
+            result.Scope.Should().Be("openid bft.extra");
+            result.AuthorizationUrl.Should().Be("https://idp/auth");
+            result.TokenUrl.Should().Be("https://idp/token");
+        }
+
+        private static IdentityProvider WithEndpoints(IdentityProvider provider)
+        {
+            provider.AuthorizationUrl = "https://own/auth";
+            provider.TokenUrl = "https://own/token";
+            provider.UserInfoUrl = "https://own/userinfo";
+            return provider;
+        }
+
         [Fact]
         public async Task CreateIdentityProviderAsync_WellKnownUrl_PopulatesFromDiscovery()
         {

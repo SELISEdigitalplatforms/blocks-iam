@@ -97,6 +97,9 @@ namespace Iam.DomainService.Utilities
         public const string BlocksProviderName = "blocks-iam";
         public const string BlocksProviderType = "blocks";
         public const string BlocksOidcProviderType = "blocks-oidc";
+
+        /// <summary>A provider the project brings itself ("bring your own SSO").</summary>
+        public const string ByosProviderType = "byos";
         public const string OidcProtocol = "oidc";
 
         #endregion
