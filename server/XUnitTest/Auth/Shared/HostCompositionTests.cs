@@ -38,6 +38,18 @@ namespace XUnitTest.Auth.Shared
             services.Should().Contain(d => d.ServiceType == typeof(Iam.DomainService.Batch.IBatchUserService) && d.Lifetime == ServiceLifetime.Singleton);
         }
 
+        /// <summary>
+        /// Most services take the check as an optional dependency, so a missing registration would not fail to start:
+        /// the endpoints would silently save roles and permissions that do not exist.
+        /// </summary>
+        [Fact]
+        public void RegisterAllServices_RegistersTheGrantExistenceCheck()
+        {
+            var services = Registered();
+            services.Should().ContainSingle(d => d.ServiceType == typeof(Iam.DomainService.GrantExistence.IGrantExistenceCheck) && d.Lifetime == ServiceLifetime.Singleton);
+            services.Should().ContainSingle(d => d.ServiceType == typeof(Iam.DomainService.GrantExistence.IGrantExistenceRepository) && d.Lifetime == ServiceLifetime.Singleton);
+        }
+
         [Fact]
         public void EveryController_CanResolveItsOwnCodeDependencies()
         {

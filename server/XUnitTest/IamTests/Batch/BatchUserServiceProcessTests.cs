@@ -4,6 +4,7 @@ using FluentAssertions;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Batch;
 using Iam.DomainService.Dtos;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Notifications;
 using Iam.DomainService.Users;
 using Moq;
@@ -356,9 +357,7 @@ namespace XUnitTest.IamTests.Batch
 
             _h.Users.Verify(u => u.GetUsersByEmailsAsync(It.IsAny<IReadOnlyCollection<string>>()), Times.Once);
             _h.Resources.Verify(r => r.GetOrganizationsByIdsAsync(It.IsAny<List<string>>()), Times.Once);
-            _h.Resources.Verify(r => r.GetRolesBySlugAndOrgAsync(It.IsAny<List<string>>(), OrgA), Times.Once);
-            _h.Resources.Verify(r => r.GetRolesBySlugAndOrgAsync(It.IsAny<List<string>>(), OrgB), Times.Once);
-            _h.Resources.Verify(r => r.GetRolesBySlugAndOrgAsync(It.IsAny<List<string>>(), "default"), Times.Once);
+            _h.Grants.LiveReads.Should().BeEquivalentTo([(GrantKind.Role, OrgA), (GrantKind.Role, OrgB), (GrantKind.Role, "default")]);
             _h.Users.Verify(u => u.BulkWriteUsersAsync(It.IsAny<IReadOnlyList<User>>(), It.IsAny<IReadOnlyList<UserBulkUpdate>>()), Times.Once);
             _h.Users.Verify(u => u.GetUserByEmailAsync(It.IsAny<string>()), Times.Never);
             _h.Users.Verify(u => u.CreateUserAsync(It.IsAny<User>()), Times.Never);
@@ -391,6 +390,55 @@ namespace XUnitTest.IamTests.Batch
             failure.Errors.Should().ContainSingle(e => e.Field == field && e.Code == code);
             SingleWrite().Inserts.Should().ContainSingle(u => u.Email == "ok@example.com");
             Job.Status.Should().Be(BatchJobStatus.CompletedWithErrors);
+        }
+
+        [Theory]
+        [InlineData("ghost")]
+        [InlineData("archived")]
+        [InlineData("elsewhere")]
+        public async Task UnknownPermission_FailsTheWholeUser_NextToAnUnknownRole(string permission)
+        {
+            _h.Grants.WithPermission("docs.read", OrgA).WithPermission("archived", OrgA, archived: true).WithPermission("elsewhere", OrgB);
+
+            await _h.ProcessAsync(_h.QueueJob("job-1",
+                Item(0, "a@example.com", Membership(OrgB, ["viewer"]), Membership(OrgA, ["viewer", "ghost"], ["docs.read", permission])),
+                Item(1, "ok@example.com", Membership(OrgA, ["viewer"], ["docs.read"]))));
+
+            Job.Failures.Should().ContainSingle().Which.Errors.Select(e => (e.Field, e.Code)).Should().Equal(
+                ("memberships[1].roles[1]", "role_not_found"),
+                ("memberships[1].permissions[1]", "permission_not_found"));
+            SingleWrite().Inserts.Should().ContainSingle().Which.Permissions[OrgA].Should().Equal("docs.read");
+        }
+
+        [Fact]
+        public async Task AnOldBadValueTheUserAlreadyHas_DoesNotFailTheUpdate_AndCanBeRemoved()
+        {
+            _h.WithStoredUser("u1", "keep@example.com", new() { [OrgA] = ["ghost"] }, new() { [OrgA] = ["ghost"] });
+            _h.WithStoredUser("u2", "drop@example.com", new() { [OrgA] = ["ghost"] }, new() { [OrgA] = ["ghost"] });
+
+            await _h.ProcessAsync(_h.QueueJob("job-1",
+                Item(0, "keep@example.com", Membership(OrgA, ["ghost", "viewer"], ["ghost"])),
+                Item(1, "drop@example.com", Membership(OrgA, ["viewer"], []))));
+
+            Job.Status.Should().Be(BatchJobStatus.Completed);
+            Job.Summary.Updated.Should().Be(2);
+        }
+
+        [Fact]
+        public async Task ASubmitterTheGrantCheckRefuses_LearnsNothingAboutWhichRolesExist()
+        {
+            _h.Kit.WithStandardTree(OrgA);
+            _h.Kit.WithUser("viewer-1", ["viewer"], organizationId: OrgA);
+            var job = _h.QueueJob("job-1",
+                Item(0, "a@example.com", Membership(OrgA, ["editor"])),
+                Item(1, "b@example.com", Membership(OrgA, ["ghost"])));
+            job.RequestedBy = "viewer-1";
+            job.RequestedByOrganizationId = OrgA;
+            job.RequestedBySystemCaller = false;
+
+            await _h.ProcessAsync(job);
+
+            Job.Failures.Should().HaveCount(2).And.OnlyContain(f => f.Errors.Single().Code == BatchErrorCodes.GrantNotAllowed);
         }
 
         [Fact]

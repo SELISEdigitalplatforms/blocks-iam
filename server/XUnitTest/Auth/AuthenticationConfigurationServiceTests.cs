@@ -97,6 +97,108 @@ namespace XUnitTest.Auth
             current.AccessTokenValidForNumberMinutes.Should().Be(42);
         }
 
+        // ---------- token lifetimes: access <= refresh <= maximum, remember-me >= access ----------
+
+        private List<IdentityConfiguration> StoredLifetimes(int access, int refresh, int maximum, int rememberMe = 43200)
+        {
+            var saved = new List<IdentityConfiguration>();
+            var current = new IdentityConfiguration
+            {
+                IsOidcEnabled = true,
+                AccessTokenValidForNumberMinutes = access,
+                RefreshTokenValidForNumberMinutes = refresh,
+                AbsoluteRefreshTokenValidForNumberMinutes = maximum,
+                RememberMeRefreshTokenValidForNumberMinutes = rememberMe
+            };
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync(current);
+            _repo.Setup(r => r.UpdateAuthenticationConfigurationAsync(It.IsAny<IdentityConfiguration>())).Callback<IdentityConfiguration>(saved.Add);
+            return saved;
+        }
+
+        private static UpdateAuthenticationConfigurationRequest Lifetimes(int access = 0, int refresh = 0, int maximum = 0, int rememberMe = 0) => new()
+        {
+            AccessTokenValidForNumberMinutes = access,
+            RefreshTokenValidForNumberMinutes = refresh,
+            AbsoluteRefreshTokenValidForNumberMinutes = maximum,
+            RememberMeRefreshTokenValidForNumberMinutes = rememberMe
+        };
+
+        [Theory]
+        [InlineData(600, 30, 60, 0, "RefreshTokenValidForNumberMinutes", "Refresh token lifetime (30 minutes) must be at least the access token lifetime (600 minutes).")]
+        [InlineData(600, 0, 0, 0, "AccessTokenValidForNumberMinutes", "Refresh token lifetime (30 minutes) must be at least the access token lifetime (600 minutes).")]
+        [InlineData(0, 5, 0, 0, "RefreshTokenValidForNumberMinutes", "Refresh token lifetime (5 minutes) must be at least the access token lifetime (7 minutes).")]
+        [InlineData(0, 0, 10, 0, "AbsoluteRefreshTokenValidForNumberMinutes", "Maximum refresh token lifetime (10 minutes) must be at least the refresh token lifetime (30 minutes).")]
+        [InlineData(0, 20000, 0, 0, "RefreshTokenValidForNumberMinutes", "Maximum refresh token lifetime (10080 minutes) must be at least the refresh token lifetime (20000 minutes).")]
+        [InlineData(0, 0, 0, 6, "RememberMeRefreshTokenValidForNumberMinutes", "Remember-me refresh token lifetime (6 minutes) must be at least the access token lifetime (7 minutes).")]
+        public async Task Update_LifetimesOutOfOrder_AreRefused_WithBothNumbers_AndNothingIsSaved(
+            int access, int refresh, int maximum, int rememberMe, string field, string message)
+        {
+            var saved = StoredLifetimes(7, 30, 10080);
+
+            var result = await Create().UpdateAuthenticationConfigAsync(Lifetimes(access, refresh, maximum, rememberMe));
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().Equal(new Dictionary<string, string> { [field] = message });
+            saved.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task Update_NothingStored_ComparesWithTheDefaults()
+        {
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
+            _repo.Setup(r => r.GetAuthenticationConfigurationForViewAsync()).ReturnsAsync((IdentityConfiguration)null!);
+            var request = Lifetimes(access: 31);
+            request.ItemId = ObjectId.GenerateNewId().ToString();
+            request.IsOidcEnabled = true;
+
+            var result = await Create().UpdateAuthenticationConfigAsync(request);
+
+            result.Errors.Should().ContainKey("AccessTokenValidForNumberMinutes")
+                .WhoseValue.Should().Be("Refresh token lifetime (30 minutes) must be at least the access token lifetime (31 minutes).");
+        }
+
+        [Theory]
+        [InlineData(60, 60, 60, 60)]
+        [InlineData(30, 0, 0, 0)]
+        [InlineData(0, 7, 0, 0)]
+        [InlineData(600, 600, 0, 0)]
+        public async Task Update_LifetimesInOrder_EqualIncluded_AreSaved(int access, int refresh, int maximum, int rememberMe)
+        {
+            var saved = StoredLifetimes(7, 30, 10080);
+
+            (await Create().UpdateAuthenticationConfigAsync(Lifetimes(access, refresh, maximum, rememberMe))).IsSuccess.Should().BeTrue();
+
+            saved.Should().ContainSingle();
+        }
+
+        [Fact]
+        public async Task Update_OldBadLifetimes_DoNotBlockThePasswordPolicy_EvenWhenSentAgain()
+        {
+            var saved = StoredLifetimes(600, 30, 10, rememberMe: 5);
+            var policyOnly = Lifetimes();
+            policyOnly.PasswordPolicyMinLength = 12;
+            var everythingSentBack = Lifetimes(600, 30, 10, 5);
+            everythingSentBack.PasswordPolicyMinLength = 12;
+
+            (await Create().UpdateAuthenticationConfigAsync(policyOnly)).IsSuccess.Should().BeTrue();
+            (await Create().UpdateAuthenticationConfigAsync(everythingSentBack)).IsSuccess.Should().BeTrue();
+
+            saved.Should().HaveCount(2).And.OnlyContain(c =>
+                c.PasswordPolicyMinLength == 12 && c.AccessTokenValidForNumberMinutes == 600 && c.RefreshTokenValidForNumberMinutes == 30);
+        }
+
+        [Fact]
+        public async Task Update_OldBadLifetimes_MustBeInOrderOnceOneIsChanged()
+        {
+            var saved = StoredLifetimes(600, 30, 10);
+
+            (await Create().UpdateAuthenticationConfigAsync(Lifetimes(maximum: 1000))).Errors.Should().ContainKey("RefreshTokenValidForNumberMinutes");
+            (await Create().UpdateAuthenticationConfigAsync(Lifetimes(refresh: 600, maximum: 1000))).IsSuccess.Should().BeTrue();
+
+            saved.Should().ContainSingle();
+        }
+
         [Theory]
         [InlineData(null)]
         [InlineData("")]

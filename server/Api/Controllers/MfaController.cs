@@ -5,6 +5,7 @@ using Authentication.DomainService.Services;
 using Blocks.Genesis;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Services;
 using Mfa.DomainService.Configuration;
 using Mfa.DomainService.Services;
@@ -31,6 +32,7 @@ public class MfaController : ControllerBase
     private readonly IUserActivityDispatcher _userActivityDispatcher;
     private readonly IMfaDisableService _mfaDisableService;
     private readonly IMfaAttemptGate _mfaAttemptGate;
+    private readonly IGrantExistenceCheck? _grantExistence;
 
     private const string InvalidRequestError = "invalid_request";
 
@@ -42,8 +44,10 @@ public class MfaController : ControllerBase
         TotpService totpService,
         IUserActivityDispatcher userActivityDispatcher,
         IMfaDisableService mfaDisableService,
-        IMfaAttemptGate mfaAttemptGate)
+        IMfaAttemptGate mfaAttemptGate,
+        IGrantExistenceCheck? grantExistence = null)
     {
+        _grantExistence = grantExistence;
         _mfaAttemptGate = mfaAttemptGate;
         _mfaManagementService = mfaManagementService;
         _mfaConfigurationService = mfaConfigurationService;
@@ -78,6 +82,17 @@ public class MfaController : ControllerBase
     public async Task<IActionResult> UpdateMfaConfig([FromBody] UpdateMfaPolicyRequest request, CancellationToken ct)
     {
         var current = await _mfaConfigurationService.GetAsync() ?? new Configuration { UserMfaType = new List<UserMfaType>() };
+
+        // Any organization: the policy applies to every user of the project.
+        var unknownRoles = await _grantExistence.CheckIfWiredAsync(
+            GrantLookup.AnywhereInProject,
+            GrantField.Roles(nameof(request.MfaRequiredRoles), request.MfaRequiredRoles, current.MfaRequiredRoles),
+            GrantField.Roles(nameof(request.MfaExemptRoles), request.MfaExemptRoles, current.MfaExemptRoles)).ConfigureAwait(false);
+        if (unknownRoles != null)
+        {
+            return BadRequest(new BaseResponse { IsSuccess = false, Errors = unknownRoles });
+        }
+
         if (request.EnableMfa.HasValue) current.EnableMfa = request.EnableMfa.Value;
         if (request.UserMfaType != null) current.UserMfaType = request.UserMfaType;
         if (request.RequireMfaForAllUsers.HasValue) current.RequireMfaForAllUsers = request.RequireMfaForAllUsers.Value;

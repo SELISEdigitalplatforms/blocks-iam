@@ -1,3 +1,4 @@
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Notifications;
 using Blocks.Genesis;
 using Authentication.DomainService.Utilities;
@@ -46,6 +47,7 @@ namespace Authentication.DomainService.Services
         private readonly IOidcClientSecretResolver _oidcSecretResolver;
         private readonly ILogger<AuthenticationDomainService>? _logger;
         private readonly IBuiltInNotificationSender? _notificationSender;
+        private readonly IGrantExistenceCheck? _grantExistence;
 
         private const string Origin_Header_Name = "Origin";
         private const string Referer_Header_Name = "Referer";
@@ -59,8 +61,10 @@ namespace Authentication.DomainService.Services
                                            IClientCredentialSecretResolver clientSecretResolver,
                                            IOidcClientSecretResolver oidcSecretResolver,
                                            ILogger<AuthenticationDomainService>? logger = null,
-                                           IBuiltInNotificationSender? notificationSender = null)
+                                           IBuiltInNotificationSender? notificationSender = null,
+                                           IGrantExistenceCheck? grantExistence = null)
         {
+            _grantExistence = grantExistence;
             _notificationSender = notificationSender;
             _messageClient = messageClient;
             _authenticationRepository = authenticationRepository;
@@ -399,49 +403,20 @@ namespace Authentication.DomainService.Services
         }
 
         /// <summary>
-        /// When only one refresh lifetime is set, the other comes from the project; the pair must still
-        /// satisfy maximum >= idle. Both-set and range rules live in the request validator.
+        /// The errors when the client's lifetimes, with the project's for the empty fields, are out of order; null
+        /// when they are fine. Lifetimes that were not sent, or that clear the client's own ones, are not checked:
+        /// the client saves no lifetime then. The range rules live in the request validator.
         /// </summary>
         private async Task<Dictionary<string, string>?> ValidateTokenLifetimesAgainstProjectAsync(OidcClientTokenLifetimes? lifetimes)
         {
-            if (lifetimes == null)
-            {
-                return null;
-            }
-
-            var hasSliding = lifetimes.RefreshTokenValidForNumberMinutes.HasValue;
-            var hasAbsolute = lifetimes.AbsoluteRefreshTokenValidForNumberMinutes.HasValue;
-            if (hasSliding == hasAbsolute)
+            if (lifetimes == null || !lifetimes.HasAnyValue())
             {
                 return null;
             }
 
             var project = await _authenticationRepository.GetAuthenticationConfigurationAsync();
-            var (projectSliding, projectAbsolute) = RefreshTokenLifetimeResolver.Resolve(project);
-
-            if (hasSliding && lifetimes.RefreshTokenValidForNumberMinutes!.Value > projectAbsolute)
-            {
-                return new Dictionary<string, string>
-                {
-                    {
-                        $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.{nameof(OidcClientTokenLifetimes.RefreshTokenValidForNumberMinutes)}",
-                        $"Refresh token idle lifetime must not exceed the project's maximum refresh token lifetime ({projectAbsolute} minutes)."
-                    }
-                };
-            }
-
-            if (hasAbsolute && lifetimes.AbsoluteRefreshTokenValidForNumberMinutes!.Value < projectSliding)
-            {
-                return new Dictionary<string, string>
-                {
-                    {
-                        $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.{nameof(OidcClientTokenLifetimes.AbsoluteRefreshTokenValidForNumberMinutes)}",
-                        $"Refresh token maximum lifetime must be at least the project's refresh token idle lifetime ({projectSliding} minutes)."
-                    }
-                };
-            }
-
-            return null;
+            var errors = TokenLifetimeOrder.ValidateClient(lifetimes, project, $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.");
+            return errors.Count > 0 ? errors : null;
         }
 
         /// <summary>
@@ -821,6 +796,10 @@ namespace Authentication.DomainService.Services
                     && !string.Equals(requestedOrganizationId, existing.OrganizationId?.Trim(), StringComparison.Ordinal))
                     return ClientCredentialSaveFailure(ErrorImmutableField, "OrganizationId of an existing client credential cannot be changed. Create a new client credential.");
 
+                var unknownNewGrants = await CheckCredentialGrantsExistAsync(existing.OrganizationId, roles, permissions, existing).ConfigureAwait(false);
+                if (unknownNewGrants != null)
+                    return unknownNewGrants;
+
                 existing.Name = request.Name;
                 existing.IsActive = request.IsActive;
                 existing.AccessTokenValidForNumberMinutes = request.AccessTokenValidForNumberMinutes;
@@ -879,6 +858,10 @@ namespace Authentication.DomainService.Services
                     Errors = organizationError.Errors
                 };
 
+            var unknownGrants = await CheckCredentialGrantsExistAsync(organizationId, roles, permissions, existing: null).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
+
             var clientSecret = ClientSecretGenerator.Generate();
             var clientCredential = new ClientCredential
             {
@@ -936,6 +919,20 @@ namespace Authentication.DomainService.Services
                 ItemId = clientCredential.ItemId,
                 ClientSecret = createResult.IsSuccess ? clientSecret : null
             };
+        }
+
+        /// <summary>
+        /// The failure to return when a role or permission the credential does not have yet does not exist in its
+        /// organization; null when all do. The controller has run the access grant check before this.
+        /// </summary>
+        private async Task<SaveClientCredentialResponse?> CheckCredentialGrantsExistAsync(
+            string? organizationId, List<string> roles, List<string> permissions, ClientCredential? existing)
+        {
+            var errors = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InOrganization(organizationId?.Trim()),
+                GrantField.Roles(nameof(SaveClientCredentialRequest.Roles), roles, existing?.Roles),
+                GrantField.Permissions(nameof(SaveClientCredentialRequest.Permissions), permissions, existing?.Permissions)).ConfigureAwait(false);
+            return errors is null ? null : new SaveClientCredentialResponse { IsSuccess = false, Errors = errors };
         }
 
         public async Task<RotateClientCredentialSecretResponse> RotateClientCredentialSecretAsync(string itemId)
@@ -1350,6 +1347,10 @@ namespace Authentication.DomainService.Services
             if (existingByClientId != null)
                 return DuplicateClientId(clientId);
 
+            var unknownGrants = await CheckInitialGrantsExistAsync(request.InitialRoles, request.InitialPermissions, existing: null).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
+
             var blocksContext = BlocksContext.GetContext();
             var now = DateTime.UtcNow;
             var grantTypes = (request.GrantTypes is { Count: > 0 } ? request.GrantTypes : new List<string> { "authorization_code", "refresh_token" })
@@ -1369,6 +1370,10 @@ namespace Authentication.DomainService.Services
                 ClientId = clientId,
                 ClientSecret = request.ClientSecret,
                 Issuer = request.Issuer,
+                // The repository replaces these with the discovery document's or the built-in ones, if there are any.
+                AuthorizationUrl = request.AuthorizationUrl,
+                TokenUrl = request.TokenUrl,
+                UserInfoUrl = request.UserInfoUrl,
                 JwksUri = request.JwksUri,
                 WellKnownUrl = request.WellKnownUrl,
                 RedirectUris = request.RedirectUris ?? new List<string>(),
@@ -1443,6 +1448,19 @@ namespace Authentication.DomainService.Services
             await WriteDomainsAfterCreateAsync(provider.ItemId, request.Domains);
 
             return new BaseResponse { IsSuccess = true };
+        }
+
+        /// <summary>
+        /// The failure to return when a role or permission the provider does not give yet exists in no organization
+        /// of the project; null when all do. Any organization, because a sign-in can place the user in any one.
+        /// </summary>
+        private async Task<BaseResponse?> CheckInitialGrantsExistAsync(List<string>? roles, List<string>? permissions, IdentityProvider? existing)
+        {
+            var errors = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.AnywhereInProject,
+                GrantField.Roles(nameof(IdentityProvider.InitialRoles), roles, existing?.InitialRoles),
+                GrantField.Permissions(nameof(IdentityProvider.InitialPermissions), permissions, existing?.InitialPermissions)).ConfigureAwait(false);
+            return errors is null ? null : new BaseResponse { IsSuccess = false, Errors = errors };
         }
 
         /// <summary>
@@ -1818,6 +1836,11 @@ namespace Authentication.DomainService.Services
                 }
             }
 
+            // Before the first write.
+            var unknownGrants = await CheckInitialGrantsExistAsync(request.InitialRoles, request.InitialPermissions, existing).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
+
             // Supplied secrets are rotated or stored in Blocks Secrets; an empty one changes nothing.
             var secretWrite = await WriteSuppliedSecretsAsync(existing, request);
             if (secretWrite.Error != null)
@@ -1833,7 +1856,8 @@ namespace Authentication.DomainService.Services
             if (request.JwksUri != null) existing.JwksUri = request.JwksUri;
             if (request.WellKnownUrl != null) existing.WellKnownUrl = request.WellKnownUrl;
             if (request.RedirectUris != null) existing.RedirectUris = request.RedirectUris;
-            if (request.Scope != null) existing.Scope = request.Scope;
+            // An empty scope is what a form without the field sends; no provider can sign in without scopes.
+            if (!string.IsNullOrWhiteSpace(request.Scope)) existing.Scope = request.Scope;
             if (request.ResponseType != null) existing.ResponseType = request.ResponseType;
             if (request.GrantTypes != null) existing.GrantTypes = request.GrantTypes;
             if (request.RequirePkce.HasValue) existing.RequirePkce = request.RequirePkce.Value;

@@ -15,7 +15,8 @@ namespace Iam.DomainService.Users
         /// users/create, the admin endpoint. As <see cref="CreateUserAsync"/>, except that an email
         /// whose account already belongs to the organization is refused (<c>user_already_member</c>)
         /// instead of having its roles replaced: changing a member's roles is users/access, under its
-        /// own permission. An existing account that is not yet a member is still added.
+        /// own permission. An existing account that is not yet a member is still added. Every role and permission
+        /// sent must exist in the organization.
         /// </summary>
         Task<BaseMutationResponse> CreateUserByAdminAsync(CreateUserRequest command);
 
@@ -46,6 +47,12 @@ namespace Iam.DomainService.Users
         Task<BaseMutationResponse> ActivateUserAsync(ActivateUserByAdminRequest request);
         Task<BaseMutationResponse> ActivateAndLinkSocialIdentityAsync(ActivateAndLinkSocialIdentityRequest request);
         Task<BaseMutationResponse> UpdateUserAccessControlAsync(UpdateUserAccessControlRequest command);
+
+        /// <summary>
+        /// users/access, the admin endpoint. As <see cref="UpdateUserAccessControlAsync"/>, which the queue worker
+        /// runs, except that a role or permission the user does not have yet must exist in the organization.
+        /// </summary>
+        Task<BaseMutationResponse> UpdateUserAccessControlByAdminAsync(UpdateUserAccessControlRequest command);
         Task<BaseMutationResponse> RevokeUserAccessControlAsync(RevokeUserAccessControlRequest command);
 
         /// <summary>

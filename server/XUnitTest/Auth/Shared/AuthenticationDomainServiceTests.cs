@@ -381,6 +381,9 @@ namespace XUnitTest.Auth.Shared
                 ClientSecret = " s3cret \n",
                 DisplayName = " Staff accounts ",
                 Issuer = " https://issuer ",
+                AuthorizationUrl = " https://auth ",
+                TokenUrl = " https://token ",
+                UserInfoUrl = " https://userinfo ",
                 JwksUri = " https://jwks ",
                 WellKnownUrl = " https://okta.example/.well-known/openid-configuration ",
                 RedirectUris = [" https://cb-1 ", "https://cb-2 "],
@@ -407,6 +410,9 @@ namespace XUnitTest.Auth.Shared
                 ClientId = "cid",
                 DisplayName = "Staff accounts",
                 Issuer = "https://issuer",
+                AuthorizationUrl = "https://auth",
+                TokenUrl = "https://token",
+                UserInfoUrl = "https://userinfo",
                 JwksUri = "https://jwks",
                 WellKnownUrl = "https://okta.example/.well-known/openid-configuration",
                 RedirectUris = new[] { "https://cb-1", "https://cb-2" },
@@ -441,6 +447,24 @@ namespace XUnitTest.Auth.Shared
             validated.GrantTypes.Should().BeNull();
             validated.RedirectUris.Should().Equal(null, "https://cb");
             validated.Domains.Should().Equal(" Example.com ");
+        }
+
+        [Theory]
+        [InlineData(null, "openid bft.extra")]
+        [InlineData("", "openid bft.extra")]
+        [InlineData("   ", "openid bft.extra")]
+        [InlineData("openid bft.other", "openid bft.other")]
+        public async Task UpdateIdp_AnEmptyScopeKeepsTheStoredOne(string? sent, string expected)
+        {
+            var existing = Idp(provider: "okta");
+            existing.ProviderType = "byos";
+            existing.Scope = "openid bft.extra";
+            _repo.Setup(r => r.GetIdentityProviderByIdAsync("idp-1")).ReturnsAsync(existing);
+            _repo.Setup(r => r.UpdateIdentityProviderAsync(It.IsAny<IdentityProvider>())).ReturnsAsync(existing);
+
+            (await Create().UpdateIdentityProviderAsync("idp-1", new UpdateIdentityProviderRequest { DisplayName = "Okta", Scope = sent })).IsSuccess.Should().BeTrue();
+
+            existing.Scope.Should().Be(expected);
         }
 
         [Fact]

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.AccessGrant;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Shared.Serialization;
 using Iam.DomainService.Users;
 using Iam.DomainService.Utilities;
@@ -32,10 +33,13 @@ namespace Iam.DomainService.Batch
     }
 
     /// <summary>Everything a job's validation reads, loaded in bulk before any item is looked at.</summary>
+    /// <param name="ExistingRoles">Of the roles the job names, those that exist, per organization.</param>
+    /// <param name="ExistingPermissions">Of the permissions the job names, those that exist, per organization.</param>
     public sealed record BatchPreload(
         bool MultiOrgEnabled,
         IReadOnlyDictionary<string, Organization> Organizations,
-        IReadOnlyDictionary<string, IReadOnlySet<string>> LiveRoles,
+        IReadOnlyDictionary<string, IReadOnlySet<string>> ExistingRoles,
+        IReadOnlyDictionary<string, IReadOnlySet<string>> ExistingPermissions,
         IReadOnlyDictionary<string, User> UsersByEmail,
         BatchCaller Caller,
         string DefaultLanguage = LanguageDefaults.Fallback,
@@ -155,6 +159,13 @@ namespace Iam.DomainService.Batch
                 return Failed(item, [denial]);
             }
 
+            // After the grant checks: a submitter they refuse must not learn which roles and permissions exist.
+            var unknownGrants = FindUnknownGrants(data, existing, memberships, preload);
+            if (unknownGrants.Count > 0)
+            {
+                return Failed(item, unknownGrants);
+            }
+
             var actor = job.RequestedBy ?? job.RequestedByClientId;
             return existing is null
                 ? PlanCreate(item, memberships, actor, preload.DefaultLanguage)
@@ -187,7 +198,7 @@ namespace Iam.DomainService.Batch
             for (var i = 0; i < requested.Count; i++)
             {
                 var organizationId = ResolveOrganization(requested[i], i, preload, errors);
-                if (organizationId is null || !RolesExist(requested[i], i, organizationId, preload, errors))
+                if (organizationId is null)
                 {
                     continue;
                 }
@@ -264,21 +275,46 @@ namespace Iam.DomainService.Batch
             return organization.IsDisabled ? BatchErrorCodes.OrganizationDisabled : null;
         }
 
-        private static bool RolesExist(BatchMembership membership, int index, string organizationId, BatchPreload preload, List<BatchItemError> errors)
+        /// <summary>
+        /// An error for every role and permission the item adds that does not exist in its organization. What the
+        /// user already has there is not checked.
+        /// </summary>
+        private static List<BatchItemError> FindUnknownGrants(
+            BatchUserData data, User? existing, List<PlannedMembership> memberships, BatchPreload preload)
         {
-            var live = preload.LiveRoles.GetValueOrDefault(organizationId);
-            var roles = membership.Roles ?? [];
-            var valid = true;
-            for (var j = 0; j < roles.Count; j++)
+            var errors = new List<BatchItemError>();
+            foreach (var membership in memberships.Where(m => m.Index < (data.Memberships?.Count ?? 0)))
             {
-                if (live is null || !live.Contains(roles[j]))
-                {
-                    errors.Add(BatchErrorCodes.Error($"memberships[{index}].roles[{j}]", BatchErrorCodes.RoleNotFound));
-                    valid = false;
-                }
+                var requested = data.Memberships![membership.Index];
+                var organizationId = membership.OrganizationId;
+                AddUnknown(
+                    errors,
+                    requested.Roles,
+                    GrantField.Roles($"memberships[{membership.Index}].roles", requested.Roles, GrantsOf(existing?.Roles, organizationId)),
+                    preload.ExistingRoles.GetValueOrDefault(organizationId),
+                    BatchErrorCodes.RoleNotFound);
+                AddUnknown(
+                    errors,
+                    requested.Permissions,
+                    GrantField.Permissions($"memberships[{membership.Index}].permissions", requested.Permissions, GrantsOf(existing?.Permissions, organizationId)),
+                    preload.ExistingPermissions.GetValueOrDefault(organizationId),
+                    BatchErrorCodes.PermissionNotFound);
             }
 
-            return valid;
+            return errors;
+        }
+
+        private static void AddUnknown(
+            List<BatchItemError> errors, List<string>? requested, GrantField field, IReadOnlySet<string>? existing, string code)
+        {
+            var unknown = field.NewValues.Where(value => existing is null || !existing.Contains(value)).ToHashSet(StringComparer.Ordinal);
+            for (var j = 0; j < (requested?.Count ?? 0); j++)
+            {
+                if (unknown.Contains(requested![j] ?? string.Empty))
+                {
+                    errors.Add(BatchErrorCodes.Error($"{field.Name}[{j}]", code));
+                }
+            }
         }
 
         private static PlannedMembership Plan(int index, string organizationId, BatchMembership membership, User? existing, BatchPreload preload)

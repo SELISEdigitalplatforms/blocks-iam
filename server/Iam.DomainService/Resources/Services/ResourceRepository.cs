@@ -263,14 +263,6 @@ namespace Iam.DomainService.Resources
             return await _dataAccess.FindFirstAsync(collection, IamSchemas.Role, filter, "ResourceRepository.GetRoleBySlugAndOrgAsync");
         }
 
-        public async Task<List<Role>> GetRolesBySlugAndOrgAsync(List<string> slugs, string organizationId)
-        {
-            var collection = _identityAccessManagementRepository.GetCollection<Role>();
-            var filter = Builders<Role>.Filter.In(x => x.Slug, slugs) &
-                         Builders<Role>.Filter.Eq(x => x.OrganizationId, organizationId);
-            return await _dataAccess.FindListAsync(collection, IamSchemas.Role, filter, "ResourceRepository.GetRolesBySlugAndOrgAsync");
-        }
-
         public async Task<bool> InsertRolesAsync(List<Role> roles)
         {
             var collection = _identityAccessManagementRepository.GetCollection<Role>();

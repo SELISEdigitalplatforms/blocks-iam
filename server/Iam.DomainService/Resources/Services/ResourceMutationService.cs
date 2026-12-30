@@ -6,6 +6,7 @@ using Iam.DomainService.Actions;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
 using Iam.DomainService.Enums;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Resources.ResponseModel;
 using Iam.DomainService.Resources.TenantPropagation;
 using Iam.DomainService.Services;
@@ -59,6 +60,7 @@ namespace Iam.DomainService.Resources
         private readonly IAccessGrantService? _accessGrant;
         private readonly IActionPublisher? _actionPublisher;
         private readonly IAccessStampWriter? _accessStampWriter;
+        private readonly IGrantExistenceCheck? _grantExistence;
 
         public ResourceMutationService(
             ILogger<ResourceMutationService> logger,
@@ -76,9 +78,13 @@ namespace Iam.DomainService.Resources
             IAccessGrantService? accessGrant = null,
             IActionPublisher? actionPublisher = null,
             // Trailing and optional like the dependencies above; DI always supplies it.
-            IAccessStampWriter? accessStampWriter = null
+            IAccessStampWriter? accessStampWriter = null,
+            // Trailing and optional like the dependencies above; DI always supplies it. Without it nothing checks
+            // that a role or permission exists.
+            IGrantExistenceCheck? grantExistence = null
         )
         {
+            _grantExistence = grantExistence;
             _actionPublisher = actionPublisher;
             _accessStampWriter = accessStampWriter;
             _notificationSender = notificationSender;
@@ -125,6 +131,11 @@ namespace Iam.DomainService.Resources
                 };
             }
 
+            var unknownDependencies = await CheckDependentPermissionsExistAsync(command, stored: null).ConfigureAwait(false);
+            if (unknownDependencies != null)
+            {
+                return unknownDependencies;
+            }
 
             var itemId = await ProcessCreatePermissionRequestAsync(command);
 
@@ -158,6 +169,18 @@ namespace Iam.DomainService.Resources
                 ItemId = itemId
             };
         }
+
+        /// <summary>
+        /// The failure to return when a new dependent permission does not exist; null when all do. Permissions are
+        /// created in the default organization and copied from there, so that is where they are looked up.
+        /// </summary>
+        private async Task<BaseMutationResponse?> CheckDependentPermissionsExistAsync(PermissionRequestBase command, IEnumerable<string>? stored) =>
+            UnknownGrants(await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InDefaultOrganization,
+                GrantField.Permissions(nameof(command.DependentPermissions), command.DependentPermissions, stored)).ConfigureAwait(false));
+
+        private static BaseMutationResponse? UnknownGrants(Dictionary<string, string>? errors) =>
+            errors is null ? null : new BaseMutationResponse { IsSuccess = false, Errors = errors };
 
         public async Task<string> ProcessCreatePermissionRequestAsync(CreatePermissionRequest command)
         {
@@ -490,6 +513,12 @@ namespace Iam.DomainService.Resources
             {
                 _logger.LogInformation("Permission update end -- Already Archived");
                 return Failure(ArchivedKey, "Cannot_Update_Archived_Permission");
+            }
+
+            var unknownDependencies = await CheckDependentPermissionsExistAsync(command, permission.DependentPermissions).ConfigureAwait(false);
+            if (unknownDependencies != null)
+            {
+                return unknownDependencies;
             }
 
             permission.Name = command.Name;
@@ -1283,6 +1312,15 @@ namespace Iam.DomainService.Resources
                         .OfType<string>())).ConfigureAwait(false))
             {
                 return new SetRolesResponse { Errors = AccessGrantErrors.Create() };
+            }
+
+            // The write below matches the ids in the role's organization only, so an id that is not one of its
+            // permissions was skipped and still answered with success.
+            var unknownPermissions = await _grantExistence.CheckPermissionIdsIfWiredAsync(
+                nameof(command.AddPermissions), command.AddPermissions, currentOrganizationId, command.Slug).ConfigureAwait(false);
+            if (unknownPermissions != null)
+            {
+                return new SetRolesResponse { Errors = unknownPermissions };
             }
 
             if (command.AddPermissions.Any())
@@ -2347,6 +2385,18 @@ namespace Iam.DomainService.Resources
                 return GrantNotAllowed();
             }
 
+            // The new organization has no roles yet: a worker copies them from the default organization, so the
+            // member defaults are looked up there. Sign-up and SSO also create organizations here, but never send
+            // member defaults, so nothing of theirs is checked.
+            var unknownDefaults = UnknownGrants(await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InDefaultOrganization,
+                GrantField.Roles(nameof(request.DefaultRoleForMembers), request.DefaultRoleForMembers),
+                GrantField.Permissions(nameof(request.DefaultPermissionsForMembers), request.DefaultPermissionsForMembers)).ConfigureAwait(false));
+            if (unknownDefaults != null)
+            {
+                return unknownDefaults;
+            }
+
             // Create organization
             var blocksContext = BlocksContext.GetContext();
             var contextUserId = blocksContext?.UserId;
@@ -2812,16 +2862,30 @@ namespace Iam.DomainService.Resources
                 }
             }
 
+            // Before the first change below. Only for the caller whose member defaults are applied further down;
+            // for anyone else they are dropped, so there is nothing to check.
+            if (scope.Kind == OrganizationAccessScopeKind.AllOrganizations)
+            {
+                var unknownDefaults = await _grantExistence.CheckIfWiredAsync(
+                    GrantLookup.InOrganization(id),
+                    GrantField.Roles(nameof(request.DefaultRoleForMembers), request.DefaultRoleForMembers, organization.DefaultRoleForMembers),
+                    GrantField.Permissions(nameof(request.DefaultPermissionsForMembers), request.DefaultPermissionsForMembers, organization.DefaultPermissionsForMembers))
+                    .ConfigureAwait(false);
+                if (unknownDefaults != null)
+                {
+                    return new BaseResponse { IsSuccess = false, Errors = unknownDefaults };
+                }
+            }
+
             organization.LastUpdatedDate = DateTime.UtcNow;
             organization.LastUpdatedBy = RecordedActorId(BlocksContext.GetContext());
 
             ApplyProperty(request.Name, value => organization.Name = value, v => !string.IsNullOrWhiteSpace(v));
             ApplyProperty(request.Description, value => organization.Description = value, v => !string.IsNullOrWhiteSpace(v));
 
-            // These two decide what EVERY future member of the organization is granted on join, and
-            // nothing validates the strings, so they are a grant of privilege rather than a
-            // description of the organization. An organization-scoped administrator editing its own
-            // organization would otherwise be able to name permissions it does not itself hold. Only
+            // These two decide what EVERY future member of the organization is granted on join, so
+            // they are a grant of privilege rather than a description of the organization. An
+            // organization-scoped administrator editing its own organization would otherwise be able to name permissions it does not itself hold. Only
             // the tenant-wide caller may set them; for anyone else they are dropped, not rejected, so
             // a client that echoes back the values it just read keeps working.
             if (scope.Kind == OrganizationAccessScopeKind.AllOrganizations)

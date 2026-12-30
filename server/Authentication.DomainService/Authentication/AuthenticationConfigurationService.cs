@@ -332,6 +332,13 @@ namespace Authentication.DomainService.Authentication
                 AccountActionBaseUrl = accountActionBaseUrl
             };
 
+            // On the values about to be stored: 0 in the request keeps the stored value or the default.
+            var lifetimeErrors = TokenLifetimeOrder.ValidateProject(configuration, current, authConfiguration);
+            if (lifetimeErrors.Count > 0)
+            {
+                return new BaseResponse { IsSuccess = false, Errors = lifetimeErrors };
+            }
+
             await _authenticationRepository.UpdateAuthenticationConfigurationAsync(authConfiguration);
 
             if (!string.IsNullOrEmpty(defaultLanguage))

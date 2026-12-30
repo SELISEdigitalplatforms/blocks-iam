@@ -852,7 +852,31 @@ namespace XUnitTest.ApiTests
 
             var result = await CreateController().UpdateAuthenticationConfiguration(new UpdateAuthenticationConfigurationRequest());
 
-            result.Should().BeSameAs(response);
+            result.Value.Should().BeSameAs(response);
+        }
+
+        [Theory]
+        [InlineData("RefreshTokenValidForNumberMinutes", true)]
+        [InlineData("AccessTokenValidForNumberMinutes", true)]
+        [InlineData("AbsoluteRefreshTokenValidForNumberMinutes", true)]
+        [InlineData("RememberMeRefreshTokenValidForNumberMinutes", true)]
+        [InlineData("DefaultLanguage", false)]
+        public async Task Update_Config_LifetimesOutOfOrder_Is400_OtherFailuresStayInTheBody(string field, bool isBadRequest)
+        {
+            var response = new BaseResponse { IsSuccess = false, Errors = new Dictionary<string, string> { [field] = "refused" } };
+            _configService.Setup(c => c.UpdateAuthenticationConfigAsync(It.IsAny<UpdateAuthenticationConfigurationRequest>()))
+                .ReturnsAsync(response);
+
+            var result = await CreateController().UpdateAuthenticationConfiguration(new UpdateAuthenticationConfigurationRequest());
+
+            if (isBadRequest)
+            {
+                result.Result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeSameAs(response);
+            }
+            else
+            {
+                result.Value.Should().BeSameAs(response);
+            }
         }
 
         // ---------- User codes (removed) ----------
@@ -895,6 +919,19 @@ namespace XUnitTest.ApiTests
             _domainService.Setup(d => d.SaveClientCredentialAsync(It.IsAny<SaveClientCredentialRequest>())).ReturnsAsync(response);
 
             var result = await CreateController().SaveClientCredential(new SaveClientCredentialRequest { ItemId = "cc-1" });
+
+            result.Result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeSameAs(response);
+        }
+
+        [Theory]
+        [InlineData("Roles", "Unknown role: ghost")]
+        [InlineData("Permissions", "Unknown permission: ghost")]
+        public async Task SaveClientCredential_UnknownRoleOrPermission_Is400(string field, string message)
+        {
+            var response = new SaveClientCredentialResponse { IsSuccess = false, Errors = new Dictionary<string, string> { [field] = message } };
+            _domainService.Setup(d => d.SaveClientCredentialAsync(It.IsAny<SaveClientCredentialRequest>())).ReturnsAsync(response);
+
+            var result = await CreateController().SaveClientCredential(new SaveClientCredentialRequest());
 
             result.Result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeSameAs(response);
         }

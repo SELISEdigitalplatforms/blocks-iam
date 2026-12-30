@@ -510,13 +510,13 @@ namespace XUnitTest.ApiTests
         [Fact]
         public async Task UpdateUserAccessControl_ForwardsNotifyUserUntouched()
         {
-            _userMutation.Setup(s => s.UpdateUserAccessControlAsync(It.IsAny<UpdateUserAccessControlRequest>()))
+            _userMutation.Setup(s => s.UpdateUserAccessControlByAdminAsync(It.IsAny<UpdateUserAccessControlRequest>()))
                 .ReturnsAsync(new BaseMutationResponse { IsSuccess = true });
 
             await CreateController().UpdateUserAccessControl(
                 new UpdateUserAccessControlRequest { UserId = "u-1", NotifyUser = false });
 
-            _userMutation.Verify(s => s.UpdateUserAccessControlAsync(
+            _userMutation.Verify(s => s.UpdateUserAccessControlByAdminAsync(
                 It.Is<UpdateUserAccessControlRequest>(c => !c.NotifyUser)), Times.Once);
         }
 
@@ -629,7 +629,7 @@ namespace XUnitTest.ApiTests
         [Fact]
         public async Task UpdateUserAccessControl_Success_ReturnsOk()
         {
-            _userMutation.Setup(s => s.UpdateUserAccessControlAsync(It.IsAny<UpdateUserAccessControlRequest>()))
+            _userMutation.Setup(s => s.UpdateUserAccessControlByAdminAsync(It.IsAny<UpdateUserAccessControlRequest>()))
                 .ReturnsAsync(new BaseMutationResponse { IsSuccess = true });
 
             var result = await CreateController().UpdateUserAccessControl(new UpdateUserAccessControlRequest { UserId = "u-1" });
@@ -818,7 +818,60 @@ namespace XUnitTest.ApiTests
 
             var result = await CreateController().UpdateOrganization("org-1", new SaveOrganizationRequest());
 
-            result.Should().BeSameAs(response);
+            result.Value.Should().BeSameAs(response);
+        }
+
+        [Fact]
+        public async Task UnknownRoleOrPermission_Is400_OnTheEndpointsThatAnswerOtherFailuresWith200()
+        {
+            var unknown = new Dictionary<string, string> { ["DefaultRoleForMembers"] = "Unknown role: ghost" };
+            _resourceMutation.Setup(s => s.CreateOrganizationAsync(It.IsAny<CreateOrganizationRequest>(), It.IsAny<string>()))
+                .ReturnsAsync(new BaseMutationResponse { Errors = unknown });
+            _resourceMutation.Setup(s => s.UpdateOrganizationAsync("org-1", It.IsAny<SaveOrganizationRequest>()))
+                .ReturnsAsync(new BaseResponse { Errors = unknown });
+            _accountService.Setup(s => s.SaveSignUpSettingAsync(It.IsAny<SaveSignUpSettingRequest>()))
+                .ReturnsAsync(new SaveSignUpSettingResponse { Errors = unknown });
+            var controller = CreateController();
+
+            (await controller.CreateOrganization(new CreateOrganizationRequest { Name = "Acme" })).Result.Should().BeOfType<BadRequestObjectResult>();
+            (await controller.UpdateOrganization("org-1", new SaveOrganizationRequest())).Result.Should().BeOfType<BadRequestObjectResult>();
+            (await controller.SaveSignUpSetting(new SaveSignUpSettingRequest())).Result.Should().BeOfType<BadRequestObjectResult>();
+        }
+
+        [Fact]
+        public async Task UpdateOrganization_OtherFailures_KeepAnsweringInTheBody()
+        {
+            var response = new BaseResponse { Errors = new Dictionary<string, string> { ["not_found"] = "Organization not found" } };
+            _resourceMutation.Setup(s => s.UpdateOrganizationAsync("org-1", It.IsAny<SaveOrganizationRequest>())).ReturnsAsync(response);
+
+            (await CreateController().UpdateOrganization("org-1", new SaveOrganizationRequest())).Value.Should().BeSameAs(response);
+        }
+
+        [Fact]
+        public async Task UnknownRoleOrPermission_Is400_OnUsersRolesAndPermissions()
+        {
+            var unknown = new Dictionary<string, string> { ["Roles"] = "Unknown role: ghost" };
+            _userMutation.Setup(s => s.CreateUserByAdminAsync(It.IsAny<CreateUserRequest>())).ReturnsAsync(new BaseMutationResponse { Errors = unknown });
+            _userMutation.Setup(s => s.UpdateUserAccessControlByAdminAsync(It.IsAny<UpdateUserAccessControlRequest>())).ReturnsAsync(new BaseMutationResponse { Errors = unknown });
+            _userMutation.Setup(s => s.PreviewBulkRoleChangeAsync(It.IsAny<BulkRoleChangeRequest>())).ReturnsAsync(new BulkRoleChangePreviewResponse { Errors = unknown });
+            _userMutation.Setup(s => s.SubmitBulkRoleChangeAsync(It.IsAny<BulkRoleChangeRequest>())).ReturnsAsync(new BulkRoleChangeSubmitResponse { Errors = unknown });
+            _resourceMutation.Setup(s => s.SetRolesAsync(It.IsAny<SetRolesRequest>())).ReturnsAsync(new SetRolesResponse { Errors = unknown });
+            _resourceMutation.Setup(s => s.CreatePermissionAsync(It.IsAny<CreatePermissionRequest>())).ReturnsAsync(new BaseMutationResponse { Errors = unknown });
+            _resourceMutation.Setup(s => s.UpdatePermissionAsync("p1", It.IsAny<UpdatePermissionRequest>())).ReturnsAsync(new BaseMutationResponse { Errors = unknown });
+            var controller = CreateController();
+
+            var answers = new[]
+            {
+                await controller.CreateUser(new CreateUserRequest()),
+                await controller.UpdateUserAccessControl(new UpdateUserAccessControlRequest { UserId = "u-1" }),
+                await controller.PreviewBulkRoleChange(new BulkRoleChangeRequest()),
+                await controller.SubmitBulkRoleChange(new BulkRoleChangeRequest()),
+                await controller.AssignRolePermissions(new SetRolesRequest { Slug = "r" }),
+                await controller.CreatePermission(new CreatePermissionRequest()),
+                await controller.UpdatePermission("p1", new UpdatePermissionRequest())
+            };
+
+            answers.Should().AllBeOfType<BadRequestObjectResult>();
         }
 
         [Fact]

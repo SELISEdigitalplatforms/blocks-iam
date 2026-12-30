@@ -31,6 +31,7 @@ namespace Iam.DomainService.Batch
         public const string OrganizationDisabled = "organization_disabled";
         public const string OrganizationNotAllowed = "organization_not_allowed";
         public const string RoleNotFound = "role_not_found";
+        public const string PermissionNotFound = "permission_not_found";
         public const string ManageUserRolesRequired = "manage_user_roles_required";
         public const string UpdateUserProfilesRequired = "update_user_profiles_required";
         public const string GrantNotAllowed = "grant_not_allowed";
@@ -74,6 +75,7 @@ namespace Iam.DomainService.Batch
             [OrganizationDisabled] = "Organization is disabled",
             [OrganizationNotAllowed] = "Other org user can not add/update",
             [RoleNotFound] = "Role does not exist in the organization",
+            [PermissionNotFound] = "Permission does not exist in the organization",
             [ManageUserRolesRequired] = "Changing the roles of a member requires the manage-user-roles permission",
             [UpdateUserProfilesRequired] = "Changing a user's profile requires the update-user-profiles permission",
             [GrantNotAllowed] = "You are not allowed to grant this access",

@@ -127,6 +127,16 @@ Genesis's member access check narrows a console user's environment session to th
 - Each session ends through the single-session sign-out, which stores its `user_revoked_session` audit record with the reason. The user gets one "Session ended" notification for the whole action, with the reason, and none when nothing ended.
 - Member access: list it under `users::status` in `project-feature-guards:blocks-iam`, like ending a single session.
 
+### Checks when roles, permissions and sign-in settings are saved
+
+- **A role or permission must exist.** Every admin endpoint that saves a role slug, a permission resource or a permission id refuses one that does not exist or is archived: 400, `isSuccess: false`, nothing saved, and `errors["<field>"]` is `Unknown role: <value>` or `Unknown permission: <value>`. `POST /api/iam/batch/users` reports it per user as `role_not_found` or `permission_not_found`.
+  - Users, bulk role changes and client credentials look in the organization they are saved for, a new organization's member defaults in `default`, and project-wide settings (identity providers, signup settings, signup link configurations, the MFA policy) in every organization.
+  - Only values that are not stored yet are checked, so an old value that no longer exists blocks no other edit and can always be removed.
+  - A worker copies the roles and permissions of `default` to a new organization. Until it has, those of `default` count as the new organization's (for one hour after it, or the role, was created).
+  - Sign-in, self sign-up, the queue workers and gRPC are not checked. New admin endpoints that save roles or permissions use `IGrantExistenceCheck`, after the access grant check.
+- **Token lifetimes must be in order**: access <= refresh (idle) <= maximum refresh, and remember-me refresh >= access. `POST /api/auth/config` checks the values that would be stored, and only when the request changes one of them. `POST /api/oidc-clients` checks a client's own `tokenLifetimes`, with the project value for an empty field. Both answer 400 with both numbers in the message.
+- **Scopes of an identity provider.** A provider created without a discovery URL, and every Google and Microsoft one, is stored with `openid profile email` followed by the other scopes that were sent. One with a discovery URL keeps the scopes as sent. On update, an empty scope keeps the stored one.
+
 ### Outbound calls to configured URLs
 
 OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.

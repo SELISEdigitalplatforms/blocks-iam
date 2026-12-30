@@ -1,6 +1,6 @@
 using Blocks.Genesis;
 using FluentValidation;
-using Iam.DomainService.Resources;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Services;
 using Blocks.Genesis.Entities.Iam;
 
@@ -10,7 +10,7 @@ public class SignupLinkConfigurationService : ISignupLinkConfigurationService
 {
     private readonly ISignupLinkConfigurationRepository _repository;
     private readonly IOidcClientRegistrationLookup _oidcLookup;
-    private readonly IResourceRepository _resourceRepository;
+    private readonly IGrantExistenceCheck _grantExistence;
     private readonly IValidator<CreateSignupLinkConfigurationRequest> _createValidator;
     private readonly IValidator<UpdateSignupLinkConfigurationRequest> _updateValidator;
     private readonly IValidator<QuerySignupLinkConfigurationsRequest> _queryValidator;
@@ -21,14 +21,14 @@ public class SignupLinkConfigurationService : ISignupLinkConfigurationService
     public SignupLinkConfigurationService(
         ISignupLinkConfigurationRepository repository,
         IOidcClientRegistrationLookup oidcLookup,
-        IResourceRepository resourceRepository,
+        IGrantExistenceCheck grantExistence,
         IValidator<CreateSignupLinkConfigurationRequest> createValidator,
         IValidator<UpdateSignupLinkConfigurationRequest> updateValidator,
         IValidator<QuerySignupLinkConfigurationsRequest> queryValidator)
     {
         _repository = repository;
         _oidcLookup = oidcLookup;
-        _resourceRepository = resourceRepository;
+        _grantExistence = grantExistence;
         _createValidator = createValidator;
         _updateValidator = updateValidator;
         _queryValidator = queryValidator;
@@ -65,10 +65,10 @@ public class SignupLinkConfigurationService : ISignupLinkConfigurationService
             }
         }
 
-        var roleError = await ValidateRolesAsync(request.DefaultRoles);
-        if (roleError != null)
+        var grantError = await ValidateGrantsAsync(request.DefaultRoles, request.DefaultPermissions, stored: null);
+        if (grantError != null)
         {
-            return roleError;
+            return grantError;
         }
 
         var signInError = ValidateSignInAfterActivation(
@@ -160,14 +160,14 @@ public class SignupLinkConfigurationService : ISignupLinkConfigurationService
             entity.Description = request.Description;
         }
 
+        var grantError = await ValidateGrantsAsync(request.DefaultRoles, request.DefaultPermissions, entity);
+        if (grantError != null)
+        {
+            return grantError;
+        }
+
         if (request.DefaultRoles != null)
         {
-            var roleError = await ValidateRolesAsync(request.DefaultRoles);
-            if (roleError != null)
-            {
-                return roleError;
-            }
-
             entity.DefaultRoles = request.DefaultRoles.ToList();
         }
 
@@ -398,28 +398,18 @@ public class SignupLinkConfigurationService : ISignupLinkConfigurationService
         return problem is { } p ? Failure(p.Field, p.Message) : null;
     }
 
-    private async Task<BaseMutationResponse?> ValidateRolesAsync(IEnumerable<string>? roles)
+    /// <summary>
+    /// Refuses a role or permission that exists in no organization of the project. One already stored on the
+    /// configuration is not checked, so it never blocks another edit.
+    /// </summary>
+    private async Task<BaseMutationResponse?> ValidateGrantsAsync(
+        IEnumerable<string>? roles, IEnumerable<string>? permissions, SignupLinkConfiguration? stored)
     {
-        if (roles == null)
-        {
-            return null;
-        }
-
-        foreach (var slug in roles)
-        {
-            if (string.IsNullOrWhiteSpace(slug))
-            {
-                return Failure("DefaultRoles", "Unknown role: ");
-            }
-
-            var matches = await _resourceRepository.GetNonArchivedRolesBySlugAsync(slug);
-            if (matches == null || matches.Count == 0)
-            {
-                return Failure("DefaultRoles", $"Unknown role: {slug}");
-            }
-        }
-
-        return null;
+        var errors = await _grantExistence.CheckAsync(
+            GrantLookup.AnywhereInProject,
+            GrantField.Roles(nameof(SignupLinkConfiguration.DefaultRoles), roles, stored?.DefaultRoles),
+            GrantField.Permissions(nameof(SignupLinkConfiguration.DefaultPermissions), permissions, stored?.DefaultPermissions)).ConfigureAwait(false);
+        return errors is null ? null : Failure(errors);
     }
 
     private static string? RequireTenantId()

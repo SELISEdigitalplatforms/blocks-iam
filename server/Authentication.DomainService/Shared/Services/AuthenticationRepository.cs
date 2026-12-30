@@ -6,6 +6,7 @@ using Authentication.DomainService.Shared.ResponseModel;
 using Authentication.DomainService.Shared.Services;
 using Iam.DomainService.Entities;
 using Iam.DomainService.Services;
+using Iam.DomainService.Utilities;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using System.Linq.Expressions;
 using MongoDB.Bson;
@@ -17,7 +18,6 @@ namespace Authentication.DomainService.Services
     public sealed class AuthenticationRepository : IAuthenticationRepository
     {
         private const string OidcClientRegistrationsCollectionName = "OidcClientRegistrations";
-        private const string SocialLoginScopes = "openid profile email";
 
         /// <summary>The singleton key used for each tenant's OIDC UI template.</summary>
         public const string OidcUiTemplateStoreKey = "oidcUiTemplate";
@@ -501,7 +501,7 @@ namespace Authentication.DomainService.Services
             if (SocialProviderEndpoints.IsBuiltIn(provider.ProviderType, provider.Provider))
             {
                 SocialProviderEndpoints.Apply(provider);
-                provider.Scope = SocialLoginScopes;
+                provider.Scope = WithSocialLoginScopes(provider.Scope);
                 return;
             }
 
@@ -517,6 +517,14 @@ namespace Authentication.DomainService.Services
                 provider.Issuer = metadata?.Issuer;
             }
 
+            // An own provider that names its endpoints keeps them, whatever it is called. All or none: a mix would
+            // send its sign-in codes to Google or Microsoft.
+            else if (NamesItsOwnEndpoints(provider))
+            {
+                provider.WellKnownUrl = null;
+                provider.Scope = WithSocialLoginScopes(provider.Scope);
+            }
+
             else
             {
                 var socialMetadata = GetSocialMetadata(provider.Provider);
@@ -525,9 +533,24 @@ namespace Authentication.DomainService.Services
                 provider.AuthorizationUrl = socialMetadata?.AuthorizationUrl;
                 provider.TokenUrl = socialMetadata?.TokenUrl;
                 provider.UserInfoUrl = socialMetadata?.UserInfoUrl;
-                provider.Scope = SocialLoginScopes;
+                provider.Scope = WithSocialLoginScopes(provider.Scope);
             }
         }
+
+        private static bool NamesItsOwnEndpoints(IdentityProvider provider) =>
+            string.Equals(provider.ProviderType, IdpConstants.ByosProviderType, StringComparison.OrdinalIgnoreCase)
+            && !(string.IsNullOrWhiteSpace(provider.AuthorizationUrl)
+                && string.IsNullOrWhiteSpace(provider.TokenUrl)
+                && string.IsNullOrWhiteSpace(provider.UserInfoUrl));
+
+        /// <summary>
+        /// The scopes sign-in needs, then the others that were sent, each once. Split at spaces and commas, as the
+        /// console does.
+        /// </summary>
+        private static string WithSocialLoginScopes(string? sent) =>
+            string.Join(' ', $"{IdpConstants.OpenIdProfileEmailScope} {sent}"
+                .Split([' ', ',', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.Ordinal));
 
         private static SocialProviderEndpoints.Endpoints? GetSocialMetadata(string? providerName)
         {
