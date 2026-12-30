@@ -55,6 +55,9 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddBlocksDataAccess();
             serviceCollection.AddSingleton<IAccessPrincipalAccessor, BlocksContextPrincipalAccessor>();
             serviceCollection.AddSingleton<IIamDataAccess, IamDataAccess>();
+            // Billing checks (iam.identity-provider.create): proceed by default; the hosts register the real guard with
+            // AddIamBilling when Billing:Enabled is true.
+            Iam.DomainService.Billing.IamBillingRegistration.AddIamBillingGuardDefaults(serviceCollection);
 
             #region Authentication
             serviceCollection.AddHttpClient(OidcDiscoveryClient.HttpClientName);

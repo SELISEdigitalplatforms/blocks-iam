@@ -195,5 +195,6 @@
   "USE_SSO_ACTIVATION.NO_ACCOUNT_WITH_EMAIL": "There is no account with this email ({{email}}).",
   "USE_SSO_ACTIVATION.SOMETHING_WENT_WRONG": "Something went wrong.",
   "USE_TOAST.FAILED": "Failed",
-  "USE_TOAST.INFO": "Info"
+  "USE_TOAST.INFO": "Info",
+  "USE_TOAST.UPGRADE_PLAN": "Upgrade plan"
 }

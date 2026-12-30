@@ -177,4 +177,41 @@ describe("show* toast helpers", () => {
     // Multiple messages produce an array rendered as <div> elements.
     expect(Array.isArray(result.current.toasts[0].description)).toBe(true);
   });
+  describe("billing refusals", () => {
+    const setOsUrl = (value?: string) => {
+      (window as unknown as { __BLOCKS_ENV__?: Record<string, string> }).__BLOCKS_ENV__ =
+        value === undefined ? {} : { BLOCKS_OS_BASE_URL: value };
+    };
+    afterEach(() => setOsUrl(undefined));
+
+    it("adds an Upgrade plan button to a billing refusal", async () => {
+      setOsUrl("https://os.example.test");
+      const { result } = renderHook(() => useToast());
+      act(() => showErrorToast({ errors: { billing: "Your plan allows 1 member." } }));
+      await waitFor(() => expect(result.current.toasts).toHaveLength(1));
+      const action = result.current.toasts[0].action as unknown as React.ReactElement<unknown, () => React.ReactElement>;
+      expect(action).toBeTruthy();
+      // The action is the Upgrade plan button; render it to read its label and handler.
+      const button = action.type({}) as React.ReactElement<{ altText: string; onClick: unknown; children: string }>;
+      expect(button.props.altText).toBe("Upgrade plan");
+      expect(button.props.children).toBe("Upgrade plan");
+      expect(typeof button.props.onClick).toBe("function");
+    });
+
+    it("adds no button for other errors", async () => {
+      setOsUrl("https://os.example.test");
+      const { result } = renderHook(() => useToast());
+      act(() => showErrorToast({ errors: { email: "Invalid email" } }));
+      await waitFor(() => expect(result.current.toasts).toHaveLength(1));
+      expect(result.current.toasts[0].action).toBeUndefined();
+    });
+
+    it("adds no button when the OS console URL is not configured", async () => {
+      setOsUrl(undefined);
+      const { result } = renderHook(() => useToast());
+      act(() => showErrorToast({ errors: { billing: "Your plan allows 1 member." } }));
+      await waitFor(() => expect(result.current.toasts).toHaveLength(1));
+      expect(result.current.toasts[0].action).toBeUndefined();
+    });
+  });
 });

@@ -21,6 +21,7 @@ namespace Iam.DomainService.Utilities
             services.TryAddSingleton<IIamDataAccess, IamDataAccess>();
             services.AddSingleton<IUserManagementMutationService, UserManagementMutationService>();
             services.AddSingleton<IUserRepository, UserRepository>();
+            Billing.IamBillingRegistration.AddIamBillingGuardDefaults(services);
 
             services.AddSingleton<IIdentityAccessManagementService, IdentityAccessManagementService>();
             services.AddSingleton<IIdentityAccessManagementRepository, IdentityAccessManagementRepository>();

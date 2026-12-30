@@ -499,11 +499,23 @@ public class AuthenticationController : ControllerBase
     /// </summary>
     [HttpPost("identity-providers")]
     [ProtectedEndPoint("blocks-iam::auth::mutate-identity-providers")]
-    public async Task<IActionResult> CreateIdentityProvider([FromBody] SaveIdentityProviderRequest request)
+    public async Task<IActionResult> CreateIdentityProvider(
+        [FromBody] SaveIdentityProviderRequest request,
+        [FromServices] Iam.DomainService.Billing.IIamBillingGuard? billingGuard = null)
     {
         if (request == null)
         {
             return BadRequest(new { error = "invalid_payload", message = "Request body is required." });
+        }
+
+        // A new SSO provider may be a plan feature: billing decides (iam.identity-provider.create); 403 when refused.
+        if (billingGuard is not null)
+        {
+            var billing = await billingGuard.CheckAsync(null, Iam.DomainService.Billing.BillingOperations.IdentityProviderCreate);
+            if (billing.IsDenied)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, Iam.DomainService.Billing.BillingRefusals.Response(billing.Refusal!));
+            }
         }
 
         var result = await _authenticationService.CreateIdentityProviderAsync(request);
