@@ -73,6 +73,13 @@ namespace Authentication.DomainService.OAuth.RequestModel
     {
         [JsonPropertyName("organization_id")]
         public string OrganizationId { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The session's refresh token, for callers without cookies (mobile apps, the CLI). When it is
+        /// blank the session cookie is used, the same order as <c>/auth/refresh</c>.
+        /// </summary>
+        [JsonPropertyName("refresh_token")]
+        public string? RefreshToken { get; set; }
     }
 
     public sealed class RefreshRequest

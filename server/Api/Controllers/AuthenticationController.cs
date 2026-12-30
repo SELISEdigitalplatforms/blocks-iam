@@ -363,6 +363,9 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// Switch organization context (Multi-tenant Organization Switching)
     /// Authenticated user switches to different organization
     /// Reissues tokens with new organization context
+    /// Needs the session's refresh token: refresh_token in the body, otherwise the session cookie.
+    /// Without either, or when it is no longer valid, the answer is 401 session_expired.
+    /// The new tokens are set as cookies when possible, otherwise returned in the body.
     /// </summary>
     [HttpPost("switch-org")]
     [Authorize]

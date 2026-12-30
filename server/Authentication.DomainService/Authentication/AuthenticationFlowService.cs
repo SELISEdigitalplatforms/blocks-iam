@@ -391,7 +391,11 @@ namespace Authentication.DomainService.Authentication
                 };
             }
 
-            var refreshToken = _authenticationService.CookieToken(httpRequest);
+            // Body first, then the session cookie: the same order as /auth/refresh. A caller without
+            // cookies has only the body, and every check below applies to both sources alike.
+            var refreshToken = string.IsNullOrWhiteSpace(request.RefreshToken)
+                ? _authenticationService.CookieToken(httpRequest)
+                : request.RefreshToken;
             if (string.IsNullOrWhiteSpace(refreshToken))
             {
                 return new AuthenticationFlowResult

@@ -736,6 +736,135 @@ namespace XUnitTest.Auth
             VerifyNoRotation();
         }
 
+        // ==================== switch-org with the refresh token in the body (#764 B, #798 A) ====================
+
+        private void UserBelongsToOrgX() =>
+            _repo.Setup(r => r.GetUserByIdAsync("user-1"))
+                .ReturnsAsync(new User { ItemId = "user-1", OrganizationIds = new() { "org-x" } });
+
+        /// <summary>What a caller without cookies looks like: the real CookieToken answers an empty string.</summary>
+        private void NoCookie() =>
+            _authService.Setup(a => a.CookieToken(It.IsAny<HttpRequest>())).Returns(string.Empty);
+
+        [Fact]
+        public void SwitchOrgRequest_ReadsTheRefreshTokenFromItsSnakeCaseName()
+        {
+            var request = System.Text.Json.JsonSerializer.Deserialize<SwitchOrganizationRequest>(
+                """{ "organization_id": "org-x", "refresh_token": "rt" }""");
+
+            request!.OrganizationId.Should().Be("org-x");
+            request.RefreshToken.Should().Be("rt");
+        }
+
+        [Fact]
+        public async Task SwitchOrg_BodyTokenAndNoCookie_RotatesTheSameLoginIntoTheNewOrganization()
+        {
+            UserBelongsToOrgX();
+            NoCookie();
+            Resolves(Session());
+            var rotations = CaptureRotations(new TokenResponse { AccessToken = "switch-at", RefreshToken = "rt-2" });
+
+            var result = await Create().ExecuteSwitchOrganizationAsync(
+                new SwitchOrganizationRequest { OrganizationId = "org-x", RefreshToken = "rt" }, Principal(), Req());
+
+            result.Error.Should().BeNullOrEmpty();
+            result.TokenResponse!.AccessToken.Should().Be("switch-at");
+            result.TokenResponse.RefreshToken.Should().Be("rt-2");
+            // The switch_organization grant on the presented token is what makes this a rotation of the
+            // same login, end time included (RefreshTokenLineageTests), rather than a new one.
+            var request = rotations.Should().ContainSingle().Subject;
+            request.GrantType.Should().Be(GrantTypes.SwitchOrganization);
+            request.RefreshToken.Should().Be("rt");
+            request.OrganizationId.Should().Be("org-x");
+            request.ClientId.Should().Be("client-1");
+            _stamps.Verify(s => s.StampSessionAsync("session-1"), Times.Once);
+        }
+
+        [Theory]
+        // body refresh_token, cookie -> the token that is used
+        [InlineData("body", "cookie", "body")]
+        [InlineData(null, "cookie", "cookie")]
+        [InlineData("", "cookie", "cookie")]
+        [InlineData("   ", "cookie", "cookie")]
+        public async Task SwitchOrg_PicksTokenInOrder_BodyThenCookie(string? body, string cookie, string expected)
+        {
+            UserBelongsToOrgX();
+            _authService.Setup(a => a.CookieToken(It.IsAny<HttpRequest>())).Returns(cookie);
+            _sessionResolver
+                .Setup(r => r.TryResolveRefreshSessionAsync(It.IsAny<string>(), It.IsAny<IdentityConfiguration>()))
+                .ReturnsAsync((string token, IdentityConfiguration _) => Session(tokenId: token));
+            var rotations = CaptureRotations(new TokenResponse { AccessToken = "switch-at" });
+
+            await Create().ExecuteSwitchOrganizationAsync(
+                new SwitchOrganizationRequest { OrganizationId = "org-x", RefreshToken = body }, Principal(), Req());
+
+            rotations.Should().ContainSingle().Which.RefreshToken.Should().Be(expected);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        public async Task SwitchOrg_NoTokenInBodyOrCookie_ReturnsSessionExpired(string? body)
+        {
+            UserBelongsToOrgX();
+            NoCookie();
+
+            var result = await Create().ExecuteSwitchOrganizationAsync(
+                new SwitchOrganizationRequest { OrganizationId = "org-x", RefreshToken = body }, Principal(), Req());
+
+            result.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            result.Error.Should().Be(OAuthError.SessionExpired);
+            VerifyNoRotation();
+        }
+
+        [Theory]
+        [InlineData("another user")]
+        [InlineData("another tenant")]
+        [InlineData("expired")]
+        [InlineData("already used")]
+        public async Task SwitchOrg_RefusedBodyToken_ReturnsSessionExpired_AndNeverFallsBackToTheCookie(string token)
+        {
+            UserBelongsToOrgX();
+            _authService.Setup(a => a.CookieToken(It.IsAny<HttpRequest>())).Returns("cookie-rt");
+            Resolves(token switch
+            {
+                "another user" => Session(userId: "user-other"),
+                "another tenant" => Session(tenantId: "tenant-other"),
+                "already used" => Session(tokenId: "rt-successor"),
+                _ => null
+            });
+
+            var result = await Create().ExecuteSwitchOrganizationAsync(
+                new SwitchOrganizationRequest { OrganizationId = "org-x", RefreshToken = "rt" }, Principal(), Req());
+
+            result.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            result.Error.Should().Be(OAuthError.SessionExpired);
+            result.TokenResponse.Should().BeNull();
+            VerifyNoRotation();
+            _sessionResolver.Verify(r => r.TryResolveRefreshSessionAsync("cookie-rt", It.IsAny<IdentityConfiguration>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task SwitchOrg_BodyTokenOfABlockedUser_ReturnsSessionExpired_AndRevokesTheLineage()
+        {
+            _repo.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(new User
+            {
+                ItemId = "user-1", OrganizationIds = new() { "org-x" },
+                Active = false, IsVerified = true, Status = UserLifecycleStatus.Disabled, DeactivatedAtUtc = DateTime.UtcNow
+            });
+            NoCookie();
+            Resolves(Session());
+
+            var result = await Create().ExecuteSwitchOrganizationAsync(
+                new SwitchOrganizationRequest { OrganizationId = "org-x", RefreshToken = "rt" }, Principal(), Req());
+
+            result.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+            result.Error.Should().Be(OAuthError.SessionExpired);
+            _refreshRepo.Verify(r => r.RevokeLineageAndEvictAsync("lineage-1", BlockedUserRefreshGuard.RevokeReason), Times.Once);
+            VerifyNoRotation();
+        }
+
         // ==================== ExecuteRefreshAsync ====================
 
         [Fact]

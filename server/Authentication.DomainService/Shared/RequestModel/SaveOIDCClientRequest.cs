@@ -10,7 +10,13 @@ namespace Authentication.DomainService.RequestModel
         public List<string> PostLogoutRedirectUris { get; set; } = new();
         public string? Scope { get; set; }
         public List<string> AllowedScopes { get; set; } = new();
-        public List<string> AllowedResponseTypes { get; set; } = new() { "code" };
+
+        /// <summary>
+        /// Optional. When left out or empty, a normal client is stored with <c>["code"]</c> and a
+        /// device-flow client with none. A device-flow client that sends <c>["code"]</c> is refused.
+        /// </summary>
+        public List<string> AllowedResponseTypes { get; set; } = new();
+
         public bool RequirePkce { get; set; } = true;
         public bool RequireConsent { get; set; }
         public string? FrontChannelLogoutUri { get; set; }
