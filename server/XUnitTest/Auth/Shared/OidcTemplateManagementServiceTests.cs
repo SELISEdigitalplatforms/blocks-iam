@@ -197,7 +197,8 @@ namespace XUnitTest.Auth.Shared
                 Mock.Of<ICaptchaConfigurationRepository>(),
                 Mock.Of<IIdentityAccessManagementRepository>(),
                 NullLogger<IdpService>.Instance,
-                TestDoubles.IdentityProviderSecretTestDoubles.Resolver());
+                TestDoubles.IdentityProviderSecretTestDoubles.Resolver(),
+                TestSupport.IamBaseUrlConfiguration.With(null));
             var publicResult = await idpService.GetUiConfigAsync();
             var publicConfig = ((OkObjectResult)publicResult).Value.Should().BeOfType<OidcUiConfigResponse>().Subject;
 

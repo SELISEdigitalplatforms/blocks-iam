@@ -57,10 +57,11 @@ namespace XUnitTest.Auth
             BlocksContext.IsTestMode = false;
         }
 
-        private IdpService Create() =>
+        private IdpService Create(string? iamBaseUrl = null) =>
             new(_authRepo.Object, _authCodeRepo.Object, _flowService.Object, _cache.Object,
                 _tokenExchange, _tenants.Object, _captchaRepo.Object, _iamRepo.Object,
-                NullLogger<IdpService>.Instance, TestDoubles.IdentityProviderSecretTestDoubles.Resolver(_secrets));
+                NullLogger<IdpService>.Instance, TestDoubles.IdentityProviderSecretTestDoubles.Resolver(_secrets),
+                TestSupport.IamBaseUrlConfiguration.With(iamBaseUrl));
 
         private static object? Prop(object? value, string name) =>
             value?.GetType().GetProperty(name)?.GetValue(value);
@@ -616,6 +617,26 @@ namespace XUnitTest.Auth
             var redirect = Prop(ok.Value, "redirect_uri") as string;
             redirect.Should().StartWith($"https://iam.example.com/oidc/signup/{TenantId}");
             Prop(ok.Value, "flow").Should().Be("signup");
+        }
+
+        [Theory]
+        [InlineData("https://iam.example.com", "http", "iam.example.com", "https://iam.example.com")] // behind the ingress
+        [InlineData("https://iam.example.com/", "https", "attacker.example", "https://iam.example.com")] // forged Host
+        [InlineData(null, "http", "localhost:5000", "http://localhost:5000")] // local development
+        public async Task StartAuthenticationFlow_SignupUrl_UsesTheConfiguredAddress_ElseTheRequests(
+            string? configured, string scheme, string host, string expectedBase)
+        {
+            _authRepo.Setup(r => r.GetIdentityProviderByClientIdAsync(It.IsAny<string>())).ReturnsAsync(ActiveProvider());
+            SignupEnabled();
+            var request = IamRequest();
+            request.Scheme = scheme;
+            request.Host = new HostString(host);
+
+            var result = await Create(configured).StartAuthenticationFlowAsync(
+                "client-1", "https://app.example.com/callback", null, "signup", request);
+
+            var redirect = Prop(result.Should().BeOfType<OkObjectResult>().Subject.Value, "redirect_uri") as string;
+            redirect.Should().StartWith($"{expectedBase}/oidc/signup/{TenantId}?clientId=client-1&");
         }
 
         [Fact]

@@ -9,6 +9,7 @@ using Iam.DomainService.Resources;
 using Idp.DomainService.Oidc.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using Blocks.Genesis.Entities.Iam;
@@ -35,19 +36,22 @@ namespace Authentication.DomainService.Authentication
         private readonly IAuthenticationRepository _authenticationRepository;
         private readonly IResourceRepository _resourceRepository;
         private readonly ILogger<DeviceVerificationService> _logger;
+        private readonly IConfiguration _configuration;
 
         public DeviceVerificationService(
             IDeviceAuthorizationRepository repository,
             IIdpSessionRepository sessionRepository,
             IAuthenticationRepository authenticationRepository,
             IResourceRepository resourceRepository,
-            ILogger<DeviceVerificationService> logger)
+            ILogger<DeviceVerificationService> logger,
+            IConfiguration configuration)
         {
             _repository = repository;
             _sessionRepository = sessionRepository;
             _authenticationRepository = authenticationRepository;
             _resourceRepository = resourceRepository;
             _logger = logger;
+            _configuration = configuration;
         }
 
         /// <summary>
@@ -189,7 +193,7 @@ namespace Authentication.DomainService.Authentication
             }
 
             var tenantId = entity.TenantId;
-            var apiBase = OidcRedirectUrlBuilder.ResolvePublicBaseUrl(httpContext.Request);
+            var apiBase = OidcRedirectUrlBuilder.ResolvePublicBaseUrl(_configuration, httpContext.Request);
             var (approverError, approverUserId) = await ResolveApproverAsync(httpContext, tenantId);
             if (approverError != null)
             {

@@ -23,9 +23,9 @@ namespace XUnitTest.Auth
 
         private const string TenantId = "tenant-1";
 
-        private DeviceVerificationService Create() =>
+        private DeviceVerificationService Create(string? iamBaseUrl = null) =>
             new(_repo.Object, _sessionRepo.Object, _authRepo.Object, _resourceRepo.Object,
-                NullLogger<DeviceVerificationService>.Instance);
+                NullLogger<DeviceVerificationService>.Instance, TestSupport.IamBaseUrlConfiguration.With(iamBaseUrl));
 
         private static object? Prop(object? value, string name) =>
             value?.GetType().GetProperty(name)?.GetValue(value);
@@ -449,6 +449,33 @@ namespace XUnitTest.Auth
             body.Status.Should().Be(DeviceAuthorizationStatus.Approved);
             body.Redirect.Should().Contain("outcome=approved");
             _repo.Verify(r => r.MarkApprovedAsync(entity.Id, "approver-1", It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Theory]
+        [InlineData("https://iam.example.com", "http", "iam.example.com", "https://iam.example.com")] // behind the ingress
+        [InlineData("https://iam.example.com/", "https", "attacker.example", "https://iam.example.com")] // forged Host
+        [InlineData(null, "http", "localhost:5000", "http://localhost:5000")] // local development
+        public async Task DecisionAsync_Redirect_UsesTheConfiguredAddress_ElseTheRequests(
+            string? configured, string scheme, string host, string expectedBase)
+        {
+            var entity = PendingEntity();
+            _repo.Setup(r => r.GetByUserCodeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(entity);
+            _sessionRepo.Setup(s => s.GetBySessionIdAsync(It.IsAny<string>())).ReturnsAsync(ValidSession());
+            _repo.Setup(r => r.MarkApprovedAsync(entity.Id, It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+            _repo.Setup(r => r.MarkDeniedAsync(entity.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+            foreach (var (decision, outcome) in new[] { ("allow", "approved"), ("deny", "denied") })
+            {
+                var context = Context(SessionCookie("session-1"));
+                context.Request.Scheme = scheme;
+                context.Request.Host = new HostString(host);
+
+                var result = await Create(configured).DecisionAsync(
+                    new DeviceDecisionRequest { UserCode = entity.UserCode, Decision = decision, ApprovalToken = "approval-token" }, context);
+
+                result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<DeviceApproveResponse>()
+                    .Which.Redirect.Should().Be($"{expectedBase}/device/{TenantId}/success?outcome={outcome}");
+            }
         }
 
         [Fact]
