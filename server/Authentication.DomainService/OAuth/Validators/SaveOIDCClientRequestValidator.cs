@@ -88,7 +88,8 @@ namespace Authentication.DomainService.OAuth
                 .When(x => x.IsDeviceFlowClient)
                 .WithMessage(DeviceFlowResponseTypesMessage);
 
-            // Optional per-client token lifetimes. Null fields mean "use the project value".
+            // Optional per-client token lifetimes. Null fields mean "use the project value", which this validator
+            // does not have, so the domain service checks their order (TokenLifetimeOrder).
             RuleFor(x => x.TokenLifetimes!.AccessTokenValidForNumberMinutes)
                 .Must(value => OidcClientTokenLifetimes.IsValidAccessMinutes(value!.Value))
                 .When(x => x.TokenLifetimes?.AccessTokenValidForNumberMinutes != null)
@@ -103,14 +104,6 @@ namespace Authentication.DomainService.OAuth
                 .Must(value => OidcClientTokenLifetimes.IsValidRefreshMinutes(value!.Value))
                 .When(x => x.TokenLifetimes?.AbsoluteRefreshTokenValidForNumberMinutes != null)
                 .WithMessage(AbsoluteRefreshTokenLifetimeMessage);
-
-            RuleFor(x => x.TokenLifetimes!.AbsoluteRefreshTokenValidForNumberMinutes)
-                .Must((request, absolute) => absolute!.Value >= request.TokenLifetimes!.RefreshTokenValidForNumberMinutes!.Value)
-                .When(x => x.TokenLifetimes?.AbsoluteRefreshTokenValidForNumberMinutes != null
-                    && x.TokenLifetimes.RefreshTokenValidForNumberMinutes != null
-                    && OidcClientTokenLifetimes.IsValidRefreshMinutes(x.TokenLifetimes.AbsoluteRefreshTokenValidForNumberMinutes.Value)
-                    && OidcClientTokenLifetimes.IsValidRefreshMinutes(x.TokenLifetimes.RefreshTokenValidForNumberMinutes.Value))
-                .WithMessage(AbsoluteBelowSlidingMessage);
         }
 
         public const string AccessTokenLifetimeMessage =
@@ -119,8 +112,6 @@ namespace Authentication.DomainService.OAuth
             "Refresh token idle lifetime must be between 1 and 525600 minutes.";
         public const string AbsoluteRefreshTokenLifetimeMessage =
             "Refresh token maximum lifetime must be between 1 and 525600 minutes.";
-        public const string AbsoluteBelowSlidingMessage =
-            "Refresh token maximum lifetime must be at least the refresh token idle lifetime.";
 
         private static bool NotContainCodeResponseType(List<string>? values)
         {

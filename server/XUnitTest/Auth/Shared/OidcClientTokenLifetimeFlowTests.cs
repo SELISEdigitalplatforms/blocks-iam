@@ -183,7 +183,7 @@ namespace XUnitTest.Auth.Shared
             (await ShownLifetimes()).Should().BeNull();
 
             // And custom again.
-            var again = new OidcClientTokenLifetimes { AccessTokenValidForNumberMinutes = 60 };
+            var again = new OidcClientTokenLifetimes { AccessTokenValidForNumberMinutes = 20 };
             (await service.SaveOIDCClientAsync(SaveRequest(again))).IsSuccess.Should().BeTrue();
             (await ShownLifetimes()).Should().BeEquivalentTo(again);
         }
@@ -205,9 +205,9 @@ namespace XUnitTest.Auth.Shared
         {
             ExistingClient(lifetimes: Custom);
 
-            await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes { AccessTokenValidForNumberMinutes = 45 }));
+            await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes { AccessTokenValidForNumberMinutes = 20 }));
 
-            _stored!.TokenLifetimes!.AccessTokenValidForNumberMinutes.Should().Be(45);
+            _stored!.TokenLifetimes!.AccessTokenValidForNumberMinutes.Should().Be(20);
             _stored.TokenLifetimes.RefreshTokenValidForNumberMinutes.Should().BeNull();
             _stored.TokenLifetimes.AbsoluteRefreshTokenValidForNumberMinutes.Should().BeNull();
         }
@@ -273,6 +273,70 @@ namespace XUnitTest.Auth.Shared
             var result = await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes { RefreshTokenValidForNumberMinutes = 600 }));
 
             result.IsSuccess.Should().BeTrue();
+        }
+
+        /// <summary>
+        /// The project here is access 7, refresh 30, maximum 10080. An empty client field uses the project value, and
+        /// the error is on the field the client can correct.
+        /// </summary>
+        [Theory]
+        [InlineData(600, null, null, "AccessTokenValidForNumberMinutes", "Refresh token lifetime (30 minutes) must be at least the access token lifetime (600 minutes).")]
+        [InlineData(null, 1, null, "RefreshTokenValidForNumberMinutes", "Refresh token lifetime (1 minutes) must be at least the access token lifetime (7 minutes).")]
+        [InlineData(600, 30, 60, "RefreshTokenValidForNumberMinutes", "Refresh token lifetime (30 minutes) must be at least the access token lifetime (600 minutes).")]
+        [InlineData(null, 30, 10, "AbsoluteRefreshTokenValidForNumberMinutes", "Maximum refresh token lifetime (10 minutes) must be at least the refresh token lifetime (30 minutes).")]
+        [InlineData(null, null, 10, "AbsoluteRefreshTokenValidForNumberMinutes", "Maximum refresh token lifetime (10 minutes) must be at least the refresh token lifetime (30 minutes).")]
+        [InlineData(null, 20000, null, "RefreshTokenValidForNumberMinutes", "Maximum refresh token lifetime (10080 minutes) must be at least the refresh token lifetime (20000 minutes).")]
+        public async Task Save_LifetimesOutOfOrder_AreRejected_WithBothNumbers_WritesNothing(int? access, int? refresh, int? maximum, string field, string message)
+        {
+            ExistingClient();
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(Project());
+
+            var result = await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes
+            {
+                AccessTokenValidForNumberMinutes = access,
+                RefreshTokenValidForNumberMinutes = refresh,
+                AbsoluteRefreshTokenValidForNumberMinutes = maximum
+            }));
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().Equal(new Dictionary<string, string> { ["TokenLifetimes." + field] = message });
+            _repo.Verify(r => r.SaveOidcClientRegistrationAsync(It.IsAny<OidcClientRegistration>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(30, null, null)]
+        [InlineData(null, 7, null)]
+        [InlineData(null, null, 30)]
+        [InlineData(60, 60, 60)]
+        [InlineData(600, 600, null)]
+        public async Task Save_LifetimesInOrder_EqualIncluded_AreAccepted(int? access, int? refresh, int? maximum)
+        {
+            ExistingClient();
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(Project());
+
+            (await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes
+            {
+                AccessTokenValidForNumberMinutes = access,
+                RefreshTokenValidForNumberMinutes = refresh,
+                AbsoluteRefreshTokenValidForNumberMinutes = maximum
+            }))).IsSuccess.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task Save_OldBadLifetimes_BlockNoOtherEdit_AndCanBeCleared()
+        {
+            var bad = new OidcClientTokenLifetimes { AccessTokenValidForNumberMinutes = 600, RefreshTokenValidForNumberMinutes = 30 };
+            ExistingClient(lifetimes: bad);
+            _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration
+            {
+                AccessTokenValidForNumberMinutes = 600, RefreshTokenValidForNumberMinutes = 30, AbsoluteRefreshTokenValidForNumberMinutes = 10
+            });
+
+            (await DomainService().SaveOIDCClientAsync(SaveRequest(null))).IsSuccess.Should().BeTrue();
+            _stored!.TokenLifetimes.Should().BeEquivalentTo(bad);
+
+            (await DomainService().SaveOIDCClientAsync(SaveRequest(new OidcClientTokenLifetimes()))).IsSuccess.Should().BeTrue();
+            _stored!.TokenLifetimes.Should().BeNull();
         }
 
         [Fact]

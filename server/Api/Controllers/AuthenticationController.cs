@@ -6,6 +6,7 @@ using Authentication.DomainService.OAuth.RequestModel;
 using Authentication.DomainService.Services;
 using Authentication.DomainService.Shared.RequestModel;
 using Authentication.DomainService.Shared.ResponseModel;
+using Authentication.DomainService.Shared.Services;
 using Iam.DomainService.Utilities;
 using Blocks.Genesis;
 using Iam.DomainService.Accounts;
@@ -631,9 +632,12 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
 
     [HttpPost("config")]
     [ProtectedEndPoint("blocks-iam::auth::mutate-identity-config")]
-    public async Task<BaseResponse> UpdateAuthenticationConfiguration([FromBody] UpdateAuthenticationConfigurationRequest configuration)
+    public async Task<ActionResult<BaseResponse>> UpdateAuthenticationConfiguration([FromBody] UpdateAuthenticationConfigurationRequest configuration)
     {
-        return await _configurationService.UpdateAuthenticationConfigAsync(configuration);
+        var result = await _configurationService.UpdateAuthenticationConfigAsync(configuration);
+
+        // The other failures keep answering 200 with isSuccess false, which existing callers read.
+        return TokenLifetimeOrder.IsProjectLifetimeError(result.Errors) ? BadRequest(result) : result;
     }
 
     #region Client Credential Management

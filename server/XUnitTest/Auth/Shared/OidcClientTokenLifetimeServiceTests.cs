@@ -284,13 +284,7 @@ namespace XUnitTest.Auth.Shared
         }
 
         [Fact]
-        public void Validate_AbsoluteBelowSliding_IsRejectedOnAbsolute()
-        {
-            var result = _validator.TestValidate(WithLifetimes(sliding: 600, absolute: 599));
-
-            result.ShouldHaveValidationErrorFor("TokenLifetimes.AbsoluteRefreshTokenValidForNumberMinutes")
-                .WithErrorMessage(SaveOIDCClientRequestValidator.AbsoluteBelowSlidingMessage);
-            result.Errors.Should().ContainSingle();
-        }
+        public void Validate_TheOrder_IsLeftToTheDomainService_WhichKnowsTheProjectValues() =>
+            _validator.TestValidate(WithLifetimes(sliding: 600, absolute: 599)).IsValid.Should().BeTrue();
     }
 }

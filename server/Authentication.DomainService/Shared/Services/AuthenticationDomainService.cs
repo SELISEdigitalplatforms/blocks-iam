@@ -403,49 +403,20 @@ namespace Authentication.DomainService.Services
         }
 
         /// <summary>
-        /// When only one refresh lifetime is set, the other comes from the project; the pair must still
-        /// satisfy maximum >= idle. Both-set and range rules live in the request validator.
+        /// The errors when the client's lifetimes, with the project's for the empty fields, are out of order; null
+        /// when they are fine. Lifetimes that were not sent, or that clear the client's own ones, are not checked:
+        /// the client saves no lifetime then. The range rules live in the request validator.
         /// </summary>
         private async Task<Dictionary<string, string>?> ValidateTokenLifetimesAgainstProjectAsync(OidcClientTokenLifetimes? lifetimes)
         {
-            if (lifetimes == null)
-            {
-                return null;
-            }
-
-            var hasSliding = lifetimes.RefreshTokenValidForNumberMinutes.HasValue;
-            var hasAbsolute = lifetimes.AbsoluteRefreshTokenValidForNumberMinutes.HasValue;
-            if (hasSliding == hasAbsolute)
+            if (lifetimes == null || !lifetimes.HasAnyValue())
             {
                 return null;
             }
 
             var project = await _authenticationRepository.GetAuthenticationConfigurationAsync();
-            var (projectSliding, projectAbsolute) = RefreshTokenLifetimeResolver.Resolve(project);
-
-            if (hasSliding && lifetimes.RefreshTokenValidForNumberMinutes!.Value > projectAbsolute)
-            {
-                return new Dictionary<string, string>
-                {
-                    {
-                        $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.{nameof(OidcClientTokenLifetimes.RefreshTokenValidForNumberMinutes)}",
-                        $"Refresh token idle lifetime must not exceed the project's maximum refresh token lifetime ({projectAbsolute} minutes)."
-                    }
-                };
-            }
-
-            if (hasAbsolute && lifetimes.AbsoluteRefreshTokenValidForNumberMinutes!.Value < projectSliding)
-            {
-                return new Dictionary<string, string>
-                {
-                    {
-                        $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.{nameof(OidcClientTokenLifetimes.AbsoluteRefreshTokenValidForNumberMinutes)}",
-                        $"Refresh token maximum lifetime must be at least the project's refresh token idle lifetime ({projectSliding} minutes)."
-                    }
-                };
-            }
-
-            return null;
+            var errors = TokenLifetimeOrder.ValidateClient(lifetimes, project, $"{nameof(SaveOIDCClientRequest.TokenLifetimes)}.");
+            return errors.Count > 0 ? errors : null;
         }
 
         /// <summary>
