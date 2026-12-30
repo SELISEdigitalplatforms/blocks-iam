@@ -245,13 +245,6 @@ namespace XUnitTest.IamTests.Resources
         }
 
         [Fact]
-        public async Task GetRolesBySlugAndOrgAsync_ReturnsList()
-        {
-            Register(new[] { RoleE("r1"), RoleE("r2") });
-            (await Sut().GetRolesBySlugAndOrgAsync(new List<string> { "a" }, "org1")).Should().HaveCount(2);
-        }
-
-        [Fact]
         public async Task InsertRolesAsync_ReturnsTrue()
         {
             var col = Register<Role>();

@@ -10,6 +10,7 @@ using Iam.DomainService.Utilities;
 using Blocks.Genesis;
 using Iam.DomainService.Accounts;
 using Iam.DomainService.AccessGrant;
+using Iam.DomainService.GrantExistence;
 using Authentication.DomainService.SignupLinks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -649,7 +650,8 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
         var result = await _authenticationDomainService.SaveClientCredentialAsync(request);
 
         // The other failures keep answering 200 with isSuccess false, which existing callers read.
-        if (result.Errors?.ContainsKey(AuthenticationDomainService.ErrorImmutableField) == true)
+        if (result.Errors?.ContainsKey(AuthenticationDomainService.ErrorImmutableField) == true
+            || GrantExistenceErrors.IsUnknownGrant(result.Errors))
         {
             return BadRequest(result);
         }

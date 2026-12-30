@@ -3,6 +3,7 @@ using Blocks.Genesis;
 using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Dtos;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Notifications;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
@@ -15,8 +16,14 @@ namespace Iam.DomainService.Batch
     /// <summary>The user, organization and activity stores the batch reads and writes; one dependency for the service.</summary>
     public sealed class BatchUserStores
     {
-        public BatchUserStores(IUserRepository users, IResourceRepository resources, IUserActivityRepository activities, IEmailSignupPolicy emailPolicy)
+        public BatchUserStores(
+            IUserRepository users,
+            IResourceRepository resources,
+            IUserActivityRepository activities,
+            IEmailSignupPolicy emailPolicy,
+            IGrantExistenceCheck grantExistence)
         {
+            GrantExistence = grantExistence;
             Users = users;
             Resources = resources;
             Activities = activities;
@@ -29,6 +36,9 @@ namespace Iam.DomainService.Batch
 
         /// <summary>The email check for the job's new users (one call per job, not per item).</summary>
         public IEmailSignupPolicy EmailPolicy { get; }
+
+        /// <summary>Whether the job's roles and permissions exist (one read per organization, not per item).</summary>
+        public IGrantExistenceCheck GrantExistence { get; }
     }
 
     public interface IBatchUserService
@@ -78,6 +88,7 @@ namespace Iam.DomainService.Batch
         private readonly IResourceRepository _resources;
         private readonly IUserActivityRepository _activities;
         private readonly IEmailSignupPolicy _emailPolicy;
+        private readonly IGrantExistenceCheck _grantExistence;
         private readonly IAccessGrantService _accessGrant;
         private readonly IUserManagementMutationService _userMutations;
         private readonly IMessageClient _messageClient;
@@ -100,6 +111,7 @@ namespace Iam.DomainService.Batch
             _resources = stores.Resources;
             _activities = stores.Activities;
             _emailPolicy = stores.EmailPolicy;
+            _grantExistence = stores.GrantExistence;
             _accessGrant = accessGrant;
             _userMutations = userMutations;
             _messageClient = messageClient;
@@ -430,8 +442,8 @@ namespace Iam.DomainService.Batch
         }
 
         /// <summary>
-        /// The bulk reads of §6.5 step 4: users with one query, organizations with one query, roles with one
-        /// query per distinct organization, and the submitter's scope.
+        /// The bulk reads of §6.5 step 4: users with one query, organizations with one query, roles and
+        /// permissions with one query each per distinct organization, and the submitter's scope.
         /// </summary>
         private async Task<BatchPreload> PreloadAsync(BatchJob job, List<BatchJobItem> items)
         {
@@ -454,7 +466,8 @@ namespace Iam.DomainService.Batch
                 .GroupBy(o => o.ItemId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            var liveRoles = await LoadLiveRolesAsync(memberships, multiOrg, organizationsById);
+            var existingRoles = await LoadExistingGrantsAsync(GrantKind.Role, memberships, m => m.Roles, multiOrg, organizationsById).ConfigureAwait(false);
+            var existingPermissions = await LoadExistingGrantsAsync(GrantKind.Permission, memberships, m => m.Permissions, multiOrg, organizationsById).ConfigureAwait(false);
 
             var users = await _users.GetUsersByEmailsAsync(items.Select(i => i.Data.Email ?? string.Empty).ToList());
             var usersByEmail = users
@@ -473,38 +486,40 @@ namespace Iam.DomainService.Batch
             return new BatchPreload(
                 multiOrg,
                 organizationsById,
-                liveRoles,
+                existingRoles,
+                existingPermissions,
                 usersByEmail,
                 await BuildCallerAsync(job),
                 LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()),
                 emailDecisions);
         }
 
-        private async Task<Dictionary<string, IReadOnlySet<string>>> LoadLiveRolesAsync(
-            List<BatchMembership> memberships, bool multiOrg, Dictionary<string, Organization> organizations)
+        /// <summary>Of the roles or permissions the memberships name, those that exist, per organization.</summary>
+        private async Task<Dictionary<string, IReadOnlySet<string>>> LoadExistingGrantsAsync(
+            GrantKind kind,
+            List<BatchMembership> memberships,
+            Func<BatchMembership, List<string>?> valuesOf,
+            bool multiOrg,
+            Dictionary<string, Organization> organizations)
         {
-            var slugsByOrganization = memberships
-                .Where(m => m.Roles is { Count: > 0 })
-                .Select(m => (OrganizationId: ResolveOrganizationForRoles(m.OrganizationId, multiOrg, organizations), m.Roles!))
+            var valuesByOrganization = memberships
+                .Where(m => valuesOf(m) is { Count: > 0 })
+                .Select(m => (OrganizationId: ResolveOrganizationForGrants(m.OrganizationId, multiOrg, organizations), Values: valuesOf(m)!))
                 .Where(x => x.OrganizationId is not null)
-                .GroupBy(x => x.OrganizationId!, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.SelectMany(x => x.Item2).Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+                .GroupBy(x => x.OrganizationId!, StringComparer.Ordinal);
 
-            var liveRoles = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
-            foreach (var (organizationId, slugs) in slugsByOrganization)
+            var existing = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+            foreach (var group in valuesByOrganization)
             {
-                var roles = await _resources.GetRolesBySlugAndOrgAsync(slugs, organizationId);
-                liveRoles[organizationId] = roles
-                    .Where(r => !r.IsArchived && !string.IsNullOrWhiteSpace(r.Slug))
-                    .Select(r => r.Slug)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                existing[group.Key] = await _grantExistence.GetExistingAsync(
+                    kind, group.SelectMany(x => x.Values), GrantLookup.InOrganization(group.Key)).ConfigureAwait(false);
             }
 
-            return liveRoles;
+            return existing;
         }
 
-        /// <summary>The organization whose roles a membership needs, or null when the membership will fail anyway.</summary>
-        private static string? ResolveOrganizationForRoles(string? organizationId, bool multiOrg, Dictionary<string, Organization> organizations)
+        /// <summary>The organization whose roles and permissions a membership needs, or null when the membership will fail anyway.</summary>
+        private static string? ResolveOrganizationForGrants(string? organizationId, bool multiOrg, Dictionary<string, Organization> organizations)
         {
             var isDefault = string.IsNullOrWhiteSpace(organizationId) || organizationId == IdpConstants.DefaultOrganizationId;
             if (!multiOrg)

@@ -1,3 +1,4 @@
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Notifications;
 using Blocks.Genesis;
 using Authentication.DomainService.Utilities;
@@ -46,6 +47,7 @@ namespace Authentication.DomainService.Services
         private readonly IOidcClientSecretResolver _oidcSecretResolver;
         private readonly ILogger<AuthenticationDomainService>? _logger;
         private readonly IBuiltInNotificationSender? _notificationSender;
+        private readonly IGrantExistenceCheck? _grantExistence;
 
         private const string Origin_Header_Name = "Origin";
         private const string Referer_Header_Name = "Referer";
@@ -59,8 +61,10 @@ namespace Authentication.DomainService.Services
                                            IClientCredentialSecretResolver clientSecretResolver,
                                            IOidcClientSecretResolver oidcSecretResolver,
                                            ILogger<AuthenticationDomainService>? logger = null,
-                                           IBuiltInNotificationSender? notificationSender = null)
+                                           IBuiltInNotificationSender? notificationSender = null,
+                                           IGrantExistenceCheck? grantExistence = null)
         {
+            _grantExistence = grantExistence;
             _notificationSender = notificationSender;
             _messageClient = messageClient;
             _authenticationRepository = authenticationRepository;
@@ -821,6 +825,10 @@ namespace Authentication.DomainService.Services
                     && !string.Equals(requestedOrganizationId, existing.OrganizationId?.Trim(), StringComparison.Ordinal))
                     return ClientCredentialSaveFailure(ErrorImmutableField, "OrganizationId of an existing client credential cannot be changed. Create a new client credential.");
 
+                var unknownNewGrants = await CheckCredentialGrantsExistAsync(existing.OrganizationId, roles, permissions, existing).ConfigureAwait(false);
+                if (unknownNewGrants != null)
+                    return unknownNewGrants;
+
                 existing.Name = request.Name;
                 existing.IsActive = request.IsActive;
                 existing.AccessTokenValidForNumberMinutes = request.AccessTokenValidForNumberMinutes;
@@ -879,6 +887,10 @@ namespace Authentication.DomainService.Services
                     Errors = organizationError.Errors
                 };
 
+            var unknownGrants = await CheckCredentialGrantsExistAsync(organizationId, roles, permissions, existing: null).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
+
             var clientSecret = ClientSecretGenerator.Generate();
             var clientCredential = new ClientCredential
             {
@@ -936,6 +948,20 @@ namespace Authentication.DomainService.Services
                 ItemId = clientCredential.ItemId,
                 ClientSecret = createResult.IsSuccess ? clientSecret : null
             };
+        }
+
+        /// <summary>
+        /// The failure to return when a role or permission the credential does not have yet does not exist in its
+        /// organization; null when all do. The controller has run the access grant check before this.
+        /// </summary>
+        private async Task<SaveClientCredentialResponse?> CheckCredentialGrantsExistAsync(
+            string? organizationId, List<string> roles, List<string> permissions, ClientCredential? existing)
+        {
+            var errors = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InOrganization(organizationId?.Trim()),
+                GrantField.Roles(nameof(SaveClientCredentialRequest.Roles), roles, existing?.Roles),
+                GrantField.Permissions(nameof(SaveClientCredentialRequest.Permissions), permissions, existing?.Permissions)).ConfigureAwait(false);
+            return errors is null ? null : new SaveClientCredentialResponse { IsSuccess = false, Errors = errors };
         }
 
         public async Task<RotateClientCredentialSecretResponse> RotateClientCredentialSecretAsync(string itemId)
@@ -1350,6 +1376,10 @@ namespace Authentication.DomainService.Services
             if (existingByClientId != null)
                 return DuplicateClientId(clientId);
 
+            var unknownGrants = await CheckInitialGrantsExistAsync(request.InitialRoles, request.InitialPermissions, existing: null).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
+
             var blocksContext = BlocksContext.GetContext();
             var now = DateTime.UtcNow;
             var grantTypes = (request.GrantTypes is { Count: > 0 } ? request.GrantTypes : new List<string> { "authorization_code", "refresh_token" })
@@ -1443,6 +1473,19 @@ namespace Authentication.DomainService.Services
             await WriteDomainsAfterCreateAsync(provider.ItemId, request.Domains);
 
             return new BaseResponse { IsSuccess = true };
+        }
+
+        /// <summary>
+        /// The failure to return when a role or permission the provider does not give yet exists in no organization
+        /// of the project; null when all do. Any organization, because a sign-in can place the user in any one.
+        /// </summary>
+        private async Task<BaseResponse?> CheckInitialGrantsExistAsync(List<string>? roles, List<string>? permissions, IdentityProvider? existing)
+        {
+            var errors = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.AnywhereInProject,
+                GrantField.Roles(nameof(IdentityProvider.InitialRoles), roles, existing?.InitialRoles),
+                GrantField.Permissions(nameof(IdentityProvider.InitialPermissions), permissions, existing?.InitialPermissions)).ConfigureAwait(false);
+            return errors is null ? null : new BaseResponse { IsSuccess = false, Errors = errors };
         }
 
         /// <summary>
@@ -1817,6 +1860,11 @@ namespace Authentication.DomainService.Services
                     };
                 }
             }
+
+            // Before the first write.
+            var unknownGrants = await CheckInitialGrantsExistAsync(request.InitialRoles, request.InitialPermissions, existing).ConfigureAwait(false);
+            if (unknownGrants != null)
+                return unknownGrants;
 
             // Supplied secrets are rotated or stored in Blocks Secrets; an empty one changes nothing.
             var secretWrite = await WriteSuppliedSecretsAsync(existing, request);

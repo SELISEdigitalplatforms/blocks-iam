@@ -10,6 +10,7 @@ using Iam.DomainService.Utilities;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Notifications;
 using Iam.DomainService.Entities;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
 using Iam.DomainService.Shared.Entities;
@@ -73,6 +74,7 @@ namespace Iam.DomainService.Accounts
         private readonly IUserSessionTerminator? _userSessionTerminator;
         private readonly IFailedLoginTracker? _failedLoginTracker;
         private readonly IAccessGrantService? _accessGrant;
+        private readonly IGrantExistenceCheck? _grantExistence;
         private readonly IValidator<SignupOrganizationInfo>? _signupOrganizationValidator;
         private readonly IOrganizationNameResolver? _organizationNameResolver;
         private readonly IConfiguration? _configuration;
@@ -112,8 +114,10 @@ namespace Iam.DomainService.Accounts
             IBuiltInNotificationSender? notificationSender = null,
             IActionPublisher? actionPublisher = null,
             IAccountLockNoticeLimiter? lockNoticeLimiter = null,
-            IRequestClientInfoProvider? requestClientInfo = null)
+            IRequestClientInfoProvider? requestClientInfo = null,
+            IGrantExistenceCheck? grantExistence = null)
         {
+            _grantExistence = grantExistence;
             _actionPublisher = actionPublisher;
             _lockNoticeLimiter = lockNoticeLimiter ?? new AccountLockNoticeLimiter(cacheClient, null);
             _requestClientInfo = requestClientInfo;
@@ -1600,6 +1604,16 @@ namespace Iam.DomainService.Accounts
                     IsSuccess = false,
                     Errors = new Dictionary<string, string> { { "sign_up_setting_exist", "SignUpSetting already exist" } }
                 };
+            }
+
+            // Any organization: a sign-up can place the new user in any one of them.
+            var unknownGrants = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.AnywhereInProject,
+                GrantField.Roles(nameof(request.DefaultRolesForNewUserOnSignUp), request.DefaultRolesForNewUserOnSignUp, settings.DefaultRolesForNewUserOnSignUp),
+                GrantField.Permissions(nameof(request.DefaultPermissionsForNewUserOnSignUp), request.DefaultPermissionsForNewUserOnSignUp, settings.DefaultPermissionsForNewUserOnSignUp)).ConfigureAwait(false);
+            if (unknownGrants != null)
+            {
+                return new SaveSignUpSettingResponse { IsSuccess = false, Errors = unknownGrants };
             }
 
             settings.IsEmailPasswordSignUpEnabled = request.IsEmailPasswordSignUpEnabled;

@@ -57,7 +57,7 @@ namespace XUnitTest.ApiTests
             _userMutation.Setup(s => s.UpdateUserAsync(It.IsAny<UpdateUserRequest>())).ReturnsAsync(Refused());
             _userMutation.Setup(s => s.DeactivateUserAsync(It.IsAny<DeactivateUserRequest>())).ReturnsAsync(Refused());
             _userMutation.Setup(s => s.ActivateUserAsync(It.IsAny<ActivateUserByAdminRequest>())).ReturnsAsync(Refused());
-            _userMutation.Setup(s => s.UpdateUserAccessControlAsync(It.IsAny<UpdateUserAccessControlRequest>())).ReturnsAsync(Refused());
+            _userMutation.Setup(s => s.UpdateUserAccessControlByAdminAsync(It.IsAny<UpdateUserAccessControlRequest>())).ReturnsAsync(Refused());
             _userMutation.Setup(s => s.RevokeUserAccessControlAsync(It.IsAny<RevokeUserAccessControlRequest>())).ReturnsAsync(Refused());
             _userMutation.Setup(s => s.UpdateMyAccountAsync(It.IsAny<UpdateMyAccountRequest>())).ReturnsAsync(Refused());
             var controller = CreateController();

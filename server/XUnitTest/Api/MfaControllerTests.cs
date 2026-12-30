@@ -5,6 +5,7 @@ using Blocks.Genesis;
 using FluentAssertions;
 using FluentValidation;
 using Iam.DomainService.Entities;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -17,6 +18,7 @@ using Mfa.DomainService.TOTP;
 using Moq;
 using Blocks.Genesis.Entities.Iam;
 using MfaConfiguration = Mfa.DomainService.Configuration.Configuration;
+using XUnitTest.TestDoubles;
 using UserActivityEvent = Iam.DomainService.Dtos.UserActivityEvent;
 
 namespace XUnitTest.ApiTests
@@ -80,7 +82,7 @@ namespace XUnitTest.ApiTests
                 new Mock<ITotpSecretResolver>().Object);
         }
 
-        private MfaController CreateController()
+        private MfaController CreateController(IGrantExistenceCheck? grantExistence = null)
         {
             var controller = new MfaController(
                 _mfaManagement.Object,
@@ -90,7 +92,8 @@ namespace XUnitTest.ApiTests
                 BuildTotpService(),
                 _dispatcher.Object,
                 _mfaDisable.Object,
-                new MfaAttemptGate(_authRepo.Object));
+                new MfaAttemptGate(_authRepo.Object),
+                grantExistence);
             controller.ControllerContext = new ControllerContext
             {
                 HttpContext = new DefaultHttpContext()
@@ -156,6 +159,38 @@ namespace XUnitTest.ApiTests
             saved.BackupCodesCount.Should().Be(8);
             _mfaConfig.Verify(c => c.SaveAsync(It.IsAny<MfaConfiguration>()), Times.Once);
             _audit.Verify(a => a.WriteAsync(It.IsAny<MfaAuditEvent>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Theory]
+        [InlineData("ghost")]
+        [InlineData("archived")]
+        public async Task UpdatePolicy_UnknownRole_Is400_AndNothingIsSaved(string role)
+        {
+            _mfaConfig.Setup(c => c.GetAsync()).ReturnsAsync(new MfaConfiguration());
+            var controller = CreateController(new GrantExistenceCheck(InMemoryGrantExistenceRepository.Standard("org-acme")));
+
+            var result = await controller.UpdateMfaConfig(
+                new UpdateMfaPolicyRequest { MfaRequiredRoles = ["known", role], MfaExemptRoles = [role] }, CancellationToken.None);
+
+            var body = result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeOfType<BaseResponse>().Subject;
+            body.IsSuccess.Should().BeFalse();
+            body.Errors.Should().Equal(new Dictionary<string, string>
+            {
+                ["MfaRequiredRoles"] = "Unknown role: " + role, ["MfaExemptRoles"] = "Unknown role: " + role
+            });
+            _mfaConfig.Verify(c => c.SaveAsync(It.IsAny<MfaConfiguration>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task UpdatePolicy_OldBadRole_DoesNotBlockAnEdit_AndCanBeRemoved()
+        {
+            _mfaConfig.Setup(c => c.GetAsync()).ReturnsAsync(() => new MfaConfiguration { MfaRequiredRoles = ["ghost"], MfaExemptRoles = ["ghost"] });
+            var controller = CreateController(new GrantExistenceCheck(InMemoryGrantExistenceRepository.Standard("org-acme")));
+
+            (await controller.UpdateMfaConfig(new UpdateMfaPolicyRequest { EnableMfa = true, MfaRequiredRoles = ["ghost", "known", "elsewhere"] }, CancellationToken.None))
+                .Should().BeOfType<OkObjectResult>();
+            (await controller.UpdateMfaConfig(new UpdateMfaPolicyRequest { MfaRequiredRoles = [], MfaExemptRoles = ["known"] }, CancellationToken.None))
+                .Should().BeOfType<OkObjectResult>();
         }
 
         // ---------- SetupTotp ----------

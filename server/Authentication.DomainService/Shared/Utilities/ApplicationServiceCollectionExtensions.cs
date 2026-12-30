@@ -22,6 +22,7 @@ using Iam.DomainService.Activity.Services;
 using Iam.DomainService.Configurations;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Batch;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Resources.TenantPropagation;
 using Iam.DomainService.Services;
@@ -247,6 +248,7 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<IBatchMailTemplateRepository, BatchMailTemplateRepository>();
             serviceCollection.AddSingleton<IBatchMailService, BatchMailService>();
             serviceCollection.AddAccessGrant();
+            serviceCollection.AddGrantExistenceCheck();
             serviceCollection.AddEmailSignupPolicy();
             serviceCollection.AddSingleton<IClientCredentialGrantGuard, ClientCredentialGrantGuard>();
             serviceCollection.AddSingleton<IIamConfigurationRepository, IamConfigurationRepository>();

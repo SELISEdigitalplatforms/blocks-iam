@@ -5,6 +5,7 @@ using Blocks.Genesis;
 using Iam.DomainService.Accounts;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Entities;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Resources.RequestModel;
 using Iam.DomainService.Resources.ResponseModel;
@@ -289,7 +290,7 @@ namespace Api.Controllers
         [ProtectedEndPoint(UserPermissions.ManageUserRoles)]
         public async Task<IActionResult> UpdateUserAccessControl(UpdateUserAccessControlRequest command)
         {
-            var result = await _userManagementMutationService.UpdateUserAccessControlAsync(command);
+            var result = await _userManagementMutationService.UpdateUserAccessControlByAdminAsync(command);
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
@@ -439,14 +440,18 @@ namespace Api.Controllers
                 return GrantNotAllowed(result);
             }
 
-            return result;
+            // The other failures keep answering 200 with isSuccess false, which existing callers read.
+            return GrantExistenceErrors.IsUnknownGrant(result.Errors) ? BadRequest(result) : result;
         }
 
         [HttpPost("organizations/{id}")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-organizations")]
-        public async Task<BaseResponse> UpdateOrganization([FromRoute] string id, [FromBody] SaveOrganizationRequest request)
+        public async Task<ActionResult<BaseResponse>> UpdateOrganization([FromRoute] string id, [FromBody] SaveOrganizationRequest request)
         {
-            return await _resourceMutationService.UpdateOrganizationAsync(id, request);
+            var result = await _resourceMutationService.UpdateOrganizationAsync(id, request);
+
+            // The other failures keep answering 200 with isSuccess false, which existing callers read.
+            return GrantExistenceErrors.IsUnknownGrant(result.Errors) ? BadRequest(result) : result;
         }
 
         [HttpGet("organizations")]
@@ -541,7 +546,8 @@ namespace Api.Controllers
                 return GrantNotAllowed(result);
             }
 
-            return result;
+            // The other failures keep answering 200 with isSuccess false, which existing callers read.
+            return GrantExistenceErrors.IsUnknownGrant(result.Errors) ? BadRequest(result) : result;
         }
 
         [HttpGet("signup-settings")]

@@ -59,7 +59,6 @@ namespace Iam.DomainService.Resources
         Task SaveOrganizationConfig(IamTenantConfiguration tenantConfiguration);
         Task<List<PermissionGroupBySeverityResponse>> GetPermissionsGroupBySeverityAsync(string? organizationId = null);
         Task<IamTenantConfiguration> GetTenantConfigurationAsync();
-        Task<List<Role>> GetRolesBySlugAndOrgAsync(List<string> slugs, string organizationId);
         Task<bool> InsertRolesAsync(List<Role> roles);
         Task<bool> UpdateAllSamePermissionAsync(Permission permission);
         Task<List<Permission>> GetPermissionsByOrgAsync(string organizationId, int? pageNumber = null, int? pageSize = null);

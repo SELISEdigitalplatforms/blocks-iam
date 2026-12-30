@@ -4,6 +4,7 @@ using FluentValidation;
 using Iam.DomainService.Batch;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Notifications;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
@@ -16,6 +17,7 @@ using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Moq;
+using XUnitTest.TestDoubles;
 using XUnitTest.TestSupport;
 using XUnitTest.IamTests.Users;
 
@@ -222,7 +224,9 @@ namespace XUnitTest.IamTests.Batch
 
         public List<User> StoredUsers { get; } = [];
         public Dictionary<string, Organization> Organizations { get; } = new(StringComparer.Ordinal);
-        public List<Role> Roles { get; } = [];
+        /// <summary>The roles and permissions that exist, and every read of them.</summary>
+        public InMemoryGrantExistenceRepository Grants { get; } = new();
+        public List<Role> Roles => Grants.Roles;
         public bool MultiOrg { get; set; } = true;
 
         public List<(List<User> Inserts, List<UserBulkUpdate> Updates)> BulkWrites { get; } = [];
@@ -237,8 +241,6 @@ namespace XUnitTest.IamTests.Batch
                 .ReturnsAsync(() => new IamTenantConfiguration { IsMultiOrgEnabled = MultiOrg });
             Resources.Setup(r => r.GetOrganizationsByIdsAsync(It.IsAny<List<string>>()))
                 .ReturnsAsync((List<string> ids) => ids.Where(Organizations.ContainsKey).Select(id => Organizations[id]).ToList());
-            Resources.Setup(r => r.GetRolesBySlugAndOrgAsync(It.IsAny<List<string>>(), It.IsAny<string>()))
-                .ReturnsAsync((List<string> slugs, string org) => Roles.Where(r => r.OrganizationId == org && slugs.Contains(r.Slug)).ToList());
 
             Users.Setup(u => u.GetUsersByEmailsAsync(It.IsAny<IReadOnlyCollection<string>>()))
                 .ReturnsAsync((IReadOnlyCollection<string> emails) => StoredUsers.Where(u => emails.Contains(u.Email)).ToList());
@@ -301,7 +303,7 @@ namespace XUnitTest.IamTests.Batch
         public int Delays { get; private set; }
 
         public BatchUserService Service() =>
-            new(Jobs, new BatchUserStores(Users.Object, Resources.Object, Activities.Object, EmailPolicy.Object), Kit.Service(), Mutations.Object, Messages.Object, Logger, Notifications.Object)
+            new(Jobs, new BatchUserStores(Users.Object, Resources.Object, Activities.Object, EmailPolicy.Object, new GrantExistenceCheck(Grants)), Kit.Service(), Mutations.Object, Messages.Object, Logger, Notifications.Object)
             {
                 UtcNow = () => Now,
                 Delay = interval =>

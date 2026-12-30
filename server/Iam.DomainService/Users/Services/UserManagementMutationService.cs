@@ -7,6 +7,7 @@ using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Dtos;
 using Iam.DomainService.Entities;
 using Iam.DomainService.Enums;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Resources;
 using Iam.DomainService.Services;
 using Iam.DomainService.Shared.Dtos;
@@ -53,6 +54,7 @@ namespace Iam.DomainService.Users
         private readonly IAccessGrantService? _accessGrant;
         private readonly IActionPublisher? _actionPublisher;
         private readonly IEmailSignupPolicy? _emailPolicy;
+        private readonly IGrantExistenceCheck? _grantExistence;
         public UserManagementMutationService(
             ILogger<UserManagementMutationService> logger,
             IValidator<CreateUserRequest> createValidator,
@@ -78,9 +80,13 @@ namespace Iam.DomainService.Users
             IActionPublisher? actionPublisher = null,
             // Trailing and optional like the dependencies above; DI always supplies it. Without it the
             // invite and SSO paths run no email rule (the validator paths still do).
-            IEmailSignupPolicy? emailPolicy = null
+            IEmailSignupPolicy? emailPolicy = null,
+            // Trailing and optional like the dependencies above; DI always supplies it. Without it the admin
+            // endpoints do not check that a role or permission exists.
+            IGrantExistenceCheck? grantExistence = null
         )
         {
+            _grantExistence = grantExistence;
             _actionPublisher = actionPublisher;
             _emailPolicy = emailPolicy;
             _logger = logger;
@@ -104,16 +110,16 @@ namespace Iam.DomainService.Users
         }
 
         public Task<BaseMutationResponse> CreateUserAsync(CreateUserRequest command) =>
-            CreateUserCoreAsync(command, refuseExistingMember: false);
+            CreateUserCoreAsync(command, byAdmin: false);
 
         public Task<BaseMutationResponse> CreateUserByAdminAsync(CreateUserRequest command) =>
-            CreateUserCoreAsync(command, refuseExistingMember: true);
+            CreateUserCoreAsync(command, byAdmin: true);
 
         /// <summary>The refusal users/create answers for an email that is already a member of the organization.</summary>
         public const string UserAlreadyMemberError = "user_already_member";
         public const string EmailNotAllowedError = "email_not_allowed";
 
-        private async Task<BaseMutationResponse> CreateUserCoreAsync(CreateUserRequest command, bool refuseExistingMember)
+        private async Task<BaseMutationResponse> CreateUserCoreAsync(CreateUserRequest command, bool byAdmin)
         {
             _logger.LogInformation("User creation start");
 
@@ -126,6 +132,9 @@ namespace Iam.DomainService.Users
                     Errors = validationResult.Errors.ToDictionary(x => x.PropertyName, x => x.ErrorMessage)
                 };
             }
+
+            // What the caller sent, before the organization's stored member defaults fill in for an empty list.
+            var (requestedRoles, requestedPermissions) = (command.Roles, command.Permissions);
 
             // Resolved before the existence check because both the caller guard and the merge below
             // need the normalized organization and its member defaults.
@@ -149,9 +158,10 @@ namespace Iam.DomainService.Users
             // Inviting someone who is already in the organization used to replace their roles there,
             // which made the invite permission a role-change permission. The admin endpoint refuses it;
             // gRPC, queue and signup callers keep the old behaviour.
-            if (refuseExistingMember)
+            User? existing = null;
+            if (byAdmin)
             {
-                var existing = await _userRepository.GetUserByEmailAsync(command.Email);
+                existing = await _userRepository.GetUserByEmailAsync(command.Email);
                 if (existing != null && IsOrganizationMember(existing, organizationId))
                 {
                     _logger.LogInformation(
@@ -173,6 +183,16 @@ namespace Iam.DomainService.Users
             if (!await AuthorizeCreateUserAsync(grantScope, command).ConfigureAwait(false))
             {
                 return GrantNotAllowed();
+            }
+
+            // The admin endpoint only: gRPC, queue and signup callers must not start failing on an unknown value.
+            if (byAdmin)
+            {
+                var unknownGrants = await CheckGrantsExistAsync(existing, organizationId, requestedRoles, requestedPermissions).ConfigureAwait(false);
+                if (unknownGrants != null)
+                {
+                    return new BaseMutationResponse { Errors = unknownGrants };
+                }
             }
 
             var (existingUser, addedToOrganization, removedAccess) = await TryGrantOrganizationToExistingUserAsync(
@@ -238,6 +258,18 @@ namespace Iam.DomainService.Users
                 ItemId = itemId
             };
         }
+
+        /// <summary>
+        /// The errors for the roles and permissions a request gives <paramref name="user"/> (null for a new account)
+        /// that do not exist in the organization; null when there are none. What the user already has there is
+        /// not checked. Runs after the access grant check.
+        /// </summary>
+        private Task<Dictionary<string, string>?> CheckGrantsExistAsync(
+            User? user, string organizationId, List<string>? roles, List<string>? permissions) =>
+            _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InOrganization(organizationId),
+                GrantField.Roles(nameof(CreateUserRequest.Roles), roles, user?.Roles?.GetValueOrDefault(organizationId)),
+                GrantField.Permissions(nameof(CreateUserRequest.Permissions), permissions, user?.Permissions?.GetValueOrDefault(organizationId)));
 
         public async Task<BaseMutationResponse> CreateSignupUserWithoutOrganizationAsync(CreateUserRequest command)
         {
@@ -1607,7 +1639,16 @@ namespace Iam.DomainService.Users
             return true;
         }
 
-        public async Task<BaseMutationResponse> UpdateUserAccessControlAsync(UpdateUserAccessControlRequest command)
+        public Task<BaseMutationResponse> UpdateUserAccessControlAsync(UpdateUserAccessControlRequest command) =>
+            UpdateUserAccessControlCoreAsync(command, byAdmin: false);
+
+        public Task<BaseMutationResponse> UpdateUserAccessControlByAdminAsync(UpdateUserAccessControlRequest command)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            return UpdateUserAccessControlCoreAsync(command, byAdmin: true);
+        }
+
+        private async Task<BaseMutationResponse> UpdateUserAccessControlCoreAsync(UpdateUserAccessControlRequest command, bool byAdmin)
         {
             _logger.LogInformation("Update User Access Control start");
 
@@ -1696,6 +1737,15 @@ namespace Iam.DomainService.Users
             if (!await AuthorizeAccessChangeAsync(grantScope, user, command.Roles, command.Permissions, emptyListClears).ConfigureAwait(false))
             {
                 return GrantNotAllowed();
+            }
+
+            if (byAdmin)
+            {
+                var unknownGrants = await CheckGrantsExistAsync(user, organizationId, command.Roles, command.Permissions).ConfigureAwait(false);
+                if (unknownGrants != null)
+                {
+                    return new BaseMutationResponse { Errors = unknownGrants };
+                }
             }
 
             var addedToOrganization = !IsOrganizationMember(user, organizationId);
@@ -2828,6 +2878,16 @@ namespace Iam.DomainService.Users
                 {
                     return (BulkError(nameof(command.OrganizationId), "Organization not found"), null);
                 }
+            }
+
+            // After the grant check above, so a caller it refuses learns nothing about which roles exist. Removing
+            // a role that is gone must keep working, so only the added ones are checked.
+            var unknownRoles = await _grantExistence.CheckIfWiredAsync(
+                GrantLookup.InOrganization(organizationId),
+                GrantField.Roles(nameof(command.AddRoles), addRoles)).ConfigureAwait(false);
+            if (unknownRoles is not null)
+            {
+                return (unknownRoles, null);
             }
 
             var plan = new BulkRoleChangePlan(

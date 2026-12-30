@@ -3,11 +3,12 @@ using FluentAssertions;
 using FluentValidation;
 using FluentValidation.Results;
 using Iam.DomainService.Entities;
-using Iam.DomainService.Resources;
+using Iam.DomainService.GrantExistence;
 using Iam.DomainService.Services;
 using Iam.DomainService.SignupLinks;
 using Moq;
 using Blocks.Genesis.Entities.Iam;
+using XUnitTest.TestDoubles;
 
 namespace XUnitTest.IamTests.SignupLinks;
 
@@ -15,7 +16,7 @@ public class SignupLinkConfigurationServiceTests : IDisposable
 {
     private readonly Mock<ISignupLinkConfigurationRepository> _repo = new();
     private readonly Mock<IOidcClientRegistrationLookup> _oidc = new();
-    private readonly Mock<IResourceRepository> _resources = new();
+    private readonly InMemoryGrantExistenceRepository _grants = new();
     private readonly Mock<IValidator<CreateSignupLinkConfigurationRequest>> _createValidator = new();
     private readonly Mock<IValidator<UpdateSignupLinkConfigurationRequest>> _updateValidator = new();
     private readonly Mock<IValidator<QuerySignupLinkConfigurationsRequest>> _queryValidator = new();
@@ -39,8 +40,7 @@ public class SignupLinkConfigurationServiceTests : IDisposable
                 ["https://construct.example.com/callback"],
                 true,
                 IdentityProvider: OidcIdentityProviderState.Active));
-        _resources.Setup(r => r.GetNonArchivedRolesBySlugAsync("site-manager"))
-            .ReturnsAsync([new Role { Slug = "site-manager", Name = "Site Manager" }]);
+        _grants.WithRole("site-manager");
         _repo.Setup(r => r.FindByNameAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()))
             .ReturnsAsync((SignupLinkConfiguration?)null);
         _repo.Setup(r => r.InsertAsync(It.IsAny<SignupLinkConfiguration>())).Returns(Task.CompletedTask);
@@ -63,7 +63,7 @@ public class SignupLinkConfigurationServiceTests : IDisposable
             originalTenantId: tenantId, impersonationSessionId: null, applicationDomain: "test"));
 
     private SignupLinkConfigurationService Sut() => new(
-        _repo.Object, _oidc.Object, _resources.Object,
+        _repo.Object, _oidc.Object, new GrantExistenceCheck(_grants),
         _createValidator.Object, _updateValidator.Object, _queryValidator.Object);
 
     private static CreateSignupLinkConfigurationRequest ValidCreate(Action<CreateSignupLinkConfigurationRequest>? tweak = null)
@@ -333,11 +333,68 @@ public class SignupLinkConfigurationServiceTests : IDisposable
     [Fact]
     public async Task C3_UnknownOrArchivedRole_Rejected()
     {
-        _resources.Setup(r => r.GetNonArchivedRolesBySlugAsync("missing-role")).ReturnsAsync([]);
         var result = await Sut().CreateAsync(ValidCreate(r => r.DefaultRoles = ["missing-role"]));
         result.IsSuccess.Should().BeFalse();
         result.Errors!["DefaultRoles"].Should().Be("Unknown role: missing-role");
         _repo.Verify(r => r.InsertAsync(It.IsAny<SignupLinkConfiguration>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("ghost")]
+    [InlineData("archived")]
+    public async Task UnknownRoleOrPermission_RejectedOnCreateAndPatch(string value)
+    {
+        _grants.WithRole("archived", archived: true).WithPermission("archived", archived: true);
+        var existing = StoredForPatch();
+
+        (await Sut().CreateAsync(ValidCreate(r => r.DefaultPermissions = [value]))).Errors!["DefaultPermissions"].Should().Be("Unknown permission: " + value);
+        (await Sut().UpdateAsync(existing.ItemId, new UpdateSignupLinkConfigurationRequest { DefaultRoles = [value] }))
+            .Errors!["DefaultRoles"].Should().Be("Unknown role: " + value);
+        (await Sut().UpdateAsync(existing.ItemId, new UpdateSignupLinkConfigurationRequest { DefaultPermissions = [value] }))
+            .Errors!["DefaultPermissions"].Should().Be("Unknown permission: " + value);
+
+        _repo.Verify(r => r.InsertAsync(It.IsAny<SignupLinkConfiguration>()), Times.Never);
+        _repo.Verify(r => r.ReplaceAsync(It.IsAny<SignupLinkConfiguration>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RoleAndPermissionOfAnyOrganization_AreSaved()
+    {
+        _grants.WithRole("elsewhere", "org-b").WithPermission("read", "org-b");
+
+        (await Sut().CreateAsync(ValidCreate(r =>
+        {
+            r.DefaultRoles = ["elsewhere"];
+            r.DefaultPermissions = ["read"];
+        }))).IsSuccess.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnOldBadValue_DoesNotBlockAPatch_AndCanBeRemoved()
+    {
+        var existing = StoredForPatch();
+        existing.DefaultRoles = ["ghost", "site-manager"];
+        existing.DefaultPermissions = ["ghost"];
+
+        (await Sut().UpdateAsync(existing.ItemId, new UpdateSignupLinkConfigurationRequest
+        {
+            Description = "edited", DefaultRoles = ["ghost", "site-manager"], DefaultPermissions = ["ghost"]
+        })).IsSuccess.Should().BeTrue();
+        (await Sut().UpdateAsync(existing.ItemId, new UpdateSignupLinkConfigurationRequest
+        {
+            DefaultRoles = ["site-manager"], DefaultPermissions = []
+        })).IsSuccess.Should().BeTrue();
+
+        existing.DefaultRoles.Should().Equal("site-manager");
+        existing.DefaultPermissions.Should().BeEmpty();
+    }
+
+    private SignupLinkConfiguration StoredForPatch()
+    {
+        var existing = Stored();
+        _repo.Setup(r => r.GetByIdAsync(existing.ItemId, TenantId)).ReturnsAsync(existing);
+        _repo.Setup(r => r.GetByIdForViewAsync(existing.ItemId, TenantId)).ReturnsAsync(existing);
+        return existing;
     }
 
     [Fact]

@@ -17,7 +17,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Iam.DomainService.GrantExistence;
 using XUnitTest.IamTests.Users;
+using XUnitTest.TestDoubles;
 using MongoDB.Driver;
 using XUnitTest.IamTests.Accounts.TestHelpers;
 using Blocks.Genesis.Entities.Iam;
@@ -1799,6 +1801,50 @@ namespace XUnitTest.IamTests.Accounts.Services
             result.IsSuccess.Should().BeFalse();
             result.Errors.Should().ContainKey(Iam.DomainService.AccessGrant.AccessGrantErrors.GrantNotAllowed);
             _repositoryMock.Verify(r => r.SaveSignUpSettingAsync(It.IsAny<IamTenantConfiguration>()), Times.Never);
+        }
+
+        private AccountService CreateServiceWithGrantExistence(List<string> storedRoles, List<string> storedPermissions)
+        {
+            _repositoryMock.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(new IamTenantConfiguration
+            {
+                ItemId = "config-1", DefaultRolesForNewUserOnSignUp = storedRoles, DefaultPermissionsForNewUserOnSignUp = storedPermissions
+            });
+            _repositoryMock.Setup(r => r.SaveSignUpSettingAsync(It.IsAny<IamTenantConfiguration>())).Returns(Task.CompletedTask);
+            return new AccountService(
+                _loggerMock.Object, _repositoryMock.Object, _iamServiceMock.Object, _cacheClientMock.Object, _tenantsMock.Object,
+                _accountValidatorMock.Object, _changePasswordValidatorMock.Object, _recoverValidatorMock.Object,
+                _userMutationMock.Object, _resourceMutationMock.Object, _captchaServiceMock.Object, _captchaConfigurationServiceMock.Object,
+                _userActivityDispatcherMock.Object, new SignupOrganizationResolver(_resourceRepositoryMock.Object),
+                grantExistence: new GrantExistenceCheck(InMemoryGrantExistenceRepository.Standard("org-acme")));
+        }
+
+        [Theory]
+        [InlineData("ghost")]
+        [InlineData("archived")]
+        public async Task SaveSignUpSetting_UnknownDefault_IsRefusedAndNothingIsSaved(string value)
+        {
+            var service = CreateServiceWithGrantExistence([], []);
+
+            (await service.SaveSignUpSettingAsync(new SaveSignUpSettingRequest { DefaultRolesForNewUserOnSignUp = ["known", value] }))
+                .Errors.Should().Equal(new Dictionary<string, string> { ["DefaultRolesForNewUserOnSignUp"] = "Unknown role: " + value });
+            (await service.SaveSignUpSettingAsync(new SaveSignUpSettingRequest { DefaultPermissionsForNewUserOnSignUp = [value] }))
+                .Errors.Should().Equal(new Dictionary<string, string> { ["DefaultPermissionsForNewUserOnSignUp"] = "Unknown permission: " + value });
+
+            _repositoryMock.Verify(r => r.SaveSignUpSettingAsync(It.IsAny<IamTenantConfiguration>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task SaveSignUpSetting_ValuesOfAnyOrganization_AndOldBadOnes_AreSaved_AndOldBadOnesCanBeRemoved()
+        {
+            var service = CreateServiceWithGrantExistence(["ghost"], ["ghost"]);
+
+            (await service.SaveSignUpSettingAsync(new SaveSignUpSettingRequest
+            {
+                IsSSoSignUpEnabled = true, DefaultRolesForNewUserOnSignUp = ["ghost", "known", "elsewhere"], DefaultPermissionsForNewUserOnSignUp = ["ghost"]
+            })).IsSuccess.Should().BeTrue();
+            (await service.SaveSignUpSettingAsync(new SaveSignUpSettingRequest { DefaultRolesForNewUserOnSignUp = ["known"] })).IsSuccess.Should().BeTrue();
+
+            _repositoryMock.Verify(r => r.SaveSignUpSettingAsync(It.IsAny<IamTenantConfiguration>()), Times.Exactly(2));
         }
 
         [Fact]
