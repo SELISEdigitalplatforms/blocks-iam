@@ -37,6 +37,7 @@ namespace XUnitTest.Auth.Oidc;
 public sealed class AuthorizationCodeReuseIntegrationTests : IDisposable
 {
     private const string ClientId = "cid";
+    private const string ClientSecret = "s3cret";
     private const string RedirectUri = "https://app/cb";
     private static readonly SymmetricSecurityKey SigningKey = new(Encoding.UTF8.GetBytes("iam-spec2-test-signing-key-0123456789abcdef"));
 
@@ -81,7 +82,11 @@ public sealed class AuthorizationCodeReuseIntegrationTests : IDisposable
         _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns((Tenant)null!);
         _auth.Setup(a => a.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
         _auth.Setup(a => a.GetOidcClientRegistrationAsync(ClientId))
-            .ReturnsAsync(new OidcClientRegistration { ItemId = ClientId, ClientId = ClientId, UseTokensCookie = false });
+            .ReturnsAsync(new OidcClientRegistration
+            {
+                ItemId = ClientId, ClientId = ClientId, UseTokensCookie = false,
+                ClientType = "confidential", TokenEndpointAuthMethod = "client_secret_post", ClientSecret = ClientSecret
+            });
         _users.Setup(u => u.GetUserByIdAsync("user-1")).ReturnsAsync(new User { ItemId = "user-1", FirstName = "J", Email = "j@x.com" });
         _claims.Setup(c => c.ResolveAsync(It.IsAny<User>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()))
             .ReturnsAsync(new ResolvedAuthorizationClaims());
@@ -170,7 +175,7 @@ public sealed class AuthorizationCodeReuseIntegrationTests : IDisposable
         var ctx = new DefaultHttpContext();
         ctx.Request.Form = new FormCollection(new Dictionary<string, StringValues>
         {
-            ["code"] = code, ["client_id"] = ClientId, ["redirect_uri"] = RedirectUri
+            ["code"] = code, ["client_id"] = ClientId, ["client_secret"] = ClientSecret, ["redirect_uri"] = RedirectUri
         });
         return ctx.Request;
     }

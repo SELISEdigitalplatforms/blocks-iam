@@ -19,14 +19,17 @@ vi.mock("@blocks-idp/authentication/components/sso-signin-card", () => ({
     mode,
     oidcContext,
     disabled,
+    loginHint,
   }: {
     providerConfig: { provider: string };
     mode?: string;
     oidcContext?: { clientId?: string; state?: string };
     disabled?: boolean;
+    loginHint?: string;
   }) => (
     <div
       data-testid="sso-card"
+      data-login-hint={loginHint ?? "none"}
       data-mode={mode}
       data-client={oidcContext?.clientId ?? ""}
       data-state={oidcContext?.state ?? ""}
@@ -91,6 +94,19 @@ describe("SsoSignin", () => {
     unmount();
     render(<SsoSignin loginOption={loginOption} />);
     expect(screen.getByTestId("sso-card")).toHaveAttribute("data-disabled", "false");
+  });
+
+  it("H8: passes the email step's login hint to every provider button (blocks-iam#754)", () => {
+    const { unmount } = render(
+      <SsoSignin loginOption={loginOption} loginHint="rafi@selisegroup.com" />,
+    );
+    expect(screen.getByTestId("sso-card")).toHaveAttribute(
+      "data-login-hint",
+      "rafi@selisegroup.com",
+    );
+    unmount();
+    render(<SsoSignin loginOption={loginOption} />);
+    expect(screen.getByTestId("sso-card")).toHaveAttribute("data-login-hint", "none");
   });
 
   it("keeps the default mode when neither the page nor the URL has a client", () => {

@@ -8,7 +8,7 @@ vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
   extractOIDCParams: () => h.urlParams,
 }));
 
-import { OIDCProvider, useOIDCContext } from "./oidc-layout";
+import { forgetStoredOidcTenant, OIDCProvider, useOIDCContext } from "./oidc-layout";
 
 const Consumer = () => {
   const ctx = useOIDCContext();
@@ -71,5 +71,30 @@ describe("oidc-layout OIDCProvider", () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId("tenant")).toHaveTextContent("stored-tenant");
+  });
+});
+
+describe("forgetStoredOidcTenant", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("drops the remembered tenant the server said does not exist, keeping the rest", () => {
+    localStorage.setItem(
+      "oidc-flow-params",
+      JSON.stringify({ tenantId: "WRONG", themeColor: "#ff0000" }),
+    );
+    forgetStoredOidcTenant("WRONG");
+    expect(JSON.parse(localStorage.getItem("oidc-flow-params")!)).toEqual({ themeColor: "#ff0000" });
+  });
+
+  it("keeps a different remembered tenant", () => {
+    localStorage.setItem("oidc-flow-params", JSON.stringify({ tenantId: "good-tenant" }));
+    forgetStoredOidcTenant("WRONG");
+    expect(JSON.parse(localStorage.getItem("oidc-flow-params")!)).toEqual({ tenantId: "good-tenant" });
+  });
+
+  it("clears an unreadable copy", () => {
+    localStorage.setItem("oidc-flow-params", "{not json");
+    forgetStoredOidcTenant("WRONG");
+    expect(localStorage.getItem("oidc-flow-params")).toBeNull();
   });
 });

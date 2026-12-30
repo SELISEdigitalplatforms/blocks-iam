@@ -23,7 +23,8 @@ namespace Iam.DomainService.Configurations
 
             try
             {
-                return Regex.IsMatch(password, config.PasswordStrengthCheckerRegex, RegexOptions.IgnoreCase, RegexTimeout);
+                // Matched as written: ignoring case would let any letter satisfy [A-Z] or [a-z].
+                return Regex.IsMatch(password, config.PasswordStrengthCheckerRegex, RegexOptions.None, RegexTimeout);
             }
             catch (RegexMatchTimeoutException)
             {

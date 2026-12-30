@@ -12,9 +12,11 @@ namespace XUnitTest.IamTests.AccessGrant
     /// <summary>
     /// The root tenant (Blocks Cloud) has only the <c>default</c> organization, so every signed-in
     /// console user used to be the system user there and no rule applied: any console user could
-    /// give themselves the platform admin role. A signed-in user calling root over the API now
-    /// follows the rules, and only a top user stands in for the system user. Everything else --
-    /// customer projects, workers, platform calls, client credentials -- is unchanged.
+    /// give themselves the platform admin role. A signed-in user or a client credential calling root
+    /// over the API now follows the rules, and only a top user (or top credential) stands in for the
+    /// system user. Workers and platform calls are unchanged. Customer projects follow the same rules
+    /// since 2026-12-17 (<see cref="ProjectDefaultOrganizationGrantTests"/>), except the console acting
+    /// on a project.
     /// </summary>
     /// <remarks>
     /// The tree is the one Blocks Cloud uses: <c>platformadmin</c> at the top, <c>consoleuser</c>
@@ -88,7 +90,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeFalse();
-            caller.IsRootTenantUser.Should().BeTrue();
+            caller.IsTenantWideCaller.Should().BeTrue();
             caller.UserId.Should().Be("user-1");
             caller.OrganizationId.Should().Be(Default);
         }
@@ -110,7 +112,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = service.CurrentCaller();
 
             caller.IsSystem.Should().BeFalse();
-            caller.IsRootTenantUser.Should().BeTrue();
+            caller.IsTenantWideCaller.Should().BeTrue();
             caller.ClientId.Should().BeEmpty();
             (await MayChangeAccessAsync("user-1", ConsoleUser, Admin)).Should().BeFalse();
         }
@@ -124,7 +126,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeTrue();
-            caller.IsRootTenantUser.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeFalse();
         }
 
         [Fact]
@@ -138,7 +140,7 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public void ACustomerProjectsDefaultOrganizationIsStillTheSystemUser()
+        public void TheConsoleActingOnACustomerProjectIsStillTheSystemUser()
         {
             UseRootTenant(false);
             SignIn("user-1", impersonated: true);
@@ -146,7 +148,7 @@ namespace XUnitTest.IamTests.AccessGrant
             var caller = _kit.Service().CurrentCaller();
 
             caller.IsSystem.Should().BeTrue();
-            caller.IsRootTenantUser.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeFalse();
         }
 
         [Fact]
@@ -157,15 +159,134 @@ namespace XUnitTest.IamTests.AccessGrant
             _kit.Service().CurrentCaller().IsSystem.Should().BeTrue();
         }
 
+        // ---------- client credentials calling root (pentest 2026-12-16) ----------
+
+        // A console user may always mint a credential carrying a role it holds. As the system user
+        // that credential skipped every rule and gave its owner the platform admin role.
+
+        private const string ConsoleCredential = "console-credential";
+        private const string AdminCredential = "admin-credential";
+
+        private void SignInConsoleCredential()
+        {
+            _kit.WithClient(ConsoleCredential, [ConsoleUser], organizationId: Default);
+            AccessGrantTestKit.SignInClient(ConsoleCredential, Default);
+        }
+
+        private void SignInAdminCredential()
+        {
+            _kit.WithClient(AdminCredential, [Admin, ConsoleUser], organizationId: Default);
+            AccessGrantTestKit.SignInClient(AdminCredential, Default);
+        }
+
         [Fact]
-        public void ARootClientCredentialIsUnchanged()
+        public void ARootClientCredentialIsNotTheSystemUser()
         {
             AccessGrantTestKit.SignInClient("client-1", Default);
 
             var caller = _kit.Service().CurrentCaller();
 
-            caller.IsSystem.Should().BeTrue();
-            caller.IsRootTenantUser.Should().BeFalse();
+            caller.IsSystem.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeTrue();
+            caller.ClientId.Should().Be("client-1");
+            caller.UserId.Should().BeEmpty();
+        }
+
+        [Fact]
+        public void AWorkerRebuildingARootClientsContextIsStillTheSystemUser()
+        {
+            _kit.Http = null;
+            AccessGrantTestKit.SignInClient("client-1", Default);
+
+            _kit.Service().CurrentCaller().IsSystem.Should().BeTrue();
+        }
+
+        [Fact]
+        public void ACustomerProjectsDefaultOrganizationClientFollowsTheRulesToo()
+        {
+            UseRootTenant(false);
+            AccessGrantTestKit.SignInClient("client-1", Default);
+
+            var caller = _kit.Service().CurrentCaller();
+
+            caller.IsSystem.Should().BeFalse();
+            caller.IsTenantWideCaller.Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("user-1")]   // the credential's own creator, or any console user
+        [InlineData("newcomer")] // an account with no roles
+        public async Task AConsoleUsersCredentialCannotGiveThePlatformAdminRole(string targetId)
+        {
+            SignInConsoleCredential();
+
+            (await MayChangeAccessAsync(targetId, ConsoleUser, Admin)).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task AConsoleUsersCredentialCannotTakeThePlatformAdminRoleAwayFromAnAdmin()
+        {
+            SignInConsoleCredential();
+
+            (await MayChangeAccessAsync("admin-1", ConsoleUser)).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task AConsoleUsersCredentialLosesTheSystemOnlyActionsAndAccountStatus()
+        {
+            SignInConsoleCredential();
+            var service = _kit.Service();
+
+            (await service.AuthorizeSystemOnlyAsync("permissions/update")).Should().BeFalse();
+            (await service.AuthorizeAccountStatusChangeAsync("admin-1")).Should().BeFalse();
+            (await service.AuthorizePermissionChangeAsync(StoredPermission(Permission), archived: true)).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task GrantScopeDoesNotOfferThePlatformAdminRoleToAConsoleUsersCredential()
+        {
+            SignInConsoleCredential();
+
+            var response = await _kit.Service().GetGrantScopeAsync();
+
+            response.IsSystemUser.Should().BeFalse();
+            response.IsTopUser.Should().BeFalse();
+            response.HeldRoles.Should().Equal(ConsoleUser);
+            response.AssignableRoles.Should().NotContain(Admin);
+        }
+
+        [Fact]
+        public async Task AnInactiveRootCredentialHoldsNothing()
+        {
+            _kit.WithClient(AdminCredential, [Admin, ConsoleUser], organizationId: Default, isActive: false);
+            AccessGrantTestKit.SignInClient(AdminCredential, Default);
+
+            (await MayChangeAccessAsync("newcomer", ConsoleUser)).Should().BeFalse();
+            (await _kit.Service().AuthorizeSystemOnlyAsync("signup-settings")).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task APlatformAdminCredentialKeepsWhatThePlatformAdminMayDo()
+        {
+            SignInAdminCredential();
+            var service = _kit.Service();
+
+            (await MayChangeAccessAsync("user-1", ConsoleUser, Admin)).Should().BeTrue();
+            (await service.AuthorizeSystemOnlyAsync("signup-settings")).Should().BeTrue();
+            (await service.AuthorizeAccountStatusChangeAsync("user-1")).Should().BeTrue();
+            (await service.GetGrantScopeAsync()).IsTopUser.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task APlatformAdminCredentialCannotArchiveItsLastManagePermission()
+        {
+            RemovePermission(AccessGrantRules.MutateRolesPermission);
+            SignInAdminCredential();
+
+            (await _kit.Service().AuthorizePermissionChangeAsync(StoredPermission(UserPermissions.ManageUserRoles), archived: true))
+                .Should().BeFalse();
+            _kit.Logged("would_remove_last_top_power").Should().BeTrue();
+            _kit.Repository.Verify(r => r.GetUserAsync(It.IsAny<string>()), Times.Never);
         }
 
         // ---------- granting the platform admin role ----------
@@ -299,10 +420,12 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task OutsideRootTheSystemOnlyActionsAreUnchanged()
+        public async Task TheConsoleActingOnAProjectKeepsTheSystemOnlyActions()
         {
+            // A project member calling over the API follows the rules since 2026-12-17
+            // (ProjectDefaultOrganizationGrantTests); the console acting on the project is unchanged.
             UseRootTenant(false);
-            SignIn("user-1");
+            SignIn("user-1", impersonated: true);
 
             (await _kit.Service().AuthorizeSystemOnlyAsync("signup-settings")).Should().BeTrue();
         }
@@ -335,10 +458,10 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task AccountStatusOutsideRootIsUnchanged()
+        public async Task TheConsoleActingOnAProjectKeepsAccountStatus()
         {
             UseRootTenant(false);
-            SignIn("user-1");
+            SignIn("user-1", impersonated: true);
 
             (await _kit.Service().AuthorizeAccountStatusChangeAsync("user-2")).Should().BeTrue();
         }
@@ -399,11 +522,11 @@ namespace XUnitTest.IamTests.AccessGrant
         }
 
         [Fact]
-        public async Task ThePermissionGuardDoesNothingOutsideRoot()
+        public async Task ThePermissionGuardDoesNothingForTheConsoleActingOnAProject()
         {
             RemovePermission(AccessGrantRules.MutateRolesPermission);
             UseRootTenant(false);
-            SignIn("admin-1");
+            SignIn("admin-1", impersonated: true);
 
             (await _kit.Service().AuthorizePermissionChangeAsync(StoredPermission(UserPermissions.ManageUserRoles), archived: true))
                 .Should().BeTrue();

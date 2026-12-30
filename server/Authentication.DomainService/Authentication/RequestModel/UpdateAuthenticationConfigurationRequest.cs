@@ -68,5 +68,10 @@
         /// stored value. An unset value allows automatic creation.
         /// </summary>
         public bool? ConfirmSsoSignUp { get; set; }
+
+        /// <summary>
+        /// "Ask for the email first on the IAM login page". Null keeps the stored value; never saved reads as false.
+        /// </summary>
+        public bool? EmailFirstSignIn { get; set; }
     }
 }

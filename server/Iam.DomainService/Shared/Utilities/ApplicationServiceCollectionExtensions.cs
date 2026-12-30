@@ -34,6 +34,7 @@ namespace Iam.DomainService.Utilities
             services.AddSingleton<IResourceQueryService, ResourceQueryService>();
 
             services.AddSingleton<ISignupOrganizationResolver, SignupOrganizationResolver>();
+            services.AddSingleton<IAccountLockNoticeLimiter, AccountLockNoticeLimiter>();
             services.AddSingleton<IAccountService, AccountService>();
             services.AddSingleton<ILoginPolicySettingsService, LoginPolicySettingsService>();
             services.AddSingleton<IIamConfigurationRepository, IamConfigurationRepository>();
@@ -54,6 +55,7 @@ namespace Iam.DomainService.Utilities
             services.AddSingleton<IBatchMailTemplateRepository, BatchMailTemplateRepository>();
             services.AddSingleton<IBatchMailService, BatchMailService>();
             services.AddAccessGrant();
+            services.AddEmailSignupPolicy();
             services.AddHttpContextAccessor();
 
 

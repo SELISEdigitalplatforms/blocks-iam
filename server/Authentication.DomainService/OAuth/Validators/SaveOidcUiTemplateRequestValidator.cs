@@ -32,10 +32,10 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.BrandName).RequiredText(80);
                 RuleFor(x => x.LogoUrlLight)
                     .Must(TemplateValidationRules.BeOptionalHttpUrl)
-                    .WithMessage("must be an absolute http or https URL");
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.LogoUrlDark)
                     .Must(TemplateValidationRules.BeOptionalHttpUrl)
-                    .WithMessage("must be an absolute http or https URL");
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
             }
         }
 
@@ -94,6 +94,23 @@ namespace Authentication.DomainService.OAuth
                 When(x => x.Mfa is not null, () => RuleFor(x => x.Mfa!).SetValidator(new MfaValidator()));
                 When(x => x.AccountSelector is not null, () => RuleFor(x => x.AccountSelector!).SetValidator(new AccountSelectorValidator()));
                 When(x => x.Shared is not null, () => RuleFor(x => x.Shared!).SetValidator(new SharedValidator()));
+                // Optional page: not required, but checked like the others when sent.
+                When(x => x.EmailFirst is not null, () => RuleFor(x => x.EmailFirst!).SetValidator(new EmailFirstValidator()));
+            }
+        }
+
+        private sealed class EmailFirstValidator : AbstractValidator<OidcUiEmailFirstPage>
+        {
+            public EmailFirstValidator()
+            {
+                RuleFor(x => x.Heading).OptionalText(200);
+                RuleFor(x => x.EmailLabel).OptionalText(200);
+                RuleFor(x => x.ContinueButton).OptionalText(200);
+                RuleFor(x => x.ProviderChoiceHeading).OptionalText(200);
+                RuleFor(x => x.SignInAnotherWayLink).OptionalText(200);
+                RuleFor(x => x.UseDifferentEmailLink).OptionalText(200);
+                RuleFor(x => x.RedirectingMessage).OptionalText(500);
+                RuleFor(x => x.NoMatchMessage).OptionalText(500);
             }
         }
 
@@ -129,7 +146,13 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.CreatingButton).RequiredText(200);
                 RuleFor(x => x.TermsPrefix).RequiredText(200);
                 RuleFor(x => x.TermsLinkText).RequiredText(200);
+                RuleFor(x => x.TermsLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrl)
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.PrivacyLinkText).RequiredText(200);
+                RuleFor(x => x.PrivacyLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrl)
+                    .WithMessage(TemplateValidationRules.HttpUrlMessage);
                 RuleFor(x => x.TermsConjunction).RequiredText(200);
                 RuleFor(x => x.LoginPrompt).RequiredText(200);
                 RuleFor(x => x.LoginLink).RequiredText(200);
@@ -246,12 +269,17 @@ namespace Authentication.DomainService.OAuth
                 RuleFor(x => x.FooterText).RequiredText(200);
                 RuleFor(x => x.HelpPrompt).RequiredText(200);
                 RuleFor(x => x.SupportLinkText).RequiredText(200);
+                RuleFor(x => x.SupportLinkUrl)
+                    .Must(TemplateValidationRules.BeOptionalHttpUrlOrMailto)
+                    .WithMessage(TemplateValidationRules.HttpUrlOrMailtoMessage);
             }
         }
     }
 
     internal static class TemplateValidationRules
     {
+        public const string HttpUrlMessage = "must be an absolute http or https URL";
+        public const string HttpUrlOrMailtoMessage = "must be an absolute http or https URL, or an email address written as mailto:name@example.com";
         private const string HexColorMessage = "must be a valid hex color (#RGB or #RRGGBB)";
         private const string HexOrRgbaColorMessage = "must be a valid hex color (#RGB or #RRGGBB) or rgba(r,g,b,a) color";
 
@@ -263,6 +291,12 @@ namespace Authentication.DomainService.OAuth
         private static readonly Regex RgbaColorRegex = new(
             @"^rgba\(\s*(?<r>\d{1,3})\s*,\s*(?<g>\d{1,3})\s*,\s*(?<b>\d{1,3})\s*,\s*(?<a>(?:\d+(?:\.\d+)?|\.\d+))\s*\)$",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(100));
+
+        // One plain address: no display name, no second recipient, no ?subject= or ?bcc=.
+        private static readonly Regex MailtoRegex = new(
+            @"\Amailto:[A-Za-z0-9._+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z",
+            RegexOptions.CultureInvariant,
             TimeSpan.FromMilliseconds(100));
 
         public static IRuleBuilderOptions<T, string?> RequiredText<T>(
@@ -308,6 +342,9 @@ namespace Authentication.DomainService.OAuth
                 && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
                 && !string.IsNullOrWhiteSpace(uri.Host);
         }
+
+        public static bool BeOptionalHttpUrlOrMailto(string? value) =>
+            BeOptionalHttpUrl(value) || MailtoRegex.IsMatch(value!);
 
         private static bool IsRgbaColor(string value)
         {

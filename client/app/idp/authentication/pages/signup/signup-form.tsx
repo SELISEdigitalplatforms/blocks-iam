@@ -466,7 +466,7 @@ export const SignupForm = ({
               >
                 {signupCopy.termsPrefix}{" "}
                 <Link
-                  to="https://selisegroup.com/software-development-terms/"
+                  to={signupCopy.termsLinkUrl}
                   className="oidc-sci-fi-link"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -475,7 +475,7 @@ export const SignupForm = ({
                 </Link>{" "}
                 {signupCopy.termsConjunction}{" "}
                 <Link
-                  to="https://selisegroup.com/privacy-policy/"
+                  to={signupCopy.privacyLinkUrl}
                   className="oidc-sci-fi-link"
                   target="_blank"
                   rel="noopener noreferrer"

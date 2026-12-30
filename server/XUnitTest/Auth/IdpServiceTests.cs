@@ -232,20 +232,16 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
-        public async Task CheckPassword_MatchesEnforcementEvenWhereEnforcementIsCaseInsensitive()
+        public async Task CheckPassword_RefusesAPasswordWithoutTheRequiredUppercaseLetter()
         {
-            // PasswordStrengthEvaluator matches with RegexOptions.IgnoreCase, so "(?=.*[A-Z])"
-            // is satisfied by a lowercase letter and this password is accepted on submit. The
-            // endpoint is the same call, so it agrees -- which is the property that matters here.
-            // (That the tenant almost certainly did not intend a case-insensitive rule is a
-            // separate defect in the enforcement path, not something this endpoint should paper
-            // over by disagreeing with it.)
+            // The endpoint makes the same PasswordStrengthEvaluator call as the submit, which
+            // matches the tenant's rule as written, so both refuse this password.
             _iamRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration
             {
                 PasswordStrengthCheckerRegex = @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_])[A-Za-z\d\W_]{8,30}$"
             });
 
-            MeetsRequirements(await Create().CheckPasswordAsync("sunflower7!")).Should().BeTrue();
+            MeetsRequirements(await Create().CheckPasswordAsync("sunflower7!")).Should().BeFalse();
         }
 
         [Fact]
@@ -1084,6 +1080,47 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
+        public async Task SignIn_PublicClientProviderWithoutASecret_InitiateThenCallback_ReturnsTokens()
+        {
+            // #752: what `blocks new web` creates. The proof is the PKCE verifier; no secret exists.
+            var provider = ActiveProvider();
+            provider.ProviderType = Iam.DomainService.Utilities.IdpConstants.BlocksOidcProviderType;
+            provider.ClientSecret = null!;
+            provider.ClientSecretReference = null;
+            provider.TokenEndpointAuthMethod = "none";
+            provider.RequirePkce = true;
+            _authRepo.Setup(r => r.GetIdentityProviderByClientIdAsync("client-1")).ReturnsAsync(provider);
+            var cached = new Dictionary<string, string>();
+            _cache.Setup(c => c.AddStringValueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+                .Callback<string, string, long>((key, value, _) => cached[key] = value)
+                .ReturnsAsync(true);
+            _cache.Setup(c => c.GetStringValueAsync(It.IsAny<string>())).ReturnsAsync((string key) => cached.GetValueOrDefault(key)!);
+            _cache.Setup(c => c.RemoveKeyAsync(It.IsAny<string>())).ReturnsAsync(true);
+            Dictionary<string, string>? form = null;
+            _httpService.Setup(h => h.SendFormUrlEncoded<OidcTokenEndpointResponse>(
+                    It.IsAny<HttpMethod>(), It.IsAny<Dictionary<string, string>>(), It.IsAny<string>(),
+                    It.IsAny<Dictionary<string, string>>(), It.IsAny<CancellationToken>(), It.IsAny<int?>()))
+                .Callback<HttpMethod, Dictionary<string, string>, string, Dictionary<string, string>, CancellationToken, int?>((_, f, _, _, _, _) => form = f)
+                .ReturnsAsync((new OidcTokenEndpointResponse { AccessToken = "at", RefreshToken = "rt", IdToken = "id", TokenType = "Bearer", ExpiresIn = 3600 }, ""));
+            _authCodeRepo.Setup(c => c.GetByCodeAsync("code-1")).ReturnsAsync(new AuthorizationCodeModel { Impersonated = false });
+            _authRepo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(new IdentityConfiguration());
+            _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(BuildTenant(new List<Applications>()));
+
+            var started = (OkObjectResult)await Create().StartAuthenticationFlowAsync("client-1", "https://app.example.com/callback", null);
+            var authorize = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri((string)Prop(started.Value, "redirect_uri")!).Query);
+            var (req, res) = HttpPair();
+            var result = await Create().HandleCallbackAsync("code-1", authorize["state"]!, null, null, req, res);
+
+            Prop(result.Should().BeOfType<OkObjectResult>().Subject.Value, "access_token").Should().Be("at");
+            form!["client_id"].Should().Be("client-1");
+            form["client_secret"].Should().BeEmpty();
+            Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(form["code_verifier"])))
+                .Should().Be(authorize["code_challenge"].ToString());
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
         public async Task HandleCallback_ReturnsIdTokenOnly_WhenDomainResolved()
         {
             var ctx = new DefaultHttpContext();
@@ -1121,6 +1158,130 @@ namespace XUnitTest.Auth
             var obj = result.Should().BeOfType<ObjectResult>().Subject;
             obj.StatusCode.Should().Be(500);
             Prop(obj.Value, "error").Should().Be("server_error");
+        }
+    
+        // ================= #782: GET /api/idp/return-target (H6, H7, C8-C11) =================
+
+        private const string Registered = "https://app.example.com/callback";
+
+        private void PortalWeb(bool isActive = true) =>
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("portal-web")).ReturnsAsync(new OidcClientRegistration
+            {
+                ClientId = "portal-web",
+                IsActive = isActive,
+                RedirectUris = [Registered, "com.example.app://callback"]
+            });
+
+        private static ReturnTargetResponse Body(IActionResult result) =>
+            (ReturnTargetResponse)result.Should().BeOfType<OkObjectResult>().Subject.Value!;
+
+        [Fact]
+        public async Task ReturnTarget_RegisteredWebAddress_AnswersTheEntryAndItsOrigin()
+        {
+            PortalWeb();
+
+            var body = Body(await Create().GetReturnTargetAsync("portal-web", Registered));
+
+            body.RedirectUri.Should().Be(Registered);
+            body.ApplicationOrigin.Should().Be("https://app.example.com");
+            JsonSerializer.Serialize(body).Should().Be("{\"redirectUri\":\"https://app.example.com/callback\",\"applicationOrigin\":\"https://app.example.com\"}");
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
+        }
+
+        // Spec §7 example 8.
+        [Theory]
+        [InlineData("https://app.example.com/other", null, "https://app.example.com")]
+        [InlineData("HTTPS://APP.EXAMPLE.COM/callback", null, "https://app.example.com")]
+        [InlineData("com.example.app://callback", "com.example.app://callback", null)]
+        [InlineData("https://elsewhere.example.net/cb", null, null)]
+        [InlineData("https://app.example.com.elsewhere.example.net/cb", null, null)]
+        [InlineData("https://x@app.example.com/callback", null, null)]
+        [InlineData("https://app.example.com:8443/callback", null, null)]
+        [InlineData("http://app.example.com/callback", null, null)]
+        [InlineData("https://app.example.com:443/x", null, "https://app.example.com")]
+        public async Task ReturnTarget_Example8(string requested, string? redirectUri, string? origin)
+        {
+            PortalWeb();
+
+            var body = Body(await Create().GetReturnTargetAsync("portal-web", requested));
+
+            body.RedirectUri.Should().Be(redirectUri);
+            body.ApplicationOrigin.Should().Be(origin);
+            if (redirectUri == null)
+            {
+                // C11: a requested value is never echoed unless it is a registered entry.
+                body.ApplicationOrigin.Should().NotBe(requested);
+                JsonSerializer.Serialize(body, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
+                    .Should().NotContain(requested);
+            }
+        }
+
+        [Fact]
+        public async Task ReturnTarget_UnknownAndInactiveClients_AnswerLikeAnUnregisteredAddress()
+        {
+            PortalWeb(isActive: false);
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync("nobody")).ReturnsAsync((OidcClientRegistration)null!);
+            var service = Create();
+
+            var unknown = JsonSerializer.Serialize(Body(await service.GetReturnTargetAsync("nobody", Registered)));
+            var inactive = JsonSerializer.Serialize(Body(await service.GetReturnTargetAsync("portal-web", Registered)));
+
+            unknown.Should().Be("{\"redirectUri\":null,\"applicationOrigin\":null}");
+            inactive.Should().Be(unknown);
+        }
+
+        [Theory]
+        [InlineData(null, Registered)]
+        [InlineData("", Registered)]
+        [InlineData("  ", Registered)]
+        [InlineData("portal-web", null)]
+        [InlineData("portal-web", "")]
+        [InlineData("portal-web", " ")]
+        public async Task ReturnTarget_MissingInput_AnswersNulls_WithoutARead(string? clientId, string? redirectUri)
+        {
+            var body = Body(await Create().GetReturnTargetAsync(clientId, redirectUri));
+
+            body.RedirectUri.Should().BeNull();
+            body.ApplicationOrigin.Should().BeNull();
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_OversizeInput_AnswersNulls_WithoutARead()
+        {
+            var service = Create();
+
+            Body(await service.GetReturnTargetAsync(new string('c', 201), Registered)).ApplicationOrigin.Should().BeNull();
+            Body(await service.GetReturnTargetAsync("portal-web", Registered + "?" + new string('x', 2048))).ApplicationOrigin.Should().BeNull();
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_AtTheLengthLimits_StillReads()
+        {
+            var clientId = new string('c', 200);
+            var address = "https://app.example.com/" + new string('p', 2048 - "https://app.example.com/".Length);
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(clientId)).ReturnsAsync(new OidcClientRegistration
+            {
+                ClientId = clientId,
+                IsActive = true,
+                RedirectUris = [address]
+            });
+
+            var body = Body(await Create().GetReturnTargetAsync(clientId, address));
+
+            body.RedirectUri.Should().Be(address);
+            _authRepo.Verify(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ReturnTarget_RepositoryFailure_IsLeftToThePipeline()
+        {
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("db"));
+
+            var act = () => Create().GetReturnTargetAsync("portal-web", Registered);
+
+            await act.Should().ThrowAsync<InvalidOperationException>();
         }
     }
 }

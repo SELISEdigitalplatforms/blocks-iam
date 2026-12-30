@@ -109,6 +109,31 @@ namespace Authentication.DomainService.Entities
         public OidcUiMfaPage? Mfa { get; set; }
         public OidcUiAccountSelectorPage? AccountSelector { get; set; }
         public OidcUiSharedPage? Shared { get; set; }
+
+        /// <summary>
+        /// The IAM login page's email step. Optional: a template saved without it (older console versions)
+        /// saves as before, and a missing page or field falls back to the login page's defaults.
+        /// </summary>
+        public OidcUiEmailFirstPage? EmailFirst { get; set; }
+    }
+
+    /// <summary>Texts of the email step; each one optional, null meaning the default.</summary>
+    [BsonIgnoreExtraElements]
+    public sealed class OidcUiEmailFirstPage
+    {
+        public string? Heading { get; set; }
+        public string? EmailLabel { get; set; }
+        public string? ContinueButton { get; set; }
+        public string? ProviderChoiceHeading { get; set; }
+
+        /// <summary>Shown while the browser goes to the one matching sign-in; {provider} is its display name.</summary>
+        public string? RedirectingMessage { get; set; }
+
+        public string? SignInAnotherWayLink { get; set; }
+        public string? UseDifferentEmailLink { get; set; }
+
+        /// <summary>Shown on step 2 after a lookup without a match while password sign-in is off.</summary>
+        public string? NoMatchMessage { get; set; }
     }
 
     [BsonIgnoreExtraElements]
@@ -140,7 +165,13 @@ namespace Authentication.DomainService.Entities
         public string? CreatingButton { get; set; }
         public string? TermsPrefix { get; set; }
         public string? TermsLinkText { get; set; }
+
+        /// <summary>Absolute http(s) address of the tenant's terms page. Null means the hosted pages keep their own link; a blank value is kept as null.</summary>
+        public string? TermsLinkUrl { get; set => field = OptionalValue.NullIfBlank(value); }
         public string? PrivacyLinkText { get; set; }
+
+        /// <summary>Absolute http(s) address of the tenant's privacy page. Null and blank as for <see cref="TermsLinkUrl"/>.</summary>
+        public string? PrivacyLinkUrl { get; set => field = OptionalValue.NullIfBlank(value); }
         public string? TermsConjunction { get; set; }
         public string? LoginPrompt { get; set; }
         public string? LoginLink { get; set; }
@@ -245,5 +276,13 @@ namespace Authentication.DomainService.Entities
         public string? FooterText { get; set; }
         public string? HelpPrompt { get; set; }
         public string? SupportLinkText { get; set; }
+
+        /// <summary>Where the support link goes: an absolute http(s) address or <c>mailto:name@example.com</c>. Null means the hosted pages keep their own link; a blank value is kept as null.</summary>
+        public string? SupportLinkUrl { get; set => field = OptionalValue.NullIfBlank(value); }
+    }
+
+    file static class OptionalValue
+    {
+        public static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
     }
 }

@@ -94,7 +94,11 @@ describe("SSOSigninCard", () => {
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(h.hrefSpy).toHaveBeenCalled());
-    expect(sessionStorage.getItem("oidc-sso-return-uri")).toBe("https://app.example.com/cb");
+    // Kept as the {clientId, redirectUri} pair the error page asks the server to confirm (C15).
+    expect(JSON.parse(sessionStorage.getItem("oidc-sso-return-uri") ?? "null")).toEqual({
+      clientId: "c",
+      redirectUri: "https://app.example.com/cb",
+    });
   });
 
   it("uses the oidc flow when mode is oidc", async () => {
@@ -109,6 +113,38 @@ describe("SSOSigninCard", () => {
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(h.signinByOidcEmail).toHaveBeenCalled());
     await waitFor(() => expect(h.hrefSpy).toHaveBeenCalledWith("https://oidc.google/authorize"));
+  });
+
+  it("H8: passes the email step's login hint on to the start (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://oidc.google/authorize" });
+    render(
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", redirectUri: "r", tenantId: "t1" }}
+        loginHint="rafi@selisegroup.com"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(h.signinByOidcEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ loginHint: "rafi@selisegroup.com" }),
+      ),
+    );
+  });
+
+  it("C19: without a login hint the start carries none (blocks-iam#754)", async () => {
+    h.signinByOidcEmail.mockResolvedValue({ authorizationUrl: "https://oidc.google/authorize" });
+    render(
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", redirectUri: "r", tenantId: "t1" }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(h.signinByOidcEmail).toHaveBeenCalled());
+    expect(h.signinByOidcEmail.mock.calls[0][0]).not.toHaveProperty("loginHint");
   });
 
   it.each([
@@ -218,7 +254,11 @@ describe("SSOSigninCard", () => {
   it("shows an error toast when the oidc endpoint returns an error", async () => {
     h.signinByOidcEmail.mockResolvedValue({ error: "provider down" });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(h.showError).toHaveBeenCalledWith({ errors: "provider down" }));
@@ -227,7 +267,11 @@ describe("SSOSigninCard", () => {
   it("explains an unregistered provider redirect URI", async () => {
     h.signinByOidcEmail.mockResolvedValue({ error: "invalid_redirect_uri" });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() =>
@@ -241,7 +285,11 @@ describe("SSOSigninCard", () => {
   it("explains an inactive application when the request is refused", async () => {
     h.signinByOidcEmail.mockRejectedValue({ errors: { error: "invalid_client" } });
     render(
-      <SSOSigninCard providerConfig={provider} mode="oidc" oidcContext={{ clientId: "c", tenantId: "t1" }} />,
+      <SSOSigninCard
+        providerConfig={provider}
+        mode="oidc"
+        oidcContext={{ clientId: "c", tenantId: "t1" }}
+      />,
     );
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() =>

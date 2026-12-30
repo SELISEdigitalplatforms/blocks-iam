@@ -283,10 +283,10 @@ public class SignupLinkGenerationService : ISignupLinkGenerationService
     }
 
     /// <summary>
-    /// What the link may hand out. A non-system caller gets R9: exactly what R1/R2 would let it
-    /// assign directly, refused with the generic error (the reason stays in the server log). The
-    /// system user -- every caller of a single-organization tenant -- keeps the check it always
-    /// had, so access grant never loosens it.
+    /// What the link may hand out. A non-system caller -- including a signed-in user or client of the
+    /// default organization -- gets R9: exactly what R1/R2 would let it assign directly, refused with
+    /// the generic error (the reason stays in the server log). The system user (workers, the console
+    /// acting on a project) keeps the check it always had, so access grant never loosens it.
     /// </summary>
     private async Task<GenerateSignupLinkResult?> CheckGrantAsync(List<string> roles, List<string> permissions)
     {

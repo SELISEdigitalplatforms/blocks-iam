@@ -52,7 +52,9 @@ export const CONFIRM_PASSWORD_COPY = {
 export type ConfirmPasswordExit = "invalid_redemption" | "invalid_link";
 
 const schema = z.object({
-  password: z.string().min(1, { error: () => tStatic(IAM_INVITATION_MODULE, "CONFIRM_PASSWORD.ENTER_PASSWORD") }),
+  password: z
+    .string()
+    .min(1, { error: () => tStatic(IAM_INVITATION_MODULE, "CONFIRM_PASSWORD.ENTER_PASSWORD") }),
 });
 
 type Values = z.infer<typeof schema>;
@@ -94,14 +96,28 @@ export function InvitationConfirmPassword({
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const { data: oidcUiConfig } = useOidcUiConfig(tenantId);
+  const {
+    data: oidcUiConfig,
+    usableCaptcha,
+    captchaType: configCaptchaType,
+  } = useOidcUiConfig(tenantId);
   const authenticate = useAuthenticateSignupLink(tenantId);
 
+  // A usable captcha is shown before the first submit (the server asks for it on every attempt);
+  // otherwise only after the server answers captcha_enabled, with the site key it sent.
   const siteKey =
-    serverSiteKey || oidcUiConfig?.captcha?.key || getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") || "";
-  const captchaType =
-    oidcUiConfig?.captcha?.provider === "hcaptcha" ? "hCaptcha" : "reCaptcha-v2-checkbox";
-  const { captcha, code: captchaCode, reset: resetCaptcha } = useCaptcha({
+    usableCaptcha?.siteKey ||
+    serverSiteKey ||
+    oidcUiConfig?.captcha?.key ||
+    getRuntimeEnv("BLOCKS_GOOGLE_SITE_KEY") ||
+    "";
+  const captchaType = usableCaptcha?.type ?? configCaptchaType ?? "reCaptcha-v2-checkbox";
+  const captchaShown = !!usableCaptcha || captchaRequired;
+  const {
+    captcha,
+    code: captchaCode,
+    reset: resetCaptcha,
+  } = useCaptcha({
     siteKey,
     type: captchaType,
     generator: oidcUiConfig?.captcha?.generator,
@@ -142,7 +158,7 @@ export function InvitationConfirmPassword({
         setRejected(true);
         form.reset({ password: "" });
         shake();
-        if (captchaRequired) resetCaptcha();
+        if (captchaShown) resetCaptcha();
         return;
       case "account_locked":
         setLocked(true);
@@ -176,7 +192,7 @@ export function InvitationConfirmPassword({
       {
         redemptionId,
         password: values.password,
-        captchaCode: captchaRequired ? captchaCode : undefined,
+        captchaCode: captchaShown ? captchaCode : undefined,
       },
       { onSuccess, onError },
     );
@@ -218,7 +234,11 @@ export function InvitationConfirmPassword({
         <p className="text-sm" style={{ color: "var(--fg)" }}>
           {CONFIRM_PASSWORD_COPY.body}
         </p>
-        <p className="text-sm font-medium" style={{ color: "var(--fg)" }} data-testid="masked-email">
+        <p
+          className="text-sm font-medium"
+          style={{ color: "var(--fg)" }}
+          data-testid="masked-email"
+        >
           {maskedEmail}
         </p>
         <input
@@ -240,7 +260,11 @@ export function InvitationConfirmPassword({
                   <label htmlFor="invitation-password" className="oidc-sci-fi-label">
                     {t("CONFIRM_PASSWORD.PASSWORD_LABEL")}
                   </label>
-                  <Link to={forgotPasswordUrl} className="oidc-sci-fi-link" style={{ fontSize: "0.75rem" }}>
+                  <Link
+                    to={forgotPasswordUrl}
+                    className="oidc-sci-fi-link"
+                    style={{ fontSize: "0.75rem" }}
+                  >
                     {t("CONFIRM_PASSWORD.FORGOT_PASSWORD")}
                   </Link>
                 </div>
@@ -265,8 +289,18 @@ export function InvitationConfirmPassword({
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2"
-                      style={{ color: "var(--muted)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                      aria-label={showPassword ? t("CONFIRM_PASSWORD.HIDE_PASSWORD") : t("CONFIRM_PASSWORD.SHOW_PASSWORD")}
+                      style={{
+                        color: "var(--muted)",
+                        background: "none",
+                        border: "none",
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                      aria-label={
+                        showPassword
+                          ? t("CONFIRM_PASSWORD.HIDE_PASSWORD")
+                          : t("CONFIRM_PASSWORD.SHOW_PASSWORD")
+                      }
                     >
                       {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
@@ -278,17 +312,23 @@ export function InvitationConfirmPassword({
           )}
         />
 
-        {captchaRequired && <Captcha {...captcha} />}
+        {captchaShown && <Captcha {...captcha} />}
 
         {serverError && (
-          <p id={errorId} role="alert" aria-live="assertive" className="text-sm" style={{ color: "var(--danger)" }}>
+          <p
+            id={errorId}
+            role="alert"
+            aria-live="assertive"
+            className="text-sm"
+            style={{ color: "var(--danger)" }}
+          >
             {serverError}
           </p>
         )}
 
         <button
           type="submit"
-          disabled={disabled || (captchaRequired && !captchaCode)}
+          disabled={disabled || (captchaShown && !captchaCode)}
           className="oidc-sci-fi-btn mt-3 w-full flex items-center justify-center gap-2"
         >
           {pending ? (

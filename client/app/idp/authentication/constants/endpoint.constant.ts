@@ -12,6 +12,7 @@ export const AUTH_ENDPOINTS = {
   CHANGE_PASSWORD: `/api/auth/change-password`,
   REFRESH: `/api/auth/refresh`,
   LOGOUT: `/api/auth/logout`,
+  LOGOUT_ALL: `/api/auth/logout-all`,
   IMPERSONATE: `/api/auth/impersonate`,
   STOP_IMPERSONATION: `/api/auth/impersonation/stop`,
   SOCIAL_AUTHORIZE: `/api/auth/social/authorize`,
@@ -28,6 +29,8 @@ export const AUTH_ENDPOINTS = {
   OIDC_ACCOUNT_LINKS: `/api/oidc/account-links`,
   TOKEN_EXCHANGE: `/api/token/exchange`,
   GET_LOGIN_OPTIONS: `/api/auth/login-options`,
+  // The IAM login page's email step: the provider entries that serve an email's domain (POST, body only).
+  GET_LOGIN_OPTIONS_BY_EMAIL: `/api/auth/login-options/by-email`,
   SIGNUP: `/api/auth/signup`,
   ACTIVATE_ACCOUNT: `/api/iam/users/activate`,
 } as const;
@@ -92,7 +95,6 @@ export const EXECUTION_CONTEXT_ENDPOINTS = {
 // ─── Device flow endpoints (RFC 8628) ──────────────────────────────────────
 
 export { DEVICE_ENDPOINTS } from "./endpoints/device.endpoint";
-
 
 // ─── Signup link (one-click join) ───────────────────────────────────────────
 

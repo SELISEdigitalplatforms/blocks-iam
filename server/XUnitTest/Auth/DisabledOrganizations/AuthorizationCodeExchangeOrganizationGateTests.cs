@@ -65,7 +65,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
                 .ReturnsAsync(new ResolvedAuthorizationClaims());
             _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync((IdentityConfiguration)null!);
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = true });
+                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = true, ClientType = "confidential", TokenEndpointAuthMethod = "client_secret_post", ClientSecret = "s3cret" });
             _tokenService.Setup(t => t.GenerateIdTokenAsync(It.IsAny<OidcClaims>(), It.IsAny<string>(), It.IsAny<int>())).ReturnsAsync("id-token");
             _tokenService.Setup(t => t.GenerateAccessTokenAsync(It.IsAny<OidcClaims>(), It.IsAny<string>(), It.IsAny<int>()))
                 .Callback<OidcClaims, string, int>((claims, _, _) => _accessClaims = claims)
@@ -117,7 +117,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
                 ["client_id"] = "cid",
                 ["redirect_uri"] = "https://app/cb",
                 ["tenant_id"] = "",
-                ["client_secret"] = ""
+                ["client_secret"] = "s3cret"
             });
             return ctx.Request;
         }

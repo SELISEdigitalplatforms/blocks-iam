@@ -1,3 +1,7 @@
+import {
+  getReturnTargetInputs,
+  useLoginReturnTarget,
+} from "@blocks-idp/authentication/hooks/use-return-target";
 import { resolveLoginReturnTarget } from "@blocks-idp/authentication/utils/oidc-utils";
 import { ComponentPropsWithRef } from "react";
 import { Link, useLocation } from "react-router";
@@ -12,40 +16,66 @@ type LoginReturnLinkProps = Omit<ComponentPropsWithRef<"a">, "href"> & {
    * Only for pages inside a live flow — see resolveLoginReturnTarget.
    */
   preferOidcLogin?: boolean;
-  /** Application redirect_uri to use when the URL carries none (see readSsoReturnUri). */
-  fallbackRedirectUri?: string;
+  /** The page's tenant when it is not in the URL (see resolveTenantId). */
+  tenantId?: string;
 };
 
 /**
  * "Back to login" for any page reached from an emailed activation or recovery link.
  *
- * Resolves to the originating application when the link carried its `redirect_uri`,
- * and to IAM's own login only as a fallback. See resolveLoginReturnTarget — the two
+ * Resolves to the originating application once the server has confirmed it, and to IAM's own
+ * login until then. See useLoginReturnTarget and resolveLoginReturnTarget — the two
  * cases need different link elements, which is the whole reason this component exists
  * rather than a bare `<Link to={...}>` at each call site.
  */
-export const LoginReturnLink = ({
-  children,
-  preferOidcLogin,
-  fallbackRedirectUri,
-  ...rest
-}: LoginReturnLinkProps) => {
+export const LoginReturnLink = ({ preferOidcLogin, tenantId, ...rest }: LoginReturnLinkProps) => {
   const location = useLocation();
-  const { href, external } = resolveLoginReturnTarget(
-    location.pathname.startsWith("/oidc"),
-    { preferOidcLogin, fallbackRedirectUri },
-  );
+  const isOidc = location.pathname.startsWith("/oidc");
 
-  if (external) {
+  // Nothing to confirm: IAM's own sign-in, with no call to the server.
+  if (!getReturnTargetInputs(isOidc, preferOidcLogin).needsCheck) {
     return (
-      <a href={href} {...rest}>
+      <ReturnLink destination={resolveLoginReturnTarget(isOidc, { preferOidcLogin })} {...rest} />
+    );
+  }
+
+  return (
+    <ConfirmedReturnLink
+      isOidc={isOidc}
+      preferOidcLogin={preferOidcLogin}
+      tenantId={tenantId}
+      {...rest}
+    />
+  );
+};
+
+/** IAM's sign-in until the server confirms the application, then the application's origin. */
+const ConfirmedReturnLink = ({
+  isOidc,
+  preferOidcLogin,
+  tenantId,
+  ...rest
+}: LoginReturnLinkProps & { isOidc: boolean }) => (
+  <ReturnLink destination={useLoginReturnTarget(isOidc, { preferOidcLogin, tenantId })} {...rest} />
+);
+
+const ReturnLink = ({
+  destination,
+  children,
+  ...rest
+}: Omit<ComponentPropsWithRef<"a">, "href"> & {
+  destination: { href: string; external: boolean };
+}) => {
+  if (destination.external) {
+    return (
+      <a href={destination.href} {...rest}>
         {children}
       </a>
     );
   }
 
   return (
-    <Link to={href} {...rest}>
+    <Link to={destination.href} {...rest}>
       {children}
     </Link>
   );

@@ -12,7 +12,7 @@ namespace Blocks.Api.Controllers
 {
     [ApiController]
     [Route("oidc")]
-    public class AuthorizationController : ControllerBase
+    public class AuthorizationController : ControllerBase // NOSONAR S6960 — already flagged on dev; #753 only adds login_hint to Authorize, split tracked separately
     {
         private readonly IAuthorizationFlowService _authorizationFlowService;
         private readonly IOidcCallbackHandler _oidcCallbackHandler;
@@ -54,7 +54,7 @@ namespace Blocks.Api.Controllers
         /// </summary>
         [HttpGet("authorize")]
         [AllowAnonymous]
-        public async Task<IActionResult> Authorize(
+        public async Task<IActionResult> Authorize( // NOSONAR S107 — 10 OIDC query parameters on dev; #753 adds login_hint as its spec says
             [FromQuery] string client_id,
             [FromQuery] string response_type,
             [FromQuery] string redirect_uri,
@@ -64,9 +64,10 @@ namespace Blocks.Api.Controllers
             [FromQuery] string? code_challenge,
             [FromQuery] string code_challenge_method = "S256",
             [FromQuery] string? prompt = null,
-            [FromQuery] string? tenant_id = null)
+            [FromQuery] string? tenant_id = null,
+            [FromQuery] string? login_hint = null)
         {
-            
+            // login_hint (OIDC Core 3.1.2.1) only reaches the login page URL of an unauthenticated request.
             return await _authorizationFlowService.AuthorizeAsync(
                 client_id,
                 response_type,
@@ -79,7 +80,8 @@ namespace Blocks.Api.Controllers
                 prompt,
                 tenant_id,
                 Request,
-                Response);
+                Response,
+                loginHint: login_hint);
         }
 
         /// <summary>
@@ -241,7 +243,7 @@ namespace Blocks.Api.Controllers
             // offers the way back to the application.
             if (!string.IsNullOrWhiteSpace(result.ClientId) && !string.IsNullOrWhiteSpace(result.RedirectUri))
             {
-                return Redirect(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
+                return LocalRedirect(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
                     new OidcLoginUrlRequest
                     {
                         ClientId = result.ClientId!,
@@ -261,7 +263,7 @@ namespace Blocks.Api.Controllers
             // No request left to rebuild -- an expired or already-consumed state. There is no
             // login card to raise a dialog over and no application to offer a way back to, so
             // the error gets a page of its own rather than a body in the address bar.
-            return Redirect(OidcRedirectUrlBuilder.BuildErrorPageUrl(errorCode, errorMessage, result.TenantId));
+            return LocalRedirect(OidcRedirectUrlBuilder.BuildErrorPageUrl(errorCode, errorMessage, result.TenantId));
         }
 
         /// <summary>
@@ -378,6 +380,9 @@ namespace Blocks.Api.Controllers
                 SsoSignupConfirmationError.OrganizationUnavailable => (StatusCodes.Status409Conflict,
                     Iam.DomainService.Utilities.IdpConstants.SignupOrganizationUnavailableError,
                     Iam.DomainService.Utilities.IdpConstants.SignupOrganizationUnavailableOidcMessage),
+                SsoSignupConfirmationError.EmailNotAllowed => (StatusCodes.Status403Forbidden,
+                    Iam.DomainService.Users.UserManagementMutationService.EmailNotAllowedError,
+                    Iam.DomainService.Users.EmailDomainRules.TenantOnlyDomainsMessage),
                 SsoSignupConfirmationError.OrganizationNameTaken => (StatusCodes.Status409Conflict, "organization_name_taken",
                     "An organization with this name already exists. Choose another name."),
                 SsoSignupConfirmationError.UserInactive => (StatusCodes.Status403Forbidden, "user_inactive",

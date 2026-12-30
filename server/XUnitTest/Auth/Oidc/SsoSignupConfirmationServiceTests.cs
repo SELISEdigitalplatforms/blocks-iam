@@ -599,5 +599,62 @@ namespace XUnitTest.Auth.Oidc
 
             outcome.Error.Should().Be(SsoSignupConfirmationError.AccountLinkRequired);
         }
+
+        // ---------- #753 C16: "Use a different account" drops the typed email ----------
+
+        [Fact]
+        public async Task C16_SwitchAccount_ClearsTheLoginHint_AndKeepsSelectAccount()
+        {
+            var context = Context();
+            context.LoginHint = "jdoe@selisegroup.com";
+            _store[SsoSignupConfirmationService.CacheKey(ConfirmationId)] = JsonSerializer.Serialize(new PendingSsoSignup
+            {
+                SecretHash = SsoSignupConfirmationService.Hash(Secret),
+                TenantId = TenantId,
+                Provider = "google",
+                ExternalUser = PendingExternalUser.From(ExternalUser()),
+                Context = context,
+                CreatedAt = DateTime.UtcNow
+            });
+            string? newState = null;
+            _authService.Setup(a => a.GetOidcSocialAuthorizationUrlAsync("google-client", It.IsAny<string>(), "https://iam.test/oidc/google/callback/tenant-1"))
+                .Callback<string, string, string>((_, state, _) => newState = state)
+                .ReturnsAsync(new OkObjectResult(new { authorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth?x=1" }));
+            var http = Http();
+
+            var outcome = await Create().SwitchAccountAsync(ConfirmationId, http.Request, http.Response);
+
+            outcome.IsSuccess.Should().BeTrue();
+            var stored = _store[$"oidc_context:{newState}"];
+            var restarted = JsonSerializer.Deserialize<OidcContext>(stored)!;
+            restarted.LoginHint.Should().BeNull();
+            restarted.ProviderPrompt.Should().Be(SsoSignInIntent.SelectAccountPrompt);
+            restarted.State.Should().Be("rp-state");
+            stored.Should().NotContain("jdoe@selisegroup.com");
+        }
+
+        [Fact]
+        public async Task C17_TheRestartLoginUrl_NeverCarriesTheLoginHint()
+        {
+            var context = Context();
+            context.LoginHint = "jdoe@selisegroup.com";
+            _store[SsoSignupConfirmationService.CacheKey(ConfirmationId)] = JsonSerializer.Serialize(new PendingSsoSignup
+            {
+                SecretHash = SsoSignupConfirmationService.Hash(Secret),
+                TenantId = TenantId,
+                Provider = "google",
+                ExternalUser = PendingExternalUser.From(ExternalUser()),
+                Context = context,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            var outcome = await Create().GetAsync(ConfirmationId, Http().Request);
+
+            outcome.IsSuccess.Should().BeTrue();
+            outcome.Value!.LoginUrl.Should().StartWith("/oidc/login?client_id=client-1")
+                .And.EndWith("tenant_id=tenant-1")
+                .And.NotContain("login_hint")
+                .And.NotContain("selisegroup");
+        }
     }
 }

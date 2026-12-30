@@ -142,7 +142,9 @@ test.describe("OIDC password panel render loop and recovery screen (blocks-iam#6
     await test.step("[Positive] step 3: submit sends the password and lands on the success page (H5)", async () => {
       await submit.click();
       await expect(page).toHaveURL(/\/oidc\/activate-success/, { timeout: 30_000 });
-      await expect(page.getByText(/account activated/i)).toBeVisible({ timeout: 30_000 });
+      // The success page's own title. getByText also matched the activation node label of the
+      // hosted-page animation panel ("Account activated") while it was still in the DOM.
+      await expect(page.getByRole("heading", { name: /account activated/i })).toBeVisible({ timeout: 30_000 });
       expect(activatePayload?.code).toBe("render-loop-code");
       expect(activatePayload?.password).toBe(VALID_PASSWORD);
       expect(reactErrors).toEqual([]);

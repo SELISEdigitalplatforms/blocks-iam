@@ -38,7 +38,22 @@ namespace Iam.DomainService.Batch
         IReadOnlyDictionary<string, IReadOnlySet<string>> LiveRoles,
         IReadOnlyDictionary<string, User> UsersByEmail,
         BatchCaller Caller,
-        string DefaultLanguage = LanguageDefaults.Fallback);
+        string DefaultLanguage = LanguageDefaults.Fallback,
+        IReadOnlyDictionary<string, EmailDecision>? EmailDecisions = null)
+    {
+        /// <summary>The batch error code when the email check refused this (new) email, else null.</summary>
+        public string? EmailRefusalCode(string? email)
+        {
+            if (EmailDecisions is null || email is null || !EmailDecisions.TryGetValue(email, out var decision) || decision.IsAllowed)
+            {
+                return null;
+            }
+
+            return decision.Refusal == EmailRefusal.NotInTenantDomains
+                ? BatchErrorCodes.EmailNotAllowedForTenant
+                : BatchErrorCodes.EmailNotAllowed;
+        }
+    }
 
     public enum BatchItemOutcome
     {
@@ -116,6 +131,13 @@ namespace Iam.DomainService.Batch
         {
             var data = item.Data;
             preload.UsersByEmail.TryGetValue(data.Email ?? string.Empty, out var existing);
+
+            // Only a new account is refused: an existing user keeps working and can still get new access.
+            var emailRefusal = existing is null ? preload.EmailRefusalCode(data.Email) : null;
+            if (emailRefusal is not null)
+            {
+                return Failed(item, [BatchErrorCodes.Error(BatchRequestValidator.EmailField, emailRefusal)]);
+            }
 
             var errors = new List<BatchItemError>();
             var memberships = ResolveMemberships(data, existing, preload, errors);

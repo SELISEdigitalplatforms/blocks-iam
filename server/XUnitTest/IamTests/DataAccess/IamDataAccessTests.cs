@@ -211,6 +211,35 @@ public class IamDataAccessTests : IDisposable
         await _sut.EditFilterAsync(IamSchemas.User, UserFilter, "test", "T1");
         _resolver.Verify(r => r.ResolveMutationFilterAsync("User", PolicyOperation.EDIT, It.IsAny<BsonDocument>(), It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    // blocks-iam#753 spec §6.1: IdentityProviderDomains is IAM-owned like BatchJob: no schema, resolver never asked, not governed.
+    [Fact]
+    public async Task IdentityProviderDomainsStore_HasNoSchema_TheResolverIsNotAsked_AndNothingIsLogged()
+    {
+        var filter = Builders<Authentication.DomainService.Entities.IdentityProviderDomains>.Filter.Eq(d => d.ItemId, "idp-1");
+
+        var scope = await _sut.ReadAsync(IamSchemas.IdentityProviderDomains, filter, "test");
+        (await _sut.EditFilterAsync(IamSchemas.IdentityProviderDomains, filter, "test")).Should().BeSameAs(filter);
+        (await _sut.DeleteFilterAsync(IamSchemas.IdentityProviderDomains, filter, "test")).Should().BeSameAs(filter);
+        (await _sut.InsertAllowedAsync(IamSchemas.IdentityProviderDomains, "test")).Should().BeTrue();
+
+        scope.Granted.Should().BeTrue();
+        scope.Filter.Should().BeSameAs(filter);
+        _resolver.VerifyNoOtherCalls();
+        _logger.Invocations.Should().NotContain(i => i.Method.Name == "Log" && (LogLevel)i.Arguments[0] == LogLevel.Warning);
+        IamSchemas.IdentityProviderDomains.Should().Be("IdentityProviderDomains");
+        IamSchemas.HasNoSchema(IamSchemas.IdentityProviderDomains).Should().BeTrue();
+        IamSchemas.HasNoSchema(IamSchemas.BatchJob).Should().BeTrue();
+        IamSchemas.HasNoSchema(IamSchemas.IdentityProvider).Should().BeFalse();
+        IamSchemas.HasNoSchema("identityproviderdomains").Should().BeFalse();
+    }
+
+    [Fact]
+    public void IdentityProviderDomainsStore_IsNotGoverned()
+    {
+        IamSchemas.For(typeof(Authentication.DomainService.Entities.IdentityProviderDomains)).Should().BeNull();
+        IamSchemas.For(typeof(IdentityProvider)).Should().Be(IamSchemas.IdentityProvider);
+    }
 }
 
 /// <summary>ResolvedRead has an internal constructor (Genesis builds it); tests create it by reflection.</summary>

@@ -105,6 +105,31 @@ describe("SignupForm", () => {
     expect(screen.getByRole("button", { name: /Join Acme/ })).toBeInTheDocument();
   });
 
+  it("links to the tenant's own terms and privacy pages", () => {
+    h.oidcUiConfig = {
+      captcha: null,
+      template: {
+        ...OIDC_UI_TEMPLATE_FIXTURE,
+        pages: {
+          ...OIDC_UI_TEMPLATE_FIXTURE.pages,
+          signup: {
+            ...OIDC_UI_TEMPLATE_FIXTURE.pages.signup,
+            termsLinkUrl: "https://tenant.example/terms",
+            privacyLinkUrl: "https://tenant.example/privacy",
+          },
+        },
+      },
+    };
+    renderForm();
+    const terms = screen.getByRole("link", { name: "Terms" });
+    const privacy = screen.getByRole("link", { name: "Privacy" });
+    expect(terms).toHaveAttribute("href", "https://tenant.example/terms");
+    expect(privacy).toHaveAttribute("href", "https://tenant.example/privacy");
+    for (const link of [terms, privacy]) {
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
+  });
+
   it("hides the form when email signup is disabled", () => {
     renderForm({ emailSignUpEnabled: false });
     expect(screen.queryByPlaceholderText("Jane")).toBeNull();

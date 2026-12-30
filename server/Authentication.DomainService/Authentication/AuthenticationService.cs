@@ -1,4 +1,6 @@
 using Authentication.DomainService.Dtos;
+using Authentication.DomainService.Authentication.EmailDomainRouting;
+using Authentication.DomainService.Authentication.RequestModel;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.Utilities;
 using Authentication.DomainService.Entities;
@@ -33,7 +35,6 @@ namespace Authentication.DomainService.Authentication
 {
     public sealed class AuthenticationService : IAuthenticationService
     {
-        private static readonly HttpClient BackchannelHttpClient = new();
         private readonly ILogger<AuthenticationService> _logger;
         private readonly ICacheClient _cacheClient;
         private readonly IAuthenticationRepository _authenticationRepository;
@@ -43,6 +44,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IUserActivityDispatcher _userActivityDispatcher;
         private readonly IRefreshTokenRepository _refreshTokenRepository;
         private readonly ILoginPolicyService _loginPolicy;
+        private readonly IHttpClientFactory _httpClientFactory;
 
         private const string PublicCertCachePrefix = "tetocertpublic::";
 
@@ -55,7 +57,8 @@ namespace Authentication.DomainService.Authentication
             ITenants tenants,
             IUserActivityDispatcher userActivityDispatcher,
             IRefreshTokenRepository refreshTokenRepository,
-            ILoginPolicyService loginPolicy
+            ILoginPolicyService loginPolicy,
+            IHttpClientFactory httpClientFactory
         )
         {
             _logger = logger;
@@ -67,6 +70,7 @@ namespace Authentication.DomainService.Authentication
             _userActivityDispatcher = userActivityDispatcher;
             _refreshTokenRepository = refreshTokenRepository;
             _loginPolicy = loginPolicy;
+            _httpClientFactory = httpClientFactory;
         }
 
         public async Task<IActionResult> BuildFlowResultAsync(AuthenticationFlowResult result, HttpContext httpContext)
@@ -215,7 +219,7 @@ namespace Authentication.DomainService.Authentication
                 var revoked = await _authSession.RevokeSessionAsync(sessionId, "logout");
                 if (!revoked)
                 {
-                    _logger.LogWarning("IdP session revoke returned false during logout: {SessionId}", sessionId);
+                    _logger.LogWarning("IdP session revoke returned false during logout: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 }
 
                 return;
@@ -223,7 +227,7 @@ namespace Authentication.DomainService.Authentication
 
             if (ownAccounts.Count == 0)
             {
-                _logger.LogWarning("IdP session {SessionId} holds no account for user {UserId}; nothing removed during logout", sessionId, userId);
+                _logger.LogWarning("IdP session {SessionFingerprint} holds no account for user {UserId}; nothing removed during logout", SecretLogMask.Fingerprint(sessionId), userId);
                 return;
             }
 
@@ -238,7 +242,7 @@ namespace Authentication.DomainService.Authentication
             var removed = await _authSession.RemoveAccountAsync(sessionId, userId, tenantId);
             if (!removed)
             {
-                _logger.LogWarning("IdP session account removal returned false during logout: session {SessionId}, user {UserId}, tenant {TenantId}", sessionId, userId, tenantId);
+                _logger.LogWarning("IdP session account removal returned false during logout: session {SessionFingerprint}, user {UserId}, tenant {TenantId}", SecretLogMask.Fingerprint(sessionId), userId, tenantId);
             }
         }
 
@@ -270,13 +274,18 @@ namespace Authentication.DomainService.Authentication
 
         }
 
-        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest)
+        /// <summary>
+        /// Revokes every refresh token the request identifies: all <c>rt_*</c> cookies, plus
+        /// <paramref name="presentedRefreshToken"/>, the only one a caller without cookies (API, SDK, CLI) has.
+        /// Success with nothing revoked is reserved for a request that identified no token at all.
+        /// </summary>
+        public async Task<LogoutResponse> LogoutUserFromAllSites(HttpRequest httpRequest, string? presentedRefreshToken = null)
         {
             _logger.LogInformation("Logout from all sites process start");
 
             var refreshTokenCookiePrefix = $"{IdpConstants.RefreshTokenCookieName}_";
             var idpSessionIds = new List<string>();
-            var processedAny = false;
+            var processedTokens = new HashSet<string>(StringComparer.Ordinal);
             var anySuccess = false;
 
             foreach (var cookie in httpRequest.Cookies)
@@ -293,31 +302,44 @@ namespace Authentication.DomainService.Authentication
                     continue;
                 }
 
-                processedAny = true;
-
-                var refreshTokenSession = await ReadRefreshTokenCacheAsync(refreshToken);
-                var result = await ProcessLogout(refreshToken, httpRequest, refreshTokenSession);
-
-                if (result && !string.IsNullOrWhiteSpace(refreshTokenSession?.SessionId) && !idpSessionIds.Contains(refreshTokenSession?.SessionId))
-                {
-                    idpSessionIds.Add(refreshTokenSession!.SessionId!);
-                }
-
-                anySuccess |= result;
+                var result = await RevokeOneAsync(refreshToken);
 
                 _logger.LogInformation(
                     "Logout from all sites processed cookie {CookieKey} (success={Success})",
-                    cookie.Key,
+                    LogText.Clean(cookie.Key),
                     result);
+            }
+
+            if (!string.IsNullOrWhiteSpace(presentedRefreshToken) && !processedTokens.Contains(presentedRefreshToken))
+            {
+                var result = await RevokeOneAsync(presentedRefreshToken);
+
+                _logger.LogInformation("Logout from all sites processed the presented refresh token (success={Success})", result);
             }
 
             await ProcessTimeline(httpRequest, false);
 
             return new LogoutResponse
             {
-                IsSuccess = anySuccess || !processedAny,
+                IsSuccess = anySuccess || processedTokens.Count == 0,
                 IdpSessionIds = idpSessionIds,
             };
+
+            async Task<bool> RevokeOneAsync(string refreshToken)
+            {
+                processedTokens.Add(refreshToken);
+
+                var refreshTokenSession = await ReadRefreshTokenCacheAsync(refreshToken);
+                var result = await ProcessLogout(refreshToken, httpRequest, refreshTokenSession);
+
+                if (result && !string.IsNullOrWhiteSpace(refreshTokenSession?.SessionId) && !idpSessionIds.Contains(refreshTokenSession.SessionId))
+                {
+                    idpSessionIds.Add(refreshTokenSession.SessionId);
+                }
+
+                anySuccess |= result;
+                return result;
+            }
         }
 
         public async Task<LogoutFlowResult> ExecuteLogoutAsync(LogoutRequest request, HttpContext httpContext)
@@ -325,7 +347,8 @@ namespace Authentication.DomainService.Authentication
             _logger.LogInformation("Logout flow start");
 
             DomainResolver.ResetToOriginalBlocksContextForImpersonation();
-            var refreshToken = string.IsNullOrWhiteSpace(request?.RefreshToken)? CookieToken(httpContext.Request) : request!.RefreshToken;
+            var bodyToken = string.IsNullOrWhiteSpace(request?.RefreshToken) ? request?.OAuthRefreshToken : request.RefreshToken;
+            var refreshToken = string.IsNullOrWhiteSpace(bodyToken) ? CookieToken(httpContext.Request) : bodyToken;
 
             if (string.IsNullOrWhiteSpace(refreshToken))
             {
@@ -339,7 +362,7 @@ namespace Authentication.DomainService.Authentication
 
             var tenant = _tenants.GetTenantByID(BlocksContext.GetContext()?.TenantId ?? "");
             var logoutResult = tenant.IsRootTenant?
-                               await LogoutUserFromAllSites(httpContext.Request):
+                               await LogoutUserFromAllSites(httpContext.Request, refreshToken):
                                await LogoutUser(refreshToken, httpContext.Request);
 
             if (!logoutResult.IsSuccess)
@@ -620,13 +643,7 @@ namespace Authentication.DomainService.Authentication
 
             // Return only metadata, NOT authorization URLs
             var ssoInfo = socialProviders.Any()
-                          ? socialProviders.Select(provider => new
-                          {
-                              provider = provider.Provider,
-                              displayName = provider.DisplayName,
-                              icon = provider.Provider, // Can be URL or icon name
-                              clientId = provider.ClientId,
-                          }).ToList()
+                          ? socialProviders.Select(SsoInfoItem.From).ToList()
                           : null;
 
 
@@ -651,9 +668,123 @@ namespace Authentication.DomainService.Authentication
                 SignIn = new
                 {
                     Embedded = new { byPlace.Embedded.Password, byPlace.Embedded.Social },
-                    Oidc = new { byPlace.Oidc.Password, byPlace.Oidc.Social }
+                    Oidc = new { byPlace.Oidc.Password, byPlace.Oidc.Social, EmailFirst = await IsEmailFirstAsync(byPlace.Oidc) }
                 }
             });
+        }
+
+        /// <summary>
+        /// One item of <c>ssoInfo</c>: metadata only, never an authorization URL. Shared by <c>login-options</c>
+        /// and the email lookup, so both list a provider entry exactly the same way.
+        /// </summary>
+        private sealed record SsoInfoItem(
+            [property: System.Text.Json.Serialization.JsonPropertyName("provider")] string Provider,
+            [property: System.Text.Json.Serialization.JsonPropertyName("displayName")] string? DisplayName,
+            [property: System.Text.Json.Serialization.JsonPropertyName("icon")] string Icon,
+            [property: System.Text.Json.Serialization.JsonPropertyName("clientId")] string ClientId)
+        {
+            public static SsoInfoItem From(IdentityProvider provider) =>
+                new(provider.Provider, provider.DisplayName, provider.Provider /* Can be URL or icon name */, provider.ClientId);
+        }
+
+        /// <summary>
+        /// Whether the IAM login page asks for the email first (<c>signIn.oidc.emailFirst</c>): (a) the project's
+        /// switch and its OIDC switch are both on, (c) the page offers more than one way to sign in, counting
+        /// provider entries, not kinds, and (b) at least one of its entries has a domain. (b) is asked last,
+        /// so a project with the switch off costs one configuration read and no domains query.
+        /// </summary>
+        private async Task<bool> IsEmailFirstAsync(LoginOptions oidc)
+        {
+            var state = await _authenticationRepository.GetEmailFirstSignInStateAsync();
+            if (state is not { EmailFirstSignIn: true, IsOidcEnabled: true })
+                return false;
+
+            var entries = oidc.Providers.Count;
+            var moreThanOneWay = (oidc.Password && entries >= 1) || entries >= 2;
+            if (!moreThanOneWay)
+                return false;
+
+            return await _authenticationRepository.AnyIdentityProviderHasDomainsAsync(oidc.Providers.Select(p => p.ItemId).ToList());
+        }
+
+        private const string LookupInvalidRequestMessage =
+            "Send exactly one of email or domain with a valid domain, and at most one of client_id or oidcClientId.";
+
+        /// <summary>
+        /// <c>POST auth/login-options/by-email</c>: the provider entries the place and client allow (as
+        /// <c>login-options</c> lists them in <c>ssoInfo</c>, oldest first) whose domains contain the email's
+        /// domain exactly. Never reads accounts, so the answer is the same whether an account exists or not;
+        /// never returns a domain list; not cached; not governed by the email-first switch or OIDC switch.
+        /// </summary>
+        public async Task<IActionResult> GetLoginOptionsByEmailAsync(LoginOptionsByEmailRequest? request)
+        {
+            if (request == null || !TryReadLookupDomain(request, out var domain))
+                return new BadRequestObjectResult(new { error = LoginHintRules.InvalidRequest, error_description = LookupInvalidRequestMessage });
+
+            var target = await ResolveLookupTargetAsync(request.ClientId, request.OidcClientId);
+            if (target.Refusal != null)
+                return target.Refusal;
+
+            var allowed = (await _loginPolicy.GetOptionsByPlaceAsync(target.Client)).For(target.Channel).Providers;
+            var matching = allowed.Count == 0
+                ? []
+                : await _authenticationRepository.GetIdentityProviderIdsWithDomainAsync(allowed.Select(p => p.ItemId).ToList(), domain)
+                  ?? [];
+            var providers = allowed.Where(p => matching.Contains(p.ItemId)).Select(SsoInfoItem.From).ToList();
+
+            _logger.LogDebug("Login options by email: {MatchCount} match(es)", providers.Count);
+
+            return new OkObjectResult(new { method = providers.Count > 0 ? "provider" : "password", providers });
+        }
+
+        /// <summary>
+        /// Exactly one of email or domain, at most one client id, and a valid domain: the part after the
+        /// last '@' of the email, or the domain as given, normalised. The local part is never used.
+        /// </summary>
+        private static bool TryReadLookupDomain(LoginOptionsByEmailRequest request, out string domain)
+        {
+            domain = string.Empty;
+            var hasEmail = !string.IsNullOrWhiteSpace(request.Email);
+            var hasDomain = !string.IsNullOrWhiteSpace(request.Domain);
+            if (hasEmail == hasDomain)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(request.ClientId) && !string.IsNullOrWhiteSpace(request.OidcClientId))
+                return false;
+
+            string raw;
+            if (hasEmail)
+            {
+                var at = request.Email!.LastIndexOf('@');
+                if (at < 0)
+                    return false;
+                raw = request.Email[(at + 1)..];
+            }
+            else
+            {
+                raw = request.Domain!;
+            }
+
+            return EmailDomainNormalizer.TryNormalize(raw, out domain);
+        }
+
+        /// <summary>
+        /// client_id: the IAM login page's options for that client, which must exist and be active (stricter
+        /// than <c>login-options</c>, so a wrong project fails instead of answering with its providers).
+        /// oidcClientId: an app's own form, narrowed by that client. Neither: the embedded options.
+        /// </summary>
+        private async Task<LoginOptionsTarget> ResolveLookupTargetAsync(string? oidcClientId, string? appClientId)
+        {
+            if (!string.IsNullOrWhiteSpace(oidcClientId))
+            {
+                var client = await _authenticationRepository.GetOidcClientRegistrationAsync(oidcClientId);
+                return client is { IsActive: true }
+                    ? new LoginOptionsTarget(LoginChannel.Oidc, client, null)
+                    : new LoginOptionsTarget(LoginChannel.Oidc, null, UnknownAppClient());
+            }
+
+            var (appClient, refused) = await ResolveAppClientAsync(appClientId);
+            return new LoginOptionsTarget(LoginChannel.Embedded, appClient, refused ? UnknownAppClient() : null);
         }
 
         /// <summary>
@@ -661,7 +792,30 @@ namespace Authentication.DomainService.Authentication
         /// Standard OAuth 2.0 Authorization Code flow initialization. An app that names its OIDC client
         /// (appClientId) is held to that client's sign-in rules as well; naming none changes nothing.
         /// </summary>
-        public async Task<IActionResult> GetSocialAuthorizationUrlAsync(string clientId, string redirectUri, string? appClientId = null)
+        public Task<IActionResult> GetSocialAuthorizationUrlAsync(string clientId, string redirectUri, string? appClientId = null) =>
+            StartSocialAuthorizationAsync(clientId, redirectUri, appClientId, loginHint: null, prompt: null);
+
+        /// <summary>
+        /// <c>POST auth/social/initiate</c>: the GET's checks, errors and response, plus an optional login hint
+        /// and <c>prompt=select_account</c>, both validated before anything is read or cached, and appended for
+        /// Google and Microsoft only. The cached state never holds the hint.
+        /// </summary>
+        public Task<IActionResult> InitiateSocialAuthenticationAsync(InitiateSocialAuthenticationRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (!LoginHintRules.IsValidHint(request.LoginHint))
+                return Task.FromResult<IActionResult>(HintInvalidRequest(LoginHintRules.InvalidLoginHintMessage));
+
+            if (!LoginHintRules.IsValidPrompt(request.Prompt))
+                return Task.FromResult<IActionResult>(HintInvalidRequest(LoginHintRules.InvalidPromptMessage));
+
+            return StartSocialAuthorizationAsync(request.ClientId, request.RedirectUri, request.OidcClientId, request.LoginHint, request.Prompt);
+        }
+
+        private static BadRequestObjectResult HintInvalidRequest(string description) =>
+            new(new { error = LoginHintRules.InvalidRequest, error_description = description });
+
+        private async Task<IActionResult> StartSocialAuthorizationAsync(string clientId, string redirectUri, string? appClientId, string? loginHint, string? prompt)
         {
             if (string.IsNullOrWhiteSpace(clientId))
                 return new BadRequestObjectResult(new { error = "client_id_required", error_description = "Client ID is required" });
@@ -705,7 +859,8 @@ namespace Authentication.DomainService.Authentication
 
                 // Build authorization URL
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
-                var authorizationUrl = BuildAuthorizationUrl(identityProvider, state, checkedRedirectUri, scope);
+                var authorizationUrl = BuildAuthorizationUrl(identityProvider, state, checkedRedirectUri, scope)
+                    + ProviderHintParameters(identityProvider, loginHint, prompt);
 
                 return new OkObjectResult(new
                 {
@@ -715,7 +870,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error getting social authorization URL for provider: {Provider}", clientId);
+                _logger.LogError(ex, "Error getting social authorization URL for provider: {Provider}", LogText.Clean(clientId));
                 return AuthorizationUrlFailed();
             }
         }
@@ -787,6 +942,9 @@ namespace Authentication.DomainService.Authentication
                 var scope = identityProvider.Scope ?? IdpConstants.OpenIdProfileEmailScope;
                 var authorizationUrl = BuildAuthorizationUrl(identityProvider, socialState, checkedRedirectUri, scope);
 
+                // The email the person typed on the IAM login page, for Google and Microsoft only.
+                authorizationUrl += ProviderHintParameters(identityProvider, oidcContext?.LoginHint, prompt: null);
+
                 // "Use a different account": only then does the provider get asked for its account chooser,
                 // and only Google and Microsoft, which both define prompt=select_account.
                 if (ShouldAskProviderToSelectAccount(oidcContext, identityProvider))
@@ -802,15 +960,42 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error getting OIDC social authorization URL for provider: {ClientId}", providerClientId);
+                _logger.LogError(ex, "Error getting OIDC social authorization URL for provider: {ClientId}", LogText.Clean(providerClientId));
                 return AuthorizationUrlFailed();
             }
         }
 
         internal static bool ShouldAskProviderToSelectAccount(OidcContext? context, IdentityProvider provider) =>
             string.Equals(context?.ProviderPrompt, SsoSignInIntent.SelectAccountPrompt, StringComparison.Ordinal)
-            && (string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Google, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Microsoft, StringComparison.OrdinalIgnoreCase));
+            && TakesLoginHintAndPrompt(provider);
+
+        /// <summary>Google and Microsoft both define <c>login_hint</c> and <c>prompt=select_account</c>.</summary>
+        private static bool TakesLoginHintAndPrompt(IdentityProvider provider) =>
+            string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Google, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(provider.Provider?.Trim(), SocialProviderEndpoints.Microsoft, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// <c>&amp;login_hint=</c> (percent-encoded, so it can never add or replace a parameter) and
+        /// <c>&amp;prompt=select_account</c> for Google and Microsoft; nothing for other providers or when
+        /// neither is given. The hint is logged with its local part masked.
+        /// </summary>
+        private string ProviderHintParameters(IdentityProvider provider, string? loginHint, string? prompt)
+        {
+            if (!TakesLoginHintAndPrompt(provider))
+                return string.Empty;
+
+            var parameters = string.Empty;
+            if (!LoginHintRules.IsAbsent(loginHint))
+            {
+                parameters += $"&login_hint={Uri.EscapeDataString(loginHint!)}";
+                _logger.LogDebug("Social sign-in for {ClientId} carries a login hint {LoginHint}", LogText.Clean(provider.ClientId), LogText.Clean(EmailLogMask.Mask(loginHint)));
+            }
+
+            if (!LoginHintRules.IsAbsent(prompt))
+                parameters += $"&prompt={Uri.EscapeDataString(LoginHintRules.SelectAccount)}";
+
+            return parameters;
+        }
 
         /// <summary>
         /// The redirect URI sent to a social provider. A caller-given URI is used only when it exactly
@@ -931,10 +1116,13 @@ namespace Authentication.DomainService.Authentication
                 user_id = bc?.UserId,
                 tenant_id = bc?.TenantId,
                 event_name = "logout_all",
-                session_id = httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)],
+                // Never the session id itself: it is the sign-in cookie. A receiver that holds the
+                // token's sid can compute the same fingerprint (first 12 hex characters of its SHA-256).
+                session_id = SecretLogMask.Fingerprint(httpRequest.Cookies[IdpConstants.BuildIdpSessionCookieKey(bc?.TenantId)]),
                 occurred_at_utc = DateTime.UtcNow
             };
 
+            using var httpClient = _httpClientFactory.CreateClient(OutboundHttpClients.BackchannelLogout);
             const int maxAttempts = 3;
             var allSucceeded = true;
             foreach (var uri in backchannelUris)
@@ -946,7 +1134,7 @@ namespace Authentication.DomainService.Authentication
 
                     try
                     {
-                        var response = await BackchannelHttpClient.PostAsJsonAsync(uri!, requestPayload);
+                        using var response = await httpClient.PostAsJsonAsync(uri!, requestPayload);
                         if (response.IsSuccessStatusCode)
                         {
                             delivered = true;
@@ -1100,7 +1288,7 @@ namespace Authentication.DomainService.Authentication
             };
 
             var grantedScopes = GetGrantedScopes(principal);
-            var user = await _authenticationRepository.GetUserByIdAsync(sub);
+            var user = IsEnvironmentGone() ? null : await _authenticationRepository.GetUserByIdAsync(sub);
 
             if (HasScope(grantedScopes, "profile"))
             {
@@ -1136,6 +1324,13 @@ namespace Authentication.DomainService.Authentication
 
             return (true, userInfo);
         }
+
+        /// <summary>
+        /// The caller is inside an environment that was deleted: there is no user store left to read. The console still
+        /// has to learn who is signed in, or it cannot offer to leave the environment.
+        /// </summary>
+        private bool IsEnvironmentGone() =>
+            BlocksContext.GetContext() is { Impersonated: true } context && _tenants.GetTenantByID(context.TenantId) is null;
 
         public async Task<Dictionary<string, object>?> BuildStandardOidcUserInfoAsync(ClaimsPrincipal principal)
         {
@@ -1549,12 +1744,12 @@ namespace Authentication.DomainService.Authentication
             return await _authenticationDomainService.GetIdentityProviderAsync(provider);
         }
 
-        public async Task<IdentityProvider?> GetIdentityProviderByIdAsync(string id)
+        public async Task<IdentityProviderResponse?> GetIdentityProviderByIdAsync(string id)
         {
             return await _authenticationDomainService.GetIdentityProviderByIdAsync(id);
         }
 
-        public async Task<List<IdentityProvider>> GetAllIdentityProvidersAsync()
+        public async Task<List<IdentityProviderResponse>> GetAllIdentityProvidersAsync()
         {
             return await _authenticationDomainService.GetAllIdentityProvidersAsync();
         }
@@ -1583,16 +1778,22 @@ namespace Authentication.DomainService.Authentication
             try
             {
                 var collection = _authenticationRepository.GetCollectionByName<BsonDocument>("ProjectPeoples");
+                // A row alone is an invitation, not membership: it counts once the person accepted it or
+                // owns the environment, the same rule blocks-os applies to the console's project list.
+                // Only the boolean true matches, so a missing flag or any other value reads as false.
                 var filter = Builders<BsonDocument>.Filter.And(
                     Builders<BsonDocument>.Filter.Eq("UserId", userId),
-                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId)
+                    Builders<BsonDocument>.Filter.Eq("TenantId", targetTenantId),
+                    Builders<BsonDocument>.Filter.Or(
+                        Builders<BsonDocument>.Filter.Eq("IsCreator", true),
+                        Builders<BsonDocument>.Filter.Eq("IsInvitationConfirmed", true))
                 );
 
                 return await collection.Find(filter).Limit(1).AnyAsync();
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to validate ProjectPeople share for user {UserId} and tenant {TenantId}", userId, targetTenantId);
+                _logger.LogError(ex, "Failed to validate ProjectPeople share for user {UserId} and tenant {TenantId}", LogText.Clean(userId), LogText.Clean(targetTenantId));
                 return false;
             }
         }
@@ -1637,6 +1838,15 @@ namespace Authentication.DomainService.Authentication
 
             if (rootRefreshCache == null)
             {
+                return new UnauthorizedObjectResult(new { error = OAuthError.SessionExpired });
+            }
+
+            // The session being rotated must be the caller's own: impersonation rotates it into a token
+            // for the user, so a session of anyone else is refused. (The IdP callback has no signed-in
+            // caller; it rotates the session its own code exchange has just issued.)
+            if (!string.IsNullOrWhiteSpace(bc.UserId) && !IsSessionOf(rootRefreshCache.UserId, userId))
+            {
+                await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStartDenied, userId, request.TargetTenantId, IdpConstants.SeverityWarn, "refresh_session_of_another_user", rootTenant.TenantId);
                 return new UnauthorizedObjectResult(new { error = OAuthError.SessionExpired });
             }
 
@@ -1696,14 +1906,14 @@ namespace Authentication.DomainService.Authentication
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Failed to create impersonation session record for user {UserId}", userId);
+                    _logger.LogError(ex, "Failed to create impersonation session record for user {UserId}", LogText.Clean(userId));
                     return new ObjectResult(new { error = OAuthError.SessionCreationFailed, error_description = "Failed to create impersonation session" })
                     {
                         StatusCode = StatusCodes.Status500InternalServerError
                     };
                 }
 
-                _logger.LogInformation("Impersonation started by user {UserId} from root tenant {RootTenantId} to target tenant {TargetTenantId}", userId, rootTenant.TenantId, request.TargetTenantId);
+                _logger.LogInformation("Impersonation started by user {UserId} from root tenant {RootTenantId} to target tenant {TargetTenantId}", LogText.Clean(userId), rootTenant.TenantId, LogText.Clean(request.TargetTenantId));
                 await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStarted, userId, request.TargetTenantId, IdpConstants.SeverityInfo, IdpConstants.StatusSuccess, rootTenant.TenantId);
 
                 var tokenRequest = new TokenRequest
@@ -1743,7 +1953,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error during impersonation for user {UserId} to tenant {TargetTenantId}", userId, request.TargetTenantId);
+                _logger.LogError(ex, "Unexpected error during impersonation for user {UserId} to tenant {TargetTenantId}", LogText.Clean(userId), LogText.Clean(request.TargetTenantId));
                 return new ObjectResult(new { error = "impersonation_failed", error_description = "An unexpected error occurred during impersonation" })
                 {
                     StatusCode = StatusCodes.Status500InternalServerError
@@ -1751,6 +1961,10 @@ namespace Authentication.DomainService.Authentication
             }
 
         }
+        /// <summary>A session that names a user belongs to that user only.</summary>
+        private static bool IsSessionOf(string? sessionUserId, string userId)
+            => string.IsNullOrWhiteSpace(sessionUserId) || string.Equals(sessionUserId, userId, StringComparison.Ordinal);
+
         private static bool AppendCookies(TokenResponse response, HttpResponse httpResponse, string domain)
         {
             return CookieHelper.AppendCookies(response, httpResponse, domain);
@@ -1900,7 +2114,7 @@ namespace Authentication.DomainService.Authentication
             if (isRetryOfFinishedStop)
             {
                 // Recorded and audited by the attempt whose answer was lost.
-                _logger.LogInformation("Impersonation stop retried after it had already finished; root session issued again for session {SessionId}", impersonationSessionId);
+                _logger.LogInformation("Impersonation stop retried after it had already finished; root session issued again for session {SessionId}", LogText.Clean(impersonationSessionId));
             }
             else
             {
@@ -1916,7 +2130,7 @@ namespace Authentication.DomainService.Authentication
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to cleanup impersonation session {SessionId}", impersonationSessionId);
+                    _logger.LogWarning(ex, "Failed to cleanup impersonation session {SessionId}", LogText.Clean(impersonationSessionId));
                 }
 
                 await WriteImpersonationAuditEventAsync(httpRequest, LoginAuditEvents.ImpersonationStopped, bc!.UserId, session.TargetTenantId, IdpConstants.SeverityInfo, IdpConstants.StatusSuccess, rootTenant.TenantId);
@@ -1961,7 +2175,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(request.TargetTenantId))
             {
-                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "target_tenant_id is required" }), string.Empty, null!);
+                return (new BadRequestObjectResult(new { error = "invalid_request", error_description = "targeted_tenant_id is required" }), string.Empty, null!);
             }
 
             var targetTenant = _tenants.GetTenantByID(request.TargetTenantId);
@@ -2016,6 +2230,7 @@ namespace Authentication.DomainService.Authentication
             var existingSession = await _authenticationRepository.GetImpersonationSessionByIdAsync(existingSessionId);
             if (existingSession == null
                 || existingSession.Status != "active"
+                || !IsSessionOf(existingSession.UserId, userId)
                 || !string.Equals(existingSession.TargetTenantId, request.TargetTenantId, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
@@ -2052,7 +2267,7 @@ namespace Authentication.DomainService.Authentication
 
                 if (!string.IsNullOrWhiteSpace(newTokenResponse.Error))
                 {
-                    _logger.LogError("Token issuance failed during org switch for session {SessionId}. Error: {Error}", existingSessionId, newTokenResponse.Error);
+                    _logger.LogError("Token issuance failed during org switch for session {SessionId}. Error: {Error}", LogText.Clean(existingSessionId), LogText.Clean(newTokenResponse.Error));
                     return new ObjectResult(new { error = newTokenResponse.Error, error_description = "Failed to issue new tokens after organization switch" })
                     {
                         StatusCode = StatusCodes.Status500InternalServerError
@@ -2064,7 +2279,7 @@ namespace Authentication.DomainService.Authentication
                 var cookiesSet = AppendCookies(newTokenResponse, httpResponse, rootDomain);
                 if (cookiesSet)
                 {
-                    _logger.LogInformation("Organization switched by user {UserId} in impersonation session {SessionId} to org {OrgId} with new tokens", bcUserId, existingSessionId, request.OrganizationId);
+                    _logger.LogInformation("Organization switched by user {UserId} in impersonation session {SessionId} to org {OrgId} with new tokens", LogText.Clean(bcUserId), LogText.Clean(existingSessionId), LogText.Clean(request.OrganizationId));
                 }
 
                 var orgSwitchPayload = TokenResponsePayload.Build(newTokenResponse, cookiesSet);
@@ -2074,7 +2289,7 @@ namespace Authentication.DomainService.Authentication
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error during organization switch for session {SessionId}", existingSessionId);
+                _logger.LogError(ex, "Unexpected error during organization switch for session {SessionId}", LogText.Clean(existingSessionId));
                 return new ObjectResult(new { error = "org_switch_failed", error_description = "An unexpected error occurred during organization switch" })
                 {
                     StatusCode = StatusCodes.Status500InternalServerError

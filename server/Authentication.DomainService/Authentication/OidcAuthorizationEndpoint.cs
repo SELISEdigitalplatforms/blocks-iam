@@ -1,9 +1,11 @@
 ﻿using Authentication.DomainService.Utilities;
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Authentication.LoginPolicies;
 using Authentication.DomainService.OAuth.RequestModel;
 using Authentication.DomainService.Oidc.Repositories;
 using Authentication.DomainService.Oidc.Services;
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Shared.Services;
 using Iam.DomainService.Utilities;
 using Iam.DomainService.Resources;
 using Blocks.Genesis;
@@ -81,18 +83,23 @@ namespace Authentication.DomainService.Authentication
             string? blocksUserId = null,
             bool returnRedirectResponse = true,
             bool mfaCompleted = false,
-            string? loginMethod = null)
+            string? loginMethod = null,
+            string? loginHint = null)
         {
             var canRedirectToClient = false;
 
+            // Set once this request's redirect_uri has matched the registration of a usable client
+            // that is not a device-flow client. Until then the address is the caller's word only.
+            var addressVerified = false;
+
             // Every refusal below reaches a browser, not a fetch: the relying party redirects here
             // to start the flow, and the consent screen navigates here on Allow. A body would
-            // render as raw JSON in the address bar, so send the browser to the login page with
-            // the error attached -- the SPA raises its blocking dialog over the card, whose single
-            // action hands the user back to the application. The target is same-origin, which is
-            // what makes it usable for the invalid_client and unregistered-redirect_uri refusals
-            // that RFC 6749 section 4.1.2.1 forbids bouncing to the client. API callers
-            // (returnRedirectResponse: false) keep the body they already parse.
+            // render as raw JSON in the address bar. Before the address is verified the browser
+            // goes to IAM's standalone error page, which carries no client or address, so a crafted
+            // link cannot make an IAM page offer an unregistered address as the way back
+            // (RFC 6749 section 4.1.2.1). After it is verified the login page shows the error over
+            // its card, with that verified address. API callers (returnRedirectResponse: false)
+            // keep the body they already parse.
             IActionResult BuildBrowserError(string error, string errorDescription, int statusCode = StatusCodes.Status400BadRequest)
             {
                 if (!returnRedirectResponse)
@@ -100,6 +107,11 @@ namespace Authentication.DomainService.Authentication
                     return statusCode == StatusCodes.Status400BadRequest
                         ? new BadRequestObjectResult(new { error, error_description = errorDescription })
                         : new OrganizationRefusalResult(error, errorDescription, statusCode);
+                }
+
+                if (!addressVerified)
+                {
+                    return new RedirectResult(OidcRedirectUrlBuilder.BuildErrorPageUrl(error, errorDescription, tenant_id));
                 }
 
                 return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginErrorUrl(
@@ -149,21 +161,35 @@ namespace Authentication.DomainService.Authentication
 
                 if (!validationResult.IsValid)
                 {
-                    _logger.LogWarning("Authorization request validation failed for {ClientId}: {Errors}", client_id, string.Join(", ", validationResult.Errors));
+                    _logger.LogWarning("Authorization request validation failed for {ClientId}: {Errors}", LogText.Clean(client_id), LogText.Clean(string.Join(", ", validationResult.Errors)));
 
                     // Never bounce to redirect_uri until it has been matched to a registered
                     // client (RFC 6749 §4.1.2.1 / CWE-601). An unvalidated URI here is exactly
-                    // how an attacker-controlled Location is produced. Same-origin login error
+                    // how an attacker-controlled Location is produced. The standalone error
                     // page (or 400 for API callers) instead.
                     return BuildBrowserError(ErrorInvalidRequest, string.Join("; ", validationResult.Errors));
                 }
 
-                // An inactive client is refused like an unknown one, before the login hop or any session work.
-                if (earlyClient != null && !earlyClient.IsActive)
+                // An unknown or inactive client is refused before the login hop or any session work.
+                // Sending an unregistered client_id on to the login page carried an unvalidated
+                // redirect_uri and scope along with it; it now stops here, on the same-origin
+                // error page, and redirect_uri is never used.
+                if (earlyClient == null || !earlyClient.IsActive)
                 {
-                    _logger.LogWarning("Inactive client refused: {ClientId}", client_id);
+                    _logger.LogWarning("Unknown or inactive client refused: {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
+
+                // Reject an unregistered redirect_uri before the login policy, the login hop or any
+                // later client callback, so the policy refusal never carries an unchecked address.
+                if (!earlyClient.IsDeviceFlowClient
+                    && !RegisteredRedirectUris.IsRegistered(earlyClient, redirect_uri))
+                {
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
+                    return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
+                }
+
+                addressVerified = !earlyClient.IsDeviceFlowClient;
 
                 // Tenant login policy: the IAM login page must be on, and a just-verified sign-in must
                 // use a method this client allows. Silent sign-in is filtered further below.
@@ -175,33 +201,22 @@ namespace Authentication.DomainService.Authentication
 
                 if (!policyDecision.IsAllowed)
                 {
-                    _logger.LogInformation("Sign-in refused by the login policy for client {ClientId}", client_id);
+                    _logger.LogInformation("Sign-in refused by the login policy for client {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(LoginPolicyRules.Error, policyDecision.Message!);
-                }
-
-                // Reject unregistered redirect_uri before the login hop or any later client
-                // callback. Unknown clients are still handled later (invalid_client) so the
-                // unauthenticated "please sign in" path is unchanged when client_id is typo'd.
-                if (earlyClient != null
-                    && !earlyClient.IsDeviceFlowClient
-                    && !earlyClient.RedirectUris.Contains(redirect_uri))
-                {
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client registration check");
-                    return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 
                 // RequirePkce is stored per client (on by default) and was never read, so a login could
                 // start without PKCE even for a client that requires it. Refuse before the login hop.
-                if (earlyClient != null
-                    && !earlyClient.IsDeviceFlowClient
+                if (!earlyClient.IsDeviceFlowClient
                     && earlyClient.RequirePkce
                     && string.IsNullOrWhiteSpace(code_challenge))
                 {
-                    _logger.LogWarning("Authorize without PKCE refused for client {ClientId}", client_id);
+                    _logger.LogWarning("Authorize without PKCE refused for client {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "PKCE code_challenge is required");
                 }
 
-                scope = EnsureOfflineAccess(scope);
+                // Only standard OIDC scopes are carried on (RFC 6749 3.3).
+                scope = OidcClientValidator.FilterAuthorizeScope(EnsureOfflineAccess(scope));
 
                 var effectiveSessionId = request.Cookies[IdpConstants.BuildIdpSessionCookieKey(tenant_id)];
 
@@ -295,8 +310,13 @@ namespace Authentication.DomainService.Authentication
 
                 if (string.IsNullOrWhiteSpace(resolvedUserId))
                 {
-                    _logger.LogInformation("Unauthenticated authorization request for {ClientId}", client_id);
-                    return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginUrl(client_id, response_type, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, tenant_id));
+                    _logger.LogInformation("Unauthenticated authorization request for {ClientId}", LogText.Clean(client_id));
+                    // An app's login_hint (OIDC Core 3.1.2.1) is passed on to the login page as given; only
+                    // this redirect carries it. IAM's own log line masks its local part and names the client
+                    // by its stored registration.
+                    if (!string.IsNullOrWhiteSpace(loginHint))
+                        _logger.LogDebug("Authorization request for {ClientId} carries a login hint {LoginHint}", LogText.Clean(earlyClient?.ClientId), LogText.Clean(EmailLogMask.Mask(loginHint)));
+                    return new RedirectResult(OidcRedirectUrlBuilder.BuildLoginUrl(client_id, response_type, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, tenant_id, loginHint));
                 }
 
                 var lockoutCheckUser = await _userRepository.GetUserByIdAsync(resolvedUserId);
@@ -313,7 +333,7 @@ namespace Authentication.DomainService.Authentication
                 var client = await _authenticationRepository.GetOidcClientRegistrationAsync(client_id);
                 if (client == null || !client.IsActive)
                 {
-                    _logger.LogWarning("Unknown client: {ClientId}", client_id);
+                    _logger.LogWarning("Unknown client: {ClientId}", LogText.Clean(client_id));
                     return BuildBrowserError(ErrorInvalidClient, UnknownClientMessage);
                 }
 
@@ -323,13 +343,16 @@ namespace Authentication.DomainService.Authentication
                     // and establish the IdP session above — there is no redirect_uri to validate
                     // and no authorization code to mint. The SPA already knows to return to the
                     // device verification page (returnUrl) on success.
-                    _logger.LogInformation("Device-flow login completed for user {UserId}, client {ClientId}", resolvedUserId, client_id);
+                    _logger.LogInformation("Device-flow login completed for user {UserId}, client {ClientId}", LogText.Clean(resolvedUserId), LogText.Clean(client_id));
                     return new OkObjectResult(new { success = true });
                 }
 
-                if (!client.RedirectUris.Contains(redirect_uri))
+                if (!RegisteredRedirectUris.IsRegistered(client, redirect_uri))
                 {
-                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client registration check");
+                    // The registration changed since the first check: the address is no longer
+                    // verified, so the standalone error page, never the login page with it.
+                    addressVerified = false;
+                    _logger.LogWarning("Invalid redirect_uri rejected for OIDC client {ClientId}", RegisteredRedirectUris.ForLog(client_id));
                     return BuildBrowserError(ErrorInvalidRequest, "Invalid redirect_uri");
                 }
 
@@ -457,7 +480,7 @@ namespace Authentication.DomainService.Authentication
 
                 await _authCodeRepo.CreateAsync(codeModel);
 
-                _logger.LogInformation("Authorization code issued for user {UserId}, client {ClientId}", resolvedUserId, client_id);
+                _logger.LogInformation("Authorization code issued for user {UserId}, client {ClientId}", LogText.Clean(resolvedUserId), LogText.Clean(client_id));
 
                 // A link session carries one redemption into its application and is spent by the code
                 // it produces. Left alive for its 30 minutes, it outlived the application's own logout --
@@ -617,9 +640,9 @@ namespace Authentication.DomainService.Authentication
                 && SessionHoldsAnotherUser(session, userId, tenantId))
             {
                 _logger.LogInformation(
-                    "Revoking IdP session {SessionId}: re-authenticated as a different user for tenant {TenantId}",
-                    session.SessionId,
-                    tenantId);
+                    "Revoking IdP session {SessionFingerprint}: re-authenticated as a different user for tenant {TenantId}",
+                    SecretLogMask.Fingerprint(session.SessionId),
+                    LogText.Clean(tenantId));
 
                 await _sessionService.RevokeSessionAsync(session.SessionId, "reauthenticated_as_different_user");
                 session = null;

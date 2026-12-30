@@ -47,6 +47,10 @@ namespace Api.Controllers
             try
             {
                 var metadata = await _discoveryService.GetMetadataAsync();
+                if (metadata == null)
+                {
+                    return UnknownTenant();
+                }
 
                 // Cache for 1 hour
                 Response.Headers.CacheControl = "public, max-age=3600";
@@ -78,6 +82,10 @@ namespace Api.Controllers
             try
             {
                 var metadata = await _discoveryService.GetAuthorizationServerMetadataAsync();
+                if (metadata == null)
+                {
+                    return UnknownTenant();
+                }
 
                 // Cache for 1 hour
                 Response.Headers.CacheControl = "public, max-age=3600";
@@ -90,6 +98,10 @@ namespace Api.Controllers
                 return StatusCode(500, new { error = "server_error", error_description = "Failed to retrieve metadata" });
             }
         }
+
+        // An unknown tenant has no issuer, so it gets no metadata either.
+        private NotFoundObjectResult UnknownTenant() =>
+            NotFound(new { error = "invalid_tenant", error_description = "Unknown tenant" });
 
         /// <summary>
         /// JSON Web Key Set (JWKS) Endpoint

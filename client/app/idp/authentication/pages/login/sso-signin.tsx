@@ -58,6 +58,8 @@ type SsoSigninProps = {
   disabled?: boolean;
   // "signup" on the sign-up page: a new account is created without the "No account yet" question.
   intent?: SsoSignInIntent;
+  // The email step's email on the IAM login page, passed to every provider start as `login_hint`.
+  loginHint?: string;
 };
 
 // Static map so Tailwind's JIT scanner can detect all class names at build
@@ -77,6 +79,7 @@ export const SsoSignin = ({
   oidcContext,
   disabled = false,
   intent = "login",
+  loginHint,
 }: SsoSigninProps) => {
   const { isPending } = useSsoActivation();
   const ssoContext = useOidcSsoContext(oidcContext);
@@ -97,6 +100,7 @@ export const SsoSignin = ({
             oidcContext={ssoContext}
             disabled={disabled}
             intent={intent}
+            loginHint={loginHint}
           />
         ))}
       </div>
@@ -105,4 +109,3 @@ export const SsoSignin = ({
     </>
   );
 };
-

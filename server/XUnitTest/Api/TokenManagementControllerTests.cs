@@ -1,5 +1,6 @@
 using Blocks.Genesis;
 using Blocks.Secrets;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using Authentication.DomainService.Entities;
@@ -8,6 +9,7 @@ using Authentication.DomainService.Services;
 using Blocks.Api.Controllers;
 using FluentAssertions;
 using Iam.DomainService.Services;
+using Idp.DomainService.Oidc.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -39,10 +41,10 @@ namespace XUnitTest.ApiTests
                 .Returns(new List<string> { "127.0.0.1" });
         }
 
-        private TokenManagementController CreateController(ClaimsPrincipal? user = null, string? authHeader = null)
+        private TokenManagementController CreateController(ClaimsPrincipal? user = null, string? authHeader = null, ITokenRevocationService? revocation = null)
         {
             var controller = new TokenManagementController(
-                _revocation.Object,
+                revocation ?? _revocation.Object,
                 _authRepo.Object,
                 _domainService.Object,
                 XUnitTest.TestDoubles.OidcClientSecretTestDoubles.Resolver(_oidcSecrets),
@@ -162,6 +164,126 @@ namespace XUnitTest.ApiTests
             var result = await CreateController(authHeader: basic).RevokeToken("tok", null, null, null);
 
             result.Should().BeOfType<OkResult>();
+        }
+
+        // ---------- RevokeToken: public clients (#752) ----------
+
+        private readonly Mock<IRefreshTokenRepository> _refreshTokens = new();
+
+        private void SetupPublicClient(bool isActive = true, bool deviceFlow = false, string? secret = null) =>
+            _authRepo.Setup(r => r.GetOidcClientRegistrationAsync(ClientId))
+                .ReturnsAsync(new OidcClientRegistration
+                {
+                    ClientId = ClientId, ClientType = deviceFlow ? "confidential" : "Public", IsDeviceFlowClient = deviceFlow,
+                    ClientSecret = secret, IsActive = isActive
+                });
+
+        /// <summary>The real revocation service over a stored refresh token, so its owner check runs.</summary>
+        private TokenRevocationService RealRevocation(string tokenOwner)
+        {
+            _refreshTokens.Setup(r => r.GetByTokenIdAsync("rt-1")).ReturnsAsync(new RefreshTokenModel { TokenId = "rt-1", ClientId = tokenOwner });
+            _refreshTokens.Setup(r => r.RevokeByTokenIdAsync("rt-1", It.IsAny<string>())).ReturnsAsync(true);
+            return new TokenRevocationService(Mock.Of<ITokenRevocationRepository>(), _refreshTokens.Object, _authRepo.Object,
+                Mock.Of<ICacheClient>(), NullLogger<TokenRevocationService>.Instance);
+        }
+
+        [Theory]
+        [InlineData(false, "refresh_token")]
+        [InlineData(false, null)]
+        [InlineData(true, "refresh_token")]
+        public async Task RevokeToken_PublicClient_RevokesItsOwnRefreshToken_ByClientIdAlone(bool deviceFlow, string? hint)
+        {
+            SetupPublicClient(deviceFlow: deviceFlow);
+
+            var result = await CreateController(revocation: RealRevocation(tokenOwner: ClientId)).RevokeToken("rt-1", hint, ClientId, null);
+
+            result.Should().BeOfType<OkResult>();
+            _refreshTokens.Verify(r => r.RevokeByTokenIdAsync("rt-1", It.IsAny<string>()), Times.Once);
+        }
+
+        [Theory]
+        [InlineData("refresh_token")]
+        [InlineData(null)]
+        public async Task RevokeToken_PublicClient_AnotherClientsToken_IsRefused(string? hint)
+        {
+            SetupPublicClient();
+
+            var result = await CreateController(revocation: RealRevocation(tokenOwner: "other-client")).RevokeToken("rt-1", hint, ClientId, null);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _refreshTokens.Verify(r => r.RevokeByTokenIdAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task RevokeToken_PublicClient_AnotherClientsToken_WithTheAccessTokenHint_IsNotRevoked()
+        {
+            SetupPublicClient();
+
+            await CreateController(revocation: RealRevocation(tokenOwner: "other-client")).RevokeToken("rt-1", "access_token", ClientId, null);
+
+            _refreshTokens.Verify(r => r.RevokeByTokenIdAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("access_token")]
+        [InlineData("refresh_token")]
+        [InlineData(null)]
+        public async Task RevokeToken_PublicClient_ByIdAlone_AccessToken_IsUnsupported(string? hint)
+        {
+            SetupPublicClient();
+            var jwt = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(audience: ClientId));
+
+            var result = await CreateController().RevokeToken(jwt, hint, ClientId, null);
+
+            var body = result.Should().BeOfType<BadRequestObjectResult>().Subject.Value!;
+            body.GetType().GetProperty("error")!.GetValue(body).Should().Be("unsupported_token_type");
+            _revocation.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task RevokeToken_ConfidentialClient_WithoutASecret_IsRefused()
+        {
+            SetupValidClient();
+
+            var result = await CreateController().RevokeToken("rt-1", "refresh_token", ClientId, null);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _revocation.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task RevokeToken_InactivePublicClient_IsRefused()
+        {
+            SetupPublicClient(isActive: false);
+
+            var result = await CreateController().RevokeToken("rt-1", "refresh_token", ClientId, null);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _revocation.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("stored")]
+        public async Task RevokeToken_PublicClient_ThatSendsAWrongSecret_IsRefused(string? storedSecret)
+        {
+            SetupPublicClient(secret: storedSecret);
+
+            var result = await CreateController().RevokeToken("rt-1", "refresh_token", ClientId, "wrong");
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _revocation.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task IntrospectToken_PublicClient_ByClientIdAlone_IsRefused()
+        {
+            SetupPublicClient();
+
+            var result = await CreateController().IntrospectToken("rt-1", "refresh_token", ClientId, null);
+
+            result.Should().BeOfType<UnauthorizedObjectResult>();
+            _revocation.VerifyNoOtherCalls();
         }
 
         // ---------- IntrospectToken ----------

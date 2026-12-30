@@ -285,6 +285,19 @@ namespace Iam.DomainService.Services
                     .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
         }
 
+        public async Task<TenantEmailRules?> GetTenantEmailRulesAsync(CancellationToken ct = default)
+        {
+            // No try/catch: a database failure must fail the sign-up, not drop the tenant's only-these-domains rule.
+            return (await _tenantConfigurationStore.ReadForEnforcementAsync(ct))?.EmailRules;
+        }
+
+        public Task<bool> SaveTenantEmailRulesAsync(TenantEmailRules rules, string? updatedBy) =>
+            _tenantConfigurationStore.UpdateAsync(
+                Builders<IamTenantConfiguration>.Update
+                    .Set(t => t.EmailRules, rules)
+                    .Set(t => t.LastUpdatedBy, updatedBy)
+                    .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
+
         public async Task<IamTenantConfiguration> GetTenantConfigurationAsync()
         {
             return (await _tenantConfigurationStore.ReadAsync())!;

@@ -228,7 +228,7 @@ namespace XUnitTest.ApiTests
 
             var result = await CreateController(GetContext()).HandleOidcCallbackGet("code", "state");
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            var redirect = result.Should().BeOfType<LocalRedirectResult>().Subject;
             redirect.Url.Should().StartWith("/oidc/login?");
             redirect.Url.Should().Contain("error=signup_disabled");
             redirect.Url.Should().Contain("error_description=No%20account%20exists%20for%20this%20email");
@@ -252,7 +252,7 @@ namespace XUnitTest.ApiTests
 
             // Nothing left to rebuild a login URL from, so the error gets a page of its own
             // rather than a body the browser renders as raw JSON.
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            var redirect = result.Should().BeOfType<LocalRedirectResult>().Subject;
             redirect.Url.Should().StartWith("/oidc/error?");
             redirect.Url.Should().Contain("error=invalid_state");
             redirect.Url.Should().Contain("error_description=Invalid%20or%20expired%20OIDC%20state");
@@ -297,7 +297,7 @@ namespace XUnitTest.ApiTests
             var result = await CreateController(GetContext())
                 .HandleOidcCallbackGet(string.Empty, "state", "access_denied");
 
-            var redirect = result.Should().BeOfType<RedirectResult>().Subject;
+            var redirect = result.Should().BeOfType<LocalRedirectResult>().Subject;
             redirect.Url.Should().StartWith("/oidc/login?");
             redirect.Url.Should().Contain("error=access_denied");
             _callbackHandler.Verify(

@@ -46,6 +46,12 @@ namespace Authentication.DomainService.OAuth.Services
              var ssoUser = JsonSerializer.Deserialize<CreateUserViaSsoRequest>(ssoUserData);
              if (ssoUser == null) return new TokenResponse { Error = "invalid_request", ErrorDescription = "Invalid SSO session", StatusCode = 400 };
              var result = await _userManagementMutationService.CreateUserFromSsoAsync(ssoUser);
+             if (result.Errors?.ContainsKey(UserManagementMutationService.EmailNotAllowedError) == true)
+             {
+                 // Refused by the tenant's email rules: no account, so no token.
+                 return new TokenResponse { Error = UserManagementMutationService.EmailNotAllowedError, ErrorDescription = EmailDomainRules.TenantOnlyDomainsMessage, StatusCode = 403 };
+             }
+
              user = await _authenticationRepository.GetUserByIdAsync(result.ItemId ?? "");
 
             // An organization the client sent is explicit: a disabled one is refused, never replaced (spec #668 D2).

@@ -596,7 +596,7 @@ namespace XUnitTest.Auth.Shared
             authCodes.Setup(r => r.TryConsumeAsync(It.IsAny<AuthorizationCodeModel>())).ReturnsAsync(AuthorizationCodeConsumeResult.Consumed);
             authCodes.Setup(r => r.RecordMintAsync(It.IsAny<AuthorizationCodeModel>(), It.IsAny<AuthorizationCodeMint>())).ReturnsAsync(true);
             _repo.Setup(r => r.GetOidcClientRegistrationAsync("cid"))
-                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = true });
+                .ReturnsAsync(new OidcClientRegistration { ItemId = "cid", ClientId = "cid", UseTokensCookie = true, ClientType = "confidential", TokenEndpointAuthMethod = "client_secret_post", ClientSecret = "s3cret" });
             _repo.Setup(r => r.GetAuthenticationConfigurationAsync()).ReturnsAsync(Project());
             var users = new Mock<IUserRepository>();
             users.Setup(r => r.GetUserByIdAsync("user-1")).ReturnsAsync(new User { ItemId = "user-1", FirstName = "Jane", LastName = "Doe", UserName = "jane", Email = "jane@x.com" });
@@ -623,7 +623,7 @@ namespace XUnitTest.Auth.Shared
             context.Request.Form = new FormCollection(new Dictionary<string, StringValues>
             {
                 ["code"] = "auth-code", ["code_verifier"] = "", ["client_id"] = "cid",
-                ["redirect_uri"] = "https://app/cb", ["tenant_id"] = "", ["client_secret"] = ""
+                ["redirect_uri"] = "https://app/cb", ["tenant_id"] = "", ["client_secret"] = "s3cret"
             });
 
             var result = await exchange.ExchangeAsync(context.Request);

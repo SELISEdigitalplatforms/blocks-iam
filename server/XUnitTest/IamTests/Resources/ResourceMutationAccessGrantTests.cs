@@ -9,6 +9,7 @@ using Iam.DomainService.Resources.TenantPropagation;
 using Iam.DomainService.Services;
 using Iam.DomainService.Shared.Entities;
 using Iam.DomainService.Users;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using XUnitTest.TestSupport;
@@ -63,7 +64,15 @@ namespace XUnitTest.IamTests.Resources
             _iam.Setup(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<object>())).Returns(Task.CompletedTask);
         }
 
-        public void Dispose() => AccessGrantTestKit.SignOut();
+        public void Dispose()
+        {
+            if (_kit.Http is not null)
+            {
+                _kit.Http.HttpContext = null;
+            }
+
+            AccessGrantTestKit.SignOut();
+        }
 
         private IEnumerable<Role> AllRoles() => _kit.RolesOf(Org).Concat(_kit.RolesOf("org-other")).Concat(_kit.RolesOf("default"));
 
@@ -302,6 +311,129 @@ namespace XUnitTest.IamTests.Resources
             var result = await Create().SetRolesAsync(new SetRolesRequest { Slug = "admin", RemovePermissions = ["perm-read"] });
 
             result.Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+        }
+
+        // ---------- roles/assign-permissions on an organization's copy, called from default ----------
+
+        private const string Service = "svc-1";
+
+        /// <summary>
+        /// A live API request from the <c>default</c> organization, which has the standard tree of its
+        /// own, against the "member" copy that org-acme holds.
+        /// </summary>
+        private void CallFromDefault()
+        {
+            _kit.Http = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
+            _kit.WithStandardTree("default").WithRole("member", organizationId: "default");
+            WithDefaultCopy("member");
+        }
+
+        private void BeDefaultClient(string[]? roles = null, string[]? permissions = null, bool isActive = true)
+        {
+            CallFromDefault();
+            _kit.WithClient(Service, roles, permissions, "default", isActive);
+            AccessGrantTestKit.SignInClient(Service, "default");
+        }
+
+        private Task<SetRolesResponse> ChangeTheCopyAsync() =>
+            Create().SetRolesAsync(new SetRolesRequest
+            {
+                Slug = "member",
+                OrganizationId = Org,
+                AddPermissions = ["perm-write"],
+                RemovePermissions = ["perm-read"]
+            });
+
+        private void VerifyCopyWrites(Times times)
+        {
+            _repo.Verify(r => r.UpdateRolePermissionByIdsAsync("member", It.IsAny<List<string>>(), It.IsAny<string>()), times);
+            _repo.Verify(r => r.RemoveRolePermissionByIdsAsync("member", It.IsAny<List<string>>(), It.IsAny<string>()), times);
+        }
+
+        [Theory]
+        [InlineData("admin", null)]
+        [InlineData(null, AccessGrantRules.MutateRolesPermission)]
+        public async Task ATopClientOfDefaultChangesTheCopyOfTheNamedOrganizationOnly(string? role, string? permission)
+        {
+            BeDefaultClient(role is null ? null : [role], permission is null ? null : [permission]);
+
+            var result = await ChangeTheCopyAsync();
+
+            result.Success.Should().BeTrue();
+            _repo.Verify(r => r.UpdateRolePermissionByIdsAsync("member", It.Is<List<string>>(l => l.Single() == "perm-write"), Org), Times.Once);
+            _repo.Verify(r => r.RemoveRolePermissionByIdsAsync("member", It.Is<List<string>>(l => l.Single() == "perm-read"), Org), Times.Once);
+            VerifyCopyWrites(Times.Once());
+        }
+
+        [Fact]
+        public async Task AClientOfDefaultThatIsNotTopCannotChangeACopy()
+        {
+            BeDefaultClient(["manager"]);
+
+            (await ChangeTheCopyAsync()).Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+
+            _kit.Logged("default_copy_is_read_only").Should().BeTrue();
+            VerifyCopyWrites(Times.Never());
+        }
+
+        [Fact]
+        public async Task AnInactiveClientOfDefaultCannotChangeACopy()
+        {
+            BeDefaultClient(["admin"], isActive: false);
+
+            (await ChangeTheCopyAsync()).Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+
+            VerifyCopyWrites(Times.Never());
+        }
+
+        [Fact]
+        public async Task ATopClientOfDefaultCannotChangeTheCopyOfARoleItHolds()
+        {
+            BeDefaultClient(["admin", "member"]);
+
+            (await ChangeTheCopyAsync()).Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+
+            _kit.Logged("cannot_edit_own_role").Should().BeTrue();
+            VerifyCopyWrites(Times.Never());
+        }
+
+        [Fact]
+        public async Task ATopUserOfDefaultCannotChangeACopy()
+        {
+            CallFromDefault();
+            _kit.WithUser("caller", ["admin"], organizationId: "default");
+            AccessGrantTestKit.SignIn("caller", "default");
+
+            (await ChangeTheCopyAsync()).Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+
+            _kit.Logged("default_copy_is_read_only").Should().BeTrue();
+            VerifyCopyWrites(Times.Never());
+        }
+
+        [Fact]
+        public async Task ATopClientOfTheOrganizationCannotChangeItsCopy()
+        {
+            CallFromDefault();
+            _kit.WithClient(Service, ["admin"]);
+            AccessGrantTestKit.SignInClient(Service);
+
+            (await ChangeTheCopyAsync()).Errors.Should().ContainKey(AccessGrantErrors.GrantNotAllowed);
+
+            _kit.Logged("default_copy_is_read_only").Should().BeTrue();
+            VerifyCopyWrites(Times.Never());
+        }
+
+        [Fact]
+        public async Task ATopClientOfDefaultStillCannotRenameOrArchiveACopy()
+        {
+            BeDefaultClient(["admin"]);
+
+            var update = await Create().UpdateRoleAsync(new UpdateRoleRequest { ItemId = "role-member", Name = "Renamed" });
+            var archive = await Create().ArchiveRoleAsync("role-member");
+
+            update.Errors.Should().ContainKey("forbidden");
+            archive.Errors.Should().ContainKey("forbidden");
+            _repo.Verify(r => r.UpdateRoleAsync(It.IsAny<Role>()), Times.Never);
         }
 
         // ---------- organizations/create (R7) ----------

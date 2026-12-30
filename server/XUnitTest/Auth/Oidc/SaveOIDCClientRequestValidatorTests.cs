@@ -20,21 +20,20 @@ namespace XUnitTest.Auth.Oidc
 
             var result = _validator.TestValidate(request);
             result.IsValid.Should().BeFalse();
+            result.Errors.Should().ContainSingle();
+            result.ShouldHaveValidationErrorFor(x => x.AllowedResponseTypes)
+                .WithErrorMessage(SaveOIDCClientRequestValidator.DeviceFlowResponseTypesMessage);
         }
 
         [Fact]
-        public void DeviceFlow_WithDefaultResponseTypes_IsRejectedOnAllowedResponseTypesWithAClearMessage()
+        public void DeviceFlow_WithDefaultResponseTypes_IsAccepted()
         {
-            // AllowedResponseTypes defaults to ["code"], so a device client registered without
-            // setting it used to fail with "The specified condition was not met for ''".
+            // A device client that never sends AllowedResponseTypes must not be refused for it.
             var request = new SaveOIDCClientRequest { IsDeviceFlowClient = true };
 
             var result = _validator.TestValidate(request);
 
-            result.Errors.Should().ContainSingle();
-            result.ShouldHaveValidationErrorFor(x => x.AllowedResponseTypes)
-                .WithErrorMessage(SaveOIDCClientRequestValidator.DeviceFlowResponseTypesMessage);
-            result.Errors.Should().NotContain(e => string.IsNullOrEmpty(e.PropertyName));
+            result.IsValid.Should().BeTrue();
         }
 
         [Fact]

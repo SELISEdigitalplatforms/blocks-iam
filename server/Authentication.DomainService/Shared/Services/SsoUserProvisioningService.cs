@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using System.Security.Cryptography;
 using Authentication.DomainService.OAuth;
 using Blocks.Genesis;
@@ -46,7 +47,10 @@ namespace Authentication.DomainService.Shared.Services
         /// to this identity yet, and the account must be proven before the link is made. <see cref="SsoProvisioningResult.User"/>
         /// is that account. Nothing was written, and the caller must not sign it in.
         /// </summary>
-        LinkRequired = 6
+        LinkRequired = 6,
+
+        /// <summary>No account existed and the tenant's email rules refuse this email. Nothing was written.</summary>
+        EmailNotAllowed = 7
     }
 
     public sealed class SsoProvisioningResult
@@ -102,7 +106,10 @@ namespace Authentication.DomainService.Shared.Services
         /// Linked-identity provider (Microsoft): the email's account is not linked to this identity yet. See
         /// <see cref="SsoProvisioningOutcome.LinkRequired"/>. <see cref="SsoSignupPreview.ExistingUser"/> is that account.
         /// </summary>
-        LinkRequired = 5
+        LinkRequired = 5,
+
+        /// <summary>No account, and the tenant's email rules refuse this email.</summary>
+        EmailNotAllowed = 6
     }
 
     public sealed class SsoSignupPreview
@@ -180,6 +187,25 @@ namespace Authentication.DomainService.Shared.Services
     /// links the identity and the sign-in goes on. An app's own form never asks, because it cannot show the page
     /// (<see cref="ISsoUserProvisioningService.ResolveOrProvisionEmbeddedAsync"/>). Not registered (tests): on.
     /// </summary>
+    /// <summary>
+    /// The tenant rules a new SSO account must pass before it is written: where it is placed, and the tenant's email
+    /// rules (only those: the provider checked the mailbox, so the global block lists do not apply to SSO).
+    /// </summary>
+    public sealed class SsoSignupGates
+    {
+        public SsoSignupGates(ISignupOrganizationResolver organizations, IEmailSignupPolicy emails)
+        {
+            Organizations = organizations;
+            Emails = emails;
+        }
+
+        public ISignupOrganizationResolver Organizations { get; }
+        public IEmailSignupPolicy Emails { get; }
+
+        public async Task<bool> IsEmailAllowedAsync(string email) =>
+            (await Emails.CheckAsync(email, EmailCheckScope.TenantOnly)).IsAllowed;
+    }
+
     public sealed class SsoAccountLinkSettings
     {
         public bool RequireProof { get; init; } = true;
@@ -201,7 +227,7 @@ namespace Authentication.DomainService.Shared.Services
         private readonly IUserRepository _userRepository;
         private readonly IResourceMutationService _resourceMutationService;
         private readonly IResourceRepository _resourceRepository;
-        private readonly ISignupOrganizationResolver _signupOrganizationResolver;
+        private readonly SsoSignupGates _signupGates;
         private readonly IExternalIdentityLinkRepository _externalIdentityLinks;
 
         public SsoUserProvisioningService(
@@ -209,7 +235,7 @@ namespace Authentication.DomainService.Shared.Services
             IUserRepository userRepository,
             IResourceMutationService resourceMutationService,
             IResourceRepository resourceRepository,
-            ISignupOrganizationResolver signupOrganizationResolver,
+            SsoSignupGates signupGates,
             IExternalIdentityLinkRepository externalIdentityLinks,
             SsoAccountLinkSettings? accountLinkSettings = null)
         {
@@ -217,7 +243,7 @@ namespace Authentication.DomainService.Shared.Services
             _userRepository = userRepository;
             _resourceMutationService = resourceMutationService;
             _resourceRepository = resourceRepository;
-            _signupOrganizationResolver = signupOrganizationResolver;
+            _signupGates = signupGates;
             _externalIdentityLinks = externalIdentityLinks;
             _requireLinkProof = accountLinkSettings?.RequireProof ?? true;
         }
@@ -274,7 +300,12 @@ namespace Authentication.DomainService.Shared.Services
                     return SsoSignupPreview.From(SsoSignupPreviewOutcome.SignupDisabled);
                 }
 
-                var placement = await _signupOrganizationResolver.ResolveAsync(tenantConfig, SignupRoute.Sso);
+                if (!await _signupGates.IsEmailAllowedAsync(normalizedEmail))
+                {
+                    return SsoSignupPreview.From(SsoSignupPreviewOutcome.EmailNotAllowed);
+                }
+
+                var placement = await _signupGates.Organizations.ResolveAsync(tenantConfig, SignupRoute.Sso);
                 if (placement.Outcome == SignupOrganizationOutcome.TargetUnavailable)
                 {
                     return SsoSignupPreview.From(SsoSignupPreviewOutcome.OrganizationUnavailable);
@@ -362,15 +393,22 @@ namespace Authentication.DomainService.Shared.Services
                 if (!(tenantConfig?.IsSSoSignUpEnabled ?? false))
                 {
                     _logger.LogInformation(
-                        "SSO signup is disabled for this tenant; refusing to provision {Email} from {Provider}",
-                        normalizedEmail,
+                        "SSO signup is disabled for this tenant; refusing to provision {EmailFingerprint} from {Provider}",
+                        LogText.Fingerprint(normalizedEmail),
                         provider);
                     return SsoProvisioningResult.From(SsoProvisioningOutcome.SignupDisabled);
                 }
 
+                // The tenant's own email rules (allowed lists, only-these-domains) apply to SSO sign-ups too.
+                if (!await _signupGates.IsEmailAllowedAsync(normalizedEmail))
+                {
+                    _logger.LogInformation("SSO signup from {Provider} refused by the tenant's email rules", provider);
+                    return SsoProvisioningResult.From(SsoProvisioningOutcome.EmailNotAllowed);
+                }
+
                 // Placement is shared with the email sign-up. It runs only after the existing-user and
                 // sign-up-switch checks above, so neither of those changes with auto-join.
-                var placement = await _signupOrganizationResolver.ResolveAsync(tenantConfig, SignupRoute.Sso);
+                var placement = await _signupGates.Organizations.ResolveAsync(tenantConfig, SignupRoute.Sso);
                 if (placement.Outcome == SignupOrganizationOutcome.TargetUnavailable)
                 {
                     _logger.LogWarning(
@@ -668,8 +706,8 @@ namespace Authentication.DomainService.Shared.Services
                 if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.ItemId))
                 {
                     _logger.LogWarning(
-                        "Organization creation failed for SSO signup {Email}; provisioning with no organization",
-                        NormalizeEmail(externalUser.Email));
+                        "Organization creation failed for SSO signup {EmailFingerprint}; provisioning with no organization",
+                        LogText.Fingerprint(NormalizeEmail(externalUser.Email)));
                     return null;
                 }
 
@@ -700,8 +738,8 @@ namespace Authentication.DomainService.Shared.Services
             if (raced != null)
             {
                 _logger.LogInformation(
-                    "User {Email} appeared while provisioning; reusing it instead of creating a duplicate",
-                    normalizedEmail);
+                    "User {EmailFingerprint} appeared while provisioning; reusing it instead of creating a duplicate",
+                    LogText.Fingerprint(normalizedEmail));
                 return (raced, false);
             }
 
@@ -766,7 +804,7 @@ namespace Authentication.DomainService.Shared.Services
 
             if (!await _userRepository.CreateUserAsync(user))
             {
-                _logger.LogError("Failed to write provisioned SSO user {Email}", normalizedEmail);
+                _logger.LogError("Failed to write provisioned SSO user {EmailFingerprint}", LogText.Fingerprint(normalizedEmail));
                 return (null, false);
             }
 

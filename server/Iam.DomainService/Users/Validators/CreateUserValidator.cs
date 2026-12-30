@@ -10,12 +10,18 @@ namespace Iam.DomainService.Users
         private readonly IUserRepository _userRepository;
         private readonly IIamConfigurationRepository _configurationRepository;
         private readonly IResourceRepository _resourceRepository;
+        private readonly IEmailSignupPolicy _emailPolicy;
 
-        public CreateUserValidator(IUserRepository userRepository, IIamConfigurationRepository configurationRepository, IResourceRepository resourceRepository)
+        public CreateUserValidator(
+            IUserRepository userRepository,
+            IIamConfigurationRepository configurationRepository,
+            IResourceRepository resourceRepository,
+            IEmailSignupPolicy emailPolicy)
         {
             _userRepository = userRepository;
             _configurationRepository = configurationRepository;
             _resourceRepository = resourceRepository;
+            _emailPolicy = emailPolicy;
 
             RuleFor(u => u.FirstName).MaximumLength(150).WithMessage("Maximum character limit 150 exceeded").When(u => !string.IsNullOrWhiteSpace(u.FirstName));
             RuleFor(u => u.LastName).MaximumLength(150).WithMessage("Maximum character limit 150 exceeded").When(u => !string.IsNullOrWhiteSpace(u.LastName));
@@ -43,7 +49,8 @@ namespace Iam.DomainService.Users
                 .NotNull()
                 .WithMessage("Email require")
                 .Must(BeAValidEmail)
-                .WithMessage("Email invalid");
+                .WithMessage("Email invalid")
+                .CustomAsync(BeAnAllowedEmail);
             RuleFor(u => u.PhoneNumber)
                 .Must(BeStartedWithPlusCharacter)
                 .WithMessage("Phone number must start with a plus (+) character. E.g: +88017********")
@@ -110,6 +117,16 @@ namespace Iam.DomainService.Users
             // have no tenant context rather than treating the password as safe.
             var isExist = await _userRepository.CheckPasswordBlackListedAsync(password);
             return !isExist;
+        }
+
+        // The tenant's email rules and the global block lists; the message says which side refused.
+        private async Task BeAnAllowedEmail(string email, ValidationContext<CreateUserRequest> context, CancellationToken cancellationToken)
+        {
+            var decision = await _emailPolicy.CheckAsync(email, EmailCheckScope.Full, cancellationToken);
+            if (!decision.IsAllowed)
+            {
+                context.AddFailure(nameof(CreateUserRequest.Email), decision.Message!);
+            }
         }
 
         private static bool BeAValidEmail(string email) => UserIdentityRules.IsValidEmail(email);

@@ -353,5 +353,94 @@ namespace XUnitTest.IamTests.Shared
             IamHelper.TryBuildUserActionUrl(config, "/recover", out var url, Accessor(null)).Should().BeFalse();
             url.Should().BeEmpty();
         }
+    
+        // ================= #782: email links carry only a confirmed pair (H8, H9, C12) =================
+
+        private sealed class FakeResolver : Iam.DomainService.Services.IDefaultOidcClientResolver
+        {
+            public Iam.DomainService.Services.DefaultOidcClient? Default { get; init; }
+            public Iam.DomainService.Services.DefaultOidcClient? Confirmed { get; init; }
+            public List<(string ClientId, string RedirectUri)> Asked { get; } = [];
+            public int DefaultCalls { get; private set; }
+
+            public Task<Iam.DomainService.Services.DefaultOidcClient?> GetDefaultClientAsync()
+            {
+                DefaultCalls++;
+                return Task.FromResult(Default);
+            }
+
+            public Task<Iam.DomainService.Services.DefaultOidcClient?> ResolveReturnContextAsync(string clientId, string redirectUri)
+            {
+                Asked.Add((clientId, redirectUri));
+                return Task.FromResult(Confirmed);
+            }
+        }
+
+        private static readonly Iam.DomainService.Services.DefaultOidcClient OsWeb = new("os-web", "https://os.example.com/callback");
+
+        [Fact]
+        public async Task AppendOidcReturnContext_SuppliedPair_IsResolvedByTheServer()
+        {
+            var resolver = new FakeResolver { Confirmed = new("portal-web", "https://app.example.com/callback"), Default = OsWeb };
+
+            var link = await IamHelper.AppendOidcReturnContextAsync("/oidc/recover/t1?code=c", "portal-web", "https://app.example.com/callback", resolver);
+
+            link.Should().Be("/oidc/recover/t1?code=c&clientId=portal-web&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback");
+            resolver.Asked.Should().Equal(("portal-web", "https://app.example.com/callback"));
+            resolver.DefaultCalls.Should().Be(0);
+        }
+
+        [Fact]
+        public async Task AppendOidcReturnContext_UnregisteredPair_GetsWhatTheResolverAnswers()
+        {
+            var resolver = new FakeResolver { Confirmed = OsWeb };
+
+            var link = await IamHelper.AppendOidcReturnContextAsync("/oidc/recover/t1?code=c", "portal-web", "https://elsewhere.example.net/cb", resolver);
+
+            link.Should().Be("/oidc/recover/t1?code=c&clientId=os-web&redirect_uri=https%3A%2F%2Fos.example.com%2Fcallback");
+            link.Should().NotContain("elsewhere");
+        }
+
+        [Theory]
+        [InlineData(null, "https://app.example.com/callback")]
+        [InlineData("portal-web", null)]
+        [InlineData(" ", " ")]
+        public async Task AppendOidcReturnContext_WithoutAPair_UsesTheDefaultClient(string? clientId, string? redirectUri)
+        {
+            var resolver = new FakeResolver { Default = OsWeb };
+
+            var link = await IamHelper.AppendOidcReturnContextAsync("/oidc/activate/t1?code=c", clientId, redirectUri, resolver);
+
+            link.Should().Be("/oidc/activate/t1?code=c&clientId=os-web&redirect_uri=https%3A%2F%2Fos.example.com%2Fcallback");
+            resolver.Asked.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task AppendOidcReturnContext_NoPairAvailable_ReturnsThePathUnchanged()
+        {
+            var resolver = new FakeResolver();
+
+            (await IamHelper.AppendOidcReturnContextAsync("/oidc/recover/t1?code=c", "portal-web", "https://elsewhere.example.net/cb", resolver))
+                .Should().Be("/oidc/recover/t1?code=c");
+            (await IamHelper.AppendOidcReturnContextAsync("/oidc/recover/t1?code=c", null, null, resolver))
+                .Should().Be("/oidc/recover/t1?code=c");
+        }
+
+        [Fact]
+        public async Task AppendOidcReturnContext_WithoutAResolver_NeverCarriesTheCallersPair()
+        {
+            var link = await IamHelper.AppendOidcReturnContextAsync("/oidc/recover/t1?code=c", "portal-web", "https://elsewhere.example.net/cb", null);
+
+            link.Should().Be("/oidc/recover/t1?code=c");
+        }
+
+        [Fact]
+        public async Task AppendOidcReturnContext_PathWithoutQuery_StartsTheQuery()
+        {
+            var resolver = new FakeResolver { Default = OsWeb };
+
+            (await IamHelper.AppendOidcReturnContextAsync("/oidc/activate/t1", null, null, resolver))
+                .Should().Be("/oidc/activate/t1?clientId=os-web&redirect_uri=https%3A%2F%2Fos.example.com%2Fcallback");
+        }
     }
 }

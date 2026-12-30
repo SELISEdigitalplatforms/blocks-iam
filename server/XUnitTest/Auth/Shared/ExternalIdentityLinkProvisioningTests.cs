@@ -37,7 +37,7 @@ namespace XUnitTest.Auth.Shared
             _userRepository.Object,
             _resourceMutation.Object,
             _resourceRepository.Object,
-            new SignupOrganizationResolver(_resourceRepository.Object),
+            new SsoSignupGates(new SignupOrganizationResolver(_resourceRepository.Object), XUnitTest.IamTests.Users.EmailPolicyStub.Blocking().Object),
             _links.Object);
 
         private static BYOSsoUserData Microsoft(string? issuer = Issuer, string objectId = ObjectId, string email = Email) => new()
@@ -200,7 +200,7 @@ namespace XUnitTest.Auth.Shared
             _userRepository.Object,
             _resourceMutation.Object,
             _resourceRepository.Object,
-            new SignupOrganizationResolver(_resourceRepository.Object),
+            new SsoSignupGates(new SignupOrganizationResolver(_resourceRepository.Object), XUnitTest.IamTests.Users.EmailPolicyStub.Blocking().Object),
             _links.Object,
             new SsoAccountLinkSettings { RequireProof = false });
 
@@ -335,7 +335,7 @@ namespace XUnitTest.Auth.Shared
                 _userRepository.Object,
                 _resourceMutation.Object,
                 _resourceRepository.Object,
-                new SignupOrganizationResolver(_resourceRepository.Object),
+                new SsoSignupGates(new SignupOrganizationResolver(_resourceRepository.Object), XUnitTest.IamTests.Users.EmailPolicyStub.Blocking().Object),
                 _links.Object,
                 new SsoAccountLinkSettings { RequireProof = true });
 

@@ -81,8 +81,8 @@ namespace Authentication.DomainService.OAuth
                 .When(x => x.AllowedScopes != null && x.AllowedScopes.Count > 0);
 
             // Bound to AllowedResponseTypes with its own message: as a whole-object rule it failed
-            // with "The specified condition was not met for ''", and since AllowedResponseTypes
-            // defaults to ["code"] every device client registered without it hit that.
+            // with "The specified condition was not met for ''". AllowedResponseTypes defaults to an
+            // empty list, so only a device client that explicitly sends "code" is refused.
             RuleFor(x => x.AllowedResponseTypes)
                 .Must(NotContainCodeResponseType)
                 .When(x => x.IsDeviceFlowClient)

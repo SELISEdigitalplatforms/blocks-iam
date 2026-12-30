@@ -56,6 +56,7 @@ public class MfaController : ControllerBase
 
     [HttpGet("config")]
     [ProtectedEndPoint("blocks-iam::iam::mfa-configs")]
+    [RootConsoleApi]
     public async Task<IActionResult> GetMfaConfig()
     {
         var config = await _mfaConfigurationService.GetAsync() ?? new Configuration { UserMfaType = new List<UserMfaType>() };
@@ -97,6 +98,7 @@ public class MfaController : ControllerBase
     // solely on GetCurrentUserId(); no admin config scope is required.
     [HttpPost("totp/setup")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> SetupTotp()
     {
         var userId = GetCurrentUserId();
@@ -121,6 +123,7 @@ public class MfaController : ControllerBase
     // Self-service: a user verifies their own TOTP enrollment. Own-identity enforced via GetCurrentUserId().
     [HttpPost("totp/verify-setup")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> VerifyTotpSetup([FromBody] VerifyTotpSetupRequest request)
     {
         var userId = GetCurrentUserId();
@@ -168,6 +171,7 @@ public class MfaController : ControllerBase
 
     [HttpPost("generate")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> GenerateOtp([FromBody] GenerateOtpRequest? request)
     {
         var userId = GetCurrentUserId();
@@ -179,8 +183,7 @@ public class MfaController : ControllerBase
         var result = await _mfaManagementService.GenerateOTPAsync(new OtpGenerationRequest
         {
             UserId = userId,
-            MfaType = request?.MfaType,
-            SendPhoneNumberAsEmailDomain = request?.SendPhoneNumberAsEmailDomain
+            MfaType = request?.MfaType
         });
 
         if (result.Errors != null && result.Errors.Count > 0)
@@ -194,7 +197,8 @@ public class MfaController : ControllerBase
     // Anonymous: this is invoked during the login MFA step, before the user holds an access
     // token. The live mfa_id (a short-lived, single-challenge Redis key) is the authorization
     // — possession of a valid one proves a challenge is in flight, the same model used by
-    // the login verify itself.
+    // the login verify itself. The code always goes to the user's own email, never to a destination
+    // named in the request.
     [HttpPost("resend")]
     [AllowAnonymous]
     public async Task<IActionResult> ResendOtp([FromBody] ResendOtpApiRequest request)
@@ -204,7 +208,7 @@ public class MfaController : ControllerBase
             return BadRequest(new { error = InvalidRequestError, error_description = "mfaId is required" });
         }
 
-        var result = await _mfaManagementService.ResendOtpAsync(request.MfaId, request.SendPhoneNumberAsEmailDomain ?? string.Empty);
+        var result = await _mfaManagementService.ResendOtpAsync(request.MfaId);
 
         if (result.Errors != null && result.Errors.Count > 0)
         {
@@ -223,6 +227,7 @@ public class MfaController : ControllerBase
 
     [HttpPost("verify")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpApiRequest request)
     {
         if (request == null
@@ -370,6 +375,7 @@ public class MfaController : ControllerBase
     // the password and a fresh code of the current method are required as well.
     [HttpPost("disable")]
     [Authorize]
+    [RootConsoleApi]
     public async Task<IActionResult> DisableMfa([FromBody] MfaDisableRequest? request)
     {
         var userId = GetCurrentUserId();
@@ -452,18 +458,12 @@ public class GenerateOtpRequest
 {
     [JsonPropertyName("mfaType")]
     public UserMfaType? MfaType { get; set; }
-
-    [JsonPropertyName("sendPhoneNumberAsEmailDomain")]
-    public string? SendPhoneNumberAsEmailDomain { get; set; }
 }
 
 public class ResendOtpApiRequest
 {
     [JsonPropertyName("mfaId")]
     public string MfaId { get; set; } = string.Empty;
-
-    [JsonPropertyName("sendPhoneNumberAsEmailDomain")]
-    public string? SendPhoneNumberAsEmailDomain { get; set; }
 }
 
 public class VerifyOtpApiRequest

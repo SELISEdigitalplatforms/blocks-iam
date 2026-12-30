@@ -47,6 +47,14 @@ namespace Authentication.DomainService.Authentication
         [System.Text.Json.Serialization.JsonPropertyName("intent")]
         public string? Intent { get; set; }
 
+        /// <summary>
+        /// With <see cref="ProviderClientId"/>: the email the person typed, sent to Google and Microsoft as
+        /// <c>login_hint</c>. Null or "" means none; anything else must be a valid email of at most 254
+        /// characters. Ignored on the password and MFA paths.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("login_hint")]
+        public string? LoginHint { get; set; }
+
         [System.Text.Json.Serialization.JsonPropertyName("mfa_id")]
         public string? MfaId { get; set; }
 
@@ -94,7 +102,7 @@ namespace Authentication.DomainService.Authentication
     {
         Task<IActionResult> ExecuteOidcLoginAsync(OidcLoginRequest request, HttpRequest httpRequest, HttpResponse httpResponse);
 
-        Task<IActionResult> AuthorizeAsync(
+        Task<IActionResult> AuthorizeAsync( // NOSONAR S107 — 16 parameters on dev; #753 threads a trailing optional loginHint as its spec says
             string client_id,
             string response_type,
             string redirect_uri,
@@ -110,7 +118,8 @@ namespace Authentication.DomainService.Authentication
             string? blocksUserId = null,
             bool returnRedirectResponse = true,
             bool mfaCompleted = false,
-            string? loginMethod = null);
+            string? loginMethod = null,
+            string? loginHint = null);
 
 
         Task<IActionResult> TokenAsync(string grantType, HttpRequest request);

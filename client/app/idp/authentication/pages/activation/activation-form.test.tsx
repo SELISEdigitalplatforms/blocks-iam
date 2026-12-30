@@ -83,15 +83,22 @@ describe("ActivationForm", () => {
     expect(screen.getByRole("button", { name: /activate/i })).toBeDisabled();
     fillValidPasswords(container);
     await vi.waitFor(() => expect(screen.getByRole("button", { name: /activate/i })).toBeEnabled());
-    expect(confirm.compareDocumentPosition(checker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      confirm.compareDocumentPosition(checker) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     fireEvent.change(confirm, { target: { value: "Different1!" } });
-    await vi.waitFor(() => expect(screen.getByRole("button", { name: /activate/i })).toBeDisabled());
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: /activate/i })).toBeDisabled(),
+    );
     expect(setPanelPasswordState).not.toHaveBeenCalled();
   });
 
   it("shows a rejected activation inline when the panel is hidden", async () => {
     h.animCtx = { animationPanelVisible: false, startAnimation: vi.fn(), failAnimation: vi.fn() };
-    h.mutateAsync.mockResolvedValue({ isSuccess: false, errors: { password: "Password recently used" } });
+    h.mutateAsync.mockResolvedValue({
+      isSuccess: false,
+      errors: { password: "Password recently used" },
+    });
     const { container } = render(<ActivationForm code="activation-code" />);
     fillValidPasswords(container);
     const submit = screen.getByRole("button", { name: /activate/i });
@@ -102,7 +109,12 @@ describe("ActivationForm", () => {
 
   it("automatically activates without a checker or requirement gate when no password is collected", async () => {
     const setPanelPasswordState = vi.fn();
-    h.animCtx = { animationPanelVisible: false, setPanelPasswordState, startAnimation: vi.fn(), succeedAnimation: vi.fn() };
+    h.animCtx = {
+      animationPanelVisible: false,
+      setPanelPasswordState,
+      startAnimation: vi.fn(),
+      succeedAnimation: vi.fn(),
+    };
     render(<ActivationForm code="activation-code" collectPassword={false} />);
     await vi.waitFor(() => expect(h.mutateAsync).toHaveBeenCalledOnce());
     expect(screen.queryByRole("heading", { name: "Password Strength" })).not.toBeInTheDocument();
@@ -177,9 +189,7 @@ describe("ActivationForm", () => {
     // whitespace rule is the only issue and its message is the one shown.
     fireEvent.change(password, { target: { value: "Sunflower7! " } });
 
-    expect(
-      await screen.findByText("Password must not contain spaces"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Password must not contain spaces")).toBeInTheDocument();
     expect(h.mutateAsync).not.toHaveBeenCalled();
   });
 
@@ -192,7 +202,9 @@ describe("ActivationForm", () => {
     const { container } = render(<ActivationForm code="activation-code" />);
     const [showNew] = screen.getAllByRole("button", { name: "Show password" });
     fireEvent.click(showNew);
-    expect(container.querySelectorAll('input[autocomplete="new-password"][type="text"]')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('input[autocomplete="new-password"][type="text"]'),
+    ).toHaveLength(1);
     expect(container.querySelectorAll('input[type="password"]')).toHaveLength(1);
   });
 
@@ -207,12 +219,18 @@ describe("ActivationForm", () => {
       ),
     );
     await vi.waitFor(() =>
-      expect(h.navigateMock).toHaveBeenCalledWith(expect.stringContaining("/oidc/activate-success")),
+      expect(h.navigateMock).toHaveBeenCalledWith(
+        expect.stringContaining("/oidc/activate-success"),
+      ),
     );
   });
 
   it("lets onActivated take over instead of the success page", async () => {
-    const response = { isSuccess: true, errors: null, authorizeUrl: "https://iam.example/api/oidc/authorize?x=1" };
+    const response = {
+      isSuccess: true,
+      errors: null,
+      authorizeUrl: "https://iam.example/api/oidc/authorize?x=1",
+    };
     h.mutateAsync.mockResolvedValue(response);
     const onActivated = vi.fn(() => true);
     const { container } = render(
@@ -233,7 +251,9 @@ describe("ActivationForm", () => {
     fillValidPasswords(container);
     fireEvent.submit(container.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() =>
-      expect(h.navigateMock).toHaveBeenCalledWith(expect.stringContaining("/oidc/activate-success")),
+      expect(h.navigateMock).toHaveBeenCalledWith(
+        expect.stringContaining("/oidc/activate-success"),
+      ),
     );
   });
 
@@ -362,6 +382,8 @@ describe("ActivationForm", () => {
     fireEvent.submit(container.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(failAnimation).toHaveBeenCalledWith("Bad code"));
     expect(h.resetCaptcha).toHaveBeenCalled();
-    expect(h.navigateMock).not.toHaveBeenCalledWith(expect.stringContaining("/oidc/activate-success"));
+    expect(h.navigateMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("/oidc/activate-success"),
+    );
   });
 });

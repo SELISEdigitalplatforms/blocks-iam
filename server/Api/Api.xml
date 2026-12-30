@@ -31,6 +31,15 @@
             oidcClientId (optional): an app's own login form, narrowed by its OIDC client's sign-in rules.
             </summary>
         </member>
+        <member name="M:Api.Controllers.AuthenticationController.RetrieveLoginOptionsByEmail(Authentication.DomainService.Authentication.RequestModel.LoginOptionsByEmailRequest)">
+            <summary>
+            The social provider entries that serve an email's domain, for the IAM login page's email step and
+            apps' own login forms. No authentication required. The body is the only input (no query string):
+            exactly one of email or domain, and at most one of client_id (the IAM login page's OIDC client) or
+            oidcClientId (an app's own form). Always 200 with { method: "provider", providers: [ssoInfo items] }
+            or { method: "password", providers: [] }; never reads accounts, never returns a domain list.
+            </summary>
+        </member>
         <member name="M:Api.Controllers.AuthenticationController.ExecutePasswordLogin(Authentication.DomainService.OAuth.RequestModel.EmbeddedLoginRequest)">
             <summary>
             Execute password-based authentication (Embedded Login)
@@ -101,6 +110,13 @@
             RFC 6749: OAuth 2.0 Framework | RFC 7636: PKCE
             </summary>
         </member>
+        <member name="M:Api.Controllers.AuthenticationController.InitiateSocialAuthenticationWithHint(Authentication.DomainService.Authentication.RequestModel.InitiateSocialAuthenticationRequest)">
+            <summary>
+            Initiate social provider authentication from a JSON body: the GET's checks, errors and response
+            ({ authorizationUrl, requirePkce }), plus an optional loginHint (a valid email) and prompt
+            ("select_account"), appended for Google and Microsoft. clientId and redirectUri are required.
+            </summary>
+        </member>
         <member name="M:Api.Controllers.AuthenticationController.HandleSocialCallback(Authentication.DomainService.OAuth.RequestModel.SocialLoginRequest)">
             <summary>
             Social provider callback handler (API Pattern)
@@ -131,6 +147,9 @@
             Switch organization context (Multi-tenant Organization Switching)
             Authenticated user switches to different organization
             Reissues tokens with new organization context
+            Needs the session's refresh token: refresh_token in the body, otherwise the session cookie.
+            Without either, or when it is no longer valid, the answer is 401 session_expired.
+            The new tokens are set as cookies when possible, otherwise returned in the body.
             </summary>
         </member>
         <!-- Badly formed XML comment ignored for member "M:Api.Controllers.AuthenticationController.InitiateImpersonation(Authentication.DomainService.Shared.RequestModel.ImpersonateRequest)" -->
@@ -272,6 +291,9 @@
             Email availability / existence checks. Kept separate from <see cref="T:Api.Controllers.IamController"/>
             so addresses are handled on their own surface (POST bodies — ZAP 10024 / CWE-598).
             </summary>
+        </member>
+        <member name="T:Api.Controllers.EmailRulesController">
+            <summary>The tenant's email rules for new accounts: allowed domains and addresses, and only-these-domains.</summary>
         </member>
         <member name="M:Api.Controllers.IamController.GetRolePermissionChangeImpact(Iam.DomainService.Resources.RolePermissionChangeImpactRequest)">
             <summary>
@@ -456,6 +478,14 @@
             access log the way a query string would.
             </summary>
         </member>
+        <member name="M:Api.Controllers.IdpController.ReturnTarget(System.String,System.String)">
+            <summary>
+            Whether an application address is registered for a client of the caller's tenant
+            (<c>X-Blocks-Key</c>), and which application origin the sign-in pages may lead back to.
+            Anonymous like the UI config; always 200 with two nullable fields, the same for an unknown
+            client as for an unregistered address, and never cached.
+            </summary>
+        </member>
         <member name="T:Api.Controllers.PasswordCheckRequest">
             <summary>Body of <see cref="M:Api.Controllers.IdpController.PasswordCheck(Api.Controllers.PasswordCheckRequest)"/>.</summary>
         </member>
@@ -545,6 +575,20 @@
             Self-service security endpoints.
             All routes live under <c>/security</c>.
             </summary>
+        </member>
+        <member name="M:Api.Controllers.SecurityController.RevokeUserSessions(System.String,Authentication.DomainService.Security.Contracts.RevokeUserSessionsRequest)">
+            <summary>
+            Ends every session of another user of this environment, with a reason, and sends that user one
+            "Session ended" notification when at least one session ended. Only an environment session (the console
+            inside an environment) may call it, never for itself (<c>POST /auth/logout-all</c> is for that).
+            Each session ends through the single-session sign-out, which stores its audit record with the reason.
+            </summary>
+            <param name="userId">The user whose sessions end.</param>
+            <param name="req">The reason, 3 to 500 characters after trimming.</param>
+            <response code="200"><c>{ revokedSessions, failedSessions }</c>; a session that was already gone counts in neither.</response>
+            <response code="400"><c>invalid_reason</c>, or <c>cannot_revoke_own_sessions</c> for the caller's own id.</response>
+            <response code="403"><c>Access_Grant_Not_Allowed</c>: not an environment session, or the caller may not manage the user.</response>
+            <response code="404"><c>user_not_found</c>.</response>
         </member>
         <member name="M:Api.Controllers.SecurityController.MayActForAsync(System.String)">
             <summary>
@@ -667,6 +711,72 @@
         <member name="M:Api.Security.ContentSecurityPolicy.Split(System.String)">
             <summary>Space- or comma-separated list, for origins no runtime key describes.</summary>
         </member>
+        <member name="T:Api.Security.MemberAccessModeSetting">
+            <summary>
+            Lets configuration set the Genesis member access check mode (<c>Off</c>, <c>Audit</c> or <c>Enforce</c>).
+            <para>
+            Genesis reads the mode only from the <c>MemberAccessMode</c> environment variable. This copies
+            <c>MemberAccessMode</c> from configuration (appsettings or the service's key-value store document) into that
+            variable, so the mode can be set per environment there. A variable that is already set wins, so the pod
+            environment stays an override. Call it after the key-value store document is added to configuration and before
+            the app is built; the mode is read once, at startup. With no value anywhere the check stays <c>Off</c>, and an
+            unknown value is copied as it is so Genesis turns it into <c>Off</c> with one warning.
+            </para>
+            </summary>
+        </member>
+        <member name="F:Api.Security.MemberAccessModeSetting.Key">
+            <summary>The configuration key, the same name as the environment variable Genesis reads.</summary>
+        </member>
+        <member name="M:Api.Security.MemberAccessModeSetting.Apply(Microsoft.Extensions.Configuration.IConfiguration,System.Func{System.String,System.String},System.Action{System.String,System.String})">
+            <summary>
+            Copies the configured mode into the environment variable when that variable is not set.
+            Returns the value copied, or <c>null</c> when nothing was copied.
+            </summary>
+        </member>
+        <member name="T:Api.Security.RequestLogSetup">
+            <summary>
+            Keeps query strings out of the request logs. IAM's URLs carry authorization codes, state values and email
+            addresses, and ASP.NET Core logs full URLs at Information level: the target of every redirect, and the URL of
+            every request when it starts and when it finishes. Those lines are switched off, and one line per request with
+            the method, path, status code and duration takes their place.
+            </summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.RedirectCategory">
+            <summary>Logs the full target of a redirect, including the authorization code sent to the application.</summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.HostingCategory">
+            <summary>Logs "Request starting" and "Request finished" with the full request URL.</summary>
+        </member>
+        <member name="F:Api.Security.RequestLogSetup.HttpLoggingCategory">
+            <summary>Logs the replacement line.</summary>
+        </member>
+        <member name="M:Api.Security.RequestLogSetup.Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection)">
+            <summary>
+            Registers the filters and the replacement line. The filters are added in code, after the ones from
+            configuration, so a log level setting cannot bring the URLs back.
+            </summary>
+        </member>
+        <member name="T:Api.Security.RootTenantGuardModeSetting">
+            <summary>
+            Lets configuration set the Genesis root tenant guard mode (<c>Off</c>, <c>Audit</c> or <c>Enforce</c>).
+            <para>
+            Genesis reads the mode only from the <c>RootTenantGuardMode</c> environment variable. This copies
+            <c>RootTenantGuardMode</c> from configuration (appsettings or the service's key-value store document) into that
+            variable, so the mode can be set per environment there. A variable that is already set wins, so the pod
+            environment stays an override. Call it after the key-value store document is added to configuration and before
+            the app is built; the mode is read once, at startup.
+            </para>
+            </summary>
+        </member>
+        <member name="F:Api.Security.RootTenantGuardModeSetting.Key">
+            <summary>The configuration key, the same name as the environment variable Genesis reads.</summary>
+        </member>
+        <member name="M:Api.Security.RootTenantGuardModeSetting.Apply(Microsoft.Extensions.Configuration.IConfiguration,System.Func{System.String,System.String},System.Action{System.String,System.String})">
+            <summary>
+            Copies the configured mode into the environment variable when that variable is not set.
+            Returns the value copied, or <c>null</c> when nothing was copied.
+            </summary>
+        </member>
         <member name="T:Api.Security.SecretFieldsJsonModifier">
             <summary>
             Keeps client secrets out of every API response. When a client credential, OIDC client or
@@ -722,7 +832,7 @@
             Use this for headless / API-based OIDC flows where the browser UI is not available.
             </summary>
         </member>
-        <member name="M:Blocks.Api.Controllers.AuthorizationController.Authorize(System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String)">
+        <member name="M:Blocks.Api.Controllers.AuthorizationController.Authorize(System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String)">
             <summary>
             OAuth 2.0 Authorization Endpoint (RFC 6749 Section 3.1)
             Initiates authorization code flow with PKCE
@@ -879,7 +989,9 @@
         <member name="M:Blocks.Api.Controllers.TokenManagementController.RevokeToken(System.String,System.String,System.String,System.String)">
             <summary>
             RFC 7009: Token Revocation Endpoint
-            Allows clients and resource owners to revoke access and refresh tokens
+            Allows clients and resource owners to revoke access and refresh tokens.
+            A public client has no secret and is accepted by its client_id alone (RFC 7009 2.1), for
+            refresh tokens only: their owner is checked against the store.
             </summary>
         </member>
         <member name="M:Blocks.Api.Controllers.TokenManagementController.IntrospectToken(System.String,System.String,System.String,System.String)">
@@ -888,11 +1000,35 @@
             Allows authorized clients to introspect tokens and get claims/metadata
             </summary>
         </member>
-        <member name="M:Blocks.Api.Controllers.TokenManagementController.AuthenticateClientAsync(System.String,System.String)">
+        <member name="T:Blocks.Api.Controllers.TokenManagementController.ClientAuthentication">
+            <param name="ClientId">Null when the client is unknown, inactive or presented the wrong secret.</param>
+            <param name="SecretUnavailable">
+            The client's secret cannot be read from the secret store: the caller answers 503, never "wrong secret".
+            </param>
+            <param name="ByIdOnly">A public client that presented no secret, so nothing proves who is calling.</param>
+        </member>
+        <member name="M:Blocks.Api.Controllers.TokenManagementController.ClientAuthentication.#ctor(System.String,System.Boolean,System.Boolean)">
+            <param name="ClientId">Null when the client is unknown, inactive or presented the wrong secret.</param>
+            <param name="SecretUnavailable">
+            The client's secret cannot be read from the secret store: the caller answers 503, never "wrong secret".
+            </param>
+            <param name="ByIdOnly">A public client that presented no secret, so nothing proves who is calling.</param>
+        </member>
+        <member name="P:Blocks.Api.Controllers.TokenManagementController.ClientAuthentication.ClientId">
+            <summary>Null when the client is unknown, inactive or presented the wrong secret.</summary>
+        </member>
+        <member name="P:Blocks.Api.Controllers.TokenManagementController.ClientAuthentication.SecretUnavailable">
             <summary>
-            The authenticated client id, or null when the client is unknown, inactive or presented the
-            wrong secret. <c>SecretUnavailable</c> is true when the client's secret cannot be read from
-            the secret store: the caller answers 503, never "wrong secret".
+            The client's secret cannot be read from the secret store: the caller answers 503, never "wrong secret".
+            </summary>
+        </member>
+        <member name="P:Blocks.Api.Controllers.TokenManagementController.ClientAuthentication.ByIdOnly">
+            <summary>A public client that presented no secret, so nothing proves who is calling.</summary>
+        </member>
+        <member name="M:Blocks.Api.Controllers.TokenManagementController.AuthenticateClientAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Authenticates the calling client by its secret. With <paramref name="acceptPublicClientById"/>
+            a public client may leave the secret out; one it does present is still checked.
             </summary>
         </member>
         <member name="T:Program">

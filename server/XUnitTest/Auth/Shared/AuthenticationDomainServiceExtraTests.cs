@@ -426,7 +426,7 @@ namespace XUnitTest.Auth.Shared
             {
                 RedirectUris = new() { "https://app/cb" },
                 AllowedScopes = new() { "openid" },
-                ClientType = "public",
+                ClientType = "confidential",
                 RegisterAsIdentityProvider = false
             });
 

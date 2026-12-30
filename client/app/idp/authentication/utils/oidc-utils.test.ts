@@ -131,7 +131,10 @@ describe("oidc-utils", () => {
         configurable: true,
       });
 
-      const mfa = new URL(buildOIDCNavigationUrl("/oidc/mfa-check?mfa_id=m1&mfa_type=1"), "http://x");
+      const mfa = new URL(
+        buildOIDCNavigationUrl("/oidc/mfa-check?mfa_id=m1&mfa_type=1"),
+        "http://x",
+      );
       expect(mfa.pathname).toBe("/oidc/mfa-check");
       expect(mfa.searchParams.get("mfa_id")).toBe("m1");
       expect(mfa.searchParams.get("code_challenge")).toBe("rp-challenge");
@@ -140,7 +143,11 @@ describe("oidc-utils", () => {
       // Now on the MFA page: its way back keeps the same client, tenant, state and challenge.
       const mfaSearch = mfa.search;
       Object.defineProperty(window, "location", {
-        value: { search: mfaSearch, hash: "", href: `http://localhost:3000/oidc/mfa-check${mfaSearch}` },
+        value: {
+          search: mfaSearch,
+          hash: "",
+          href: `http://localhost:3000/oidc/mfa-check${mfaSearch}`,
+        },
         writable: true,
         configurable: true,
       });
@@ -157,14 +164,26 @@ describe("oidc-utils", () => {
 
     it("should default the challenge method to S256 and add nothing without a challenge", () => {
       Object.defineProperty(window, "location", {
-        value: { search: "?clientId=c&code_challenge=x", hash: "", href: "http://localhost:3000/oidc/login?clientId=c&code_challenge=x" },
+        value: {
+          search: "?clientId=c&code_challenge=x",
+          hash: "",
+          href: "http://localhost:3000/oidc/login?clientId=c&code_challenge=x",
+        },
         writable: true,
         configurable: true,
       });
-      expect(new URL(buildOIDCNavigationUrl("/oidc/login"), "http://x").searchParams.get("code_challenge_method")).toBe("S256");
+      expect(
+        new URL(buildOIDCNavigationUrl("/oidc/login"), "http://x").searchParams.get(
+          "code_challenge_method",
+        ),
+      ).toBe("S256");
 
       Object.defineProperty(window, "location", {
-        value: { search: "?clientId=c", hash: "", href: "http://localhost:3000/oidc/login?clientId=c" },
+        value: {
+          search: "?clientId=c",
+          hash: "",
+          href: "http://localhost:3000/oidc/login?clientId=c",
+        },
         writable: true,
         configurable: true,
       });

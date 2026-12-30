@@ -45,6 +45,9 @@ namespace Iam.DomainService.Dtos
         public string LastLoggedInDeviceInfo { get; set; } = string.Empty;
         [BsonSerializer(typeof(AttributeBagSerializer))]
         public Dictionary<string, object> Attributes { get; set; } = new Dictionary<string, object>();
+
+        /// <summary>Administrative labels. Returned by the read of one user only, not by /me or the list.</summary>
+        public List<string>? Tags { get; set; }
     }
 
 }

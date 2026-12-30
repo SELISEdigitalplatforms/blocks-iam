@@ -268,6 +268,7 @@ namespace Api.Controllers
 
         [HttpGet("me")]
         [Authorize]
+        [RootConsoleApi]
         public async Task<GetUserResponse> GetMyAccount()
         {
             DomainResolver.ResetToOriginalBlocksContextForImpersonation();
@@ -276,6 +277,7 @@ namespace Api.Controllers
 
         [HttpPost("me")]
         [Authorize]
+        [RootConsoleApi]
         public async Task<IActionResult> UpdateMyAccount([FromBody] UpdateMyAccountRequest command)
         {
             DomainResolver.ResetToOriginalBlocksContextForImpersonation();
@@ -463,6 +465,7 @@ namespace Api.Controllers
 
         [HttpGet("organizations/my")]
         [Authorize]
+        [RootConsoleApi]
         public async Task<GetMyOrganizationsResponse> GetMyOrganization()
         {
             return await _resourceMutationService.GetMyOrganizationAsync();

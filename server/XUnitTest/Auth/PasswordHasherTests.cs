@@ -51,6 +51,20 @@ namespace XUnitTest.Auth
         }
 
         [Fact]
+        public void Verify_UnreadableHash_RunsOneDummyCheck_SoItIsAsSlowAsAWrongPassword()
+        {
+            // SPEC36 C24: an unreadable stored hash must not answer faster than a real check.
+            var hasher = CreateHasher();
+            Authentication.DomainService.Authentication.UnknownUserLoginGuard.VerifyAgainstDummy("warm-up", null);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            hasher.Verify("password", "not-a-bcrypt-hash").Should().BeFalse();
+            sw.Stop();
+
+            sw.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(5));
+        }
+
+        [Fact]
         public void Verify_ReturnsTrue_ForMatchingPassword()
         {
             var hasher = CreateHasher();

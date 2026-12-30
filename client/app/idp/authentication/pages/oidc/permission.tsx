@@ -5,6 +5,8 @@ import { Link } from "react-router";
 import { Fragment, useState, useEffect, useRef } from "react";
 import { useOIDCContext } from "@/layouts/oidc-layout";
 import { useT } from "@seliseblocks/genesis-os/i18n";
+import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
+import { DEFAULT_OIDC_UI_TEMPLATE } from "@blocks-idp/authentication/models/oidc-ui-template";
 
 const base64UrlEncode = (bytes: Uint8Array) => {
   const binary = String.fromCharCode(...bytes);
@@ -24,6 +26,9 @@ export const OIDCPermissionScreen = () => {
   const contextValues = useOIDCContext();
   const { userName, themeColor, state, nonce, scope, redirectUri, clientId, tenantId } = contextValues;
   const { t } = useT("iam.oidc");
+  const { data: oidcUiConfig } = useOidcUiConfig(tenantId);
+  // The tenant's own terms and privacy pages, the same ones its sign-up page links to.
+  const { termsLinkUrl, privacyLinkUrl } = (oidcUiConfig.template ?? DEFAULT_OIDC_UI_TEMPLATE).pages.signup;
   const [isSubmitting, setIsSubmitting] = useState(false);
   // The sentence holds {{terms}} and {{privacy}} markers where the two links go.
   const consentParts = t("PERMISSION.CONSENT").split(/(\{\{terms\}\}|\{\{privacy\}\})/);
@@ -138,10 +143,11 @@ export const OIDCPermissionScreen = () => {
                 return (
                   <Link
                     key={part}
-                    to="https://selisegroup.com/software-development-terms/"
+                    to={termsLinkUrl}
                     className="underline"
                     style={{ color: themeColor }}
                     target="_blank"
+                    rel="noopener noreferrer"
                   >
                     {t("PERMISSION.TERMS_OF_SERVICES")}
                   </Link>
@@ -151,10 +157,11 @@ export const OIDCPermissionScreen = () => {
                 return (
                   <Link
                     key={part}
-                    to="https://selisegroup.com/privacy-policy/"
+                    to={privacyLinkUrl}
                     className="underline"
                     style={{ color: themeColor }}
                     target="_blank"
+                    rel="noopener noreferrer"
                   >
                     {t("PERMISSION.PRIVACY_POLICY")}
                   </Link>

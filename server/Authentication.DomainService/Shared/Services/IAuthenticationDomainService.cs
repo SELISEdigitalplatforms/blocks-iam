@@ -29,8 +29,10 @@ namespace Authentication.DomainService.Services
         Task<List<ClientCredential>> GetClientCredentialsAsync(GetAllClientCredentialsRequest request);
         Task<BaseResponse> CreateIdentityProviderAsync(SaveIdentityProviderRequest request);
         Task<IdentityProvider?> GetIdentityProviderAsync(string provider);
-        Task<IdentityProvider?> GetIdentityProviderByIdAsync(string id);
-        Task<List<IdentityProvider>> GetAllIdentityProvidersAsync();
+        /// <summary>The provider as the caller may see it, secrets hidden, with its domains.</summary>
+        Task<IdentityProviderResponse?> GetIdentityProviderByIdAsync(string id);
+        /// <summary>The providers the caller may see, secrets hidden, each with its domains.</summary>
+        Task<List<IdentityProviderResponse>> GetAllIdentityProvidersAsync();
         Task<BaseResponse> UpdateIdentityProviderAsync(string id, UpdateIdentityProviderRequest request);
         Task<BaseResponse> DeleteIdentityProviderAsync(string id);
         Task<BaseResponse> UpdateIdentityProviderStatusAsync(string id, bool isActive);

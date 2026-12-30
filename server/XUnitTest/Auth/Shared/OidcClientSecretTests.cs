@@ -21,7 +21,7 @@ namespace XUnitTest.Auth.Shared
     /// OIDC client secrets in Blocks Secrets: create stores the secret and keeps a reference, an
     /// edit moves a plaintext secret unchanged, a switch to device flow drops it, rotate replaces
     /// it, delete retires it (once, also when a linked provider shares it), and a write that does
-    /// not land leaves no orphan and no dangling reference.
+    /// not land leaves no orphan and no dangling reference. A public client gets no secret.
     /// </summary>
     public sealed class OidcClientSecretTests : IDisposable
     {
@@ -157,6 +157,156 @@ namespace XUnitTest.Auth.Shared
             client.ClientSecret.Should().BeNull();
             client.ClientSecretReference.Should().BeNull();
             _secrets.Verify(s => s.DeleteAsync(Reference, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        // ---------- public clients (#752) ----------
+
+        private static SaveOIDCClientRequest PublicRequest(string? itemId = null, string clientType = "public", bool asIdentityProvider = false)
+        {
+            var request = Request(itemId);
+            request.ClientType = clientType;
+            request.RequirePkce = true;
+            request.RegisterAsIdentityProvider = asIdentityProvider;
+            return request;
+        }
+
+        private static OidcClientRegistration PublicClient(string? secret = null, string? reference = null) => new()
+        {
+            ItemId = "c1", ClientId = "c1", ClientType = "public", ClientSecret = secret, ClientSecretReference = reference,
+        };
+
+        private Func<OidcClientRegistration?> CaptureSavedClient()
+        {
+            OidcClientRegistration? saved = null;
+            _repo.Setup(r => r.SaveOidcClientRegistrationAsync(It.IsAny<OidcClientRegistration>()))
+                .Callback<OidcClientRegistration>(c => saved = c)
+                .Returns(Task.CompletedTask);
+            return () => saved;
+        }
+
+        [Theory]
+        [InlineData("public")]
+        [InlineData("Public")]
+        public async Task Create_PublicClient_GetsNoSecret(string clientType)
+        {
+            var saved = CaptureSavedClient();
+
+            var result = await Create().SaveOIDCClientAsync(PublicRequest(clientType: clientType));
+
+            result.IsSuccess.Should().BeTrue();
+            result.ClientSecret.Should().BeNull();
+            saved()!.ClientSecret.Should().BeNullOrEmpty();
+            saved()!.ClientSecretReference.Should().BeNull();
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Create_PublicClient_AsIdentityProvider_CreatesAnEntryWithoutASecret()
+        {
+            // What `blocks new web` creates.
+            CaptureSavedClient();
+            IdentityProvider? provider = null;
+            _repo.Setup(r => r.CreateIdentityProviderAsync(It.IsAny<IdentityProvider>()))
+                .Callback<IdentityProvider>(p => provider = p)
+                .ReturnsAsync((IdentityProvider p) => p);
+
+            var result = await Create().SaveOIDCClientAsync(PublicRequest(asIdentityProvider: true));
+
+            result.IsSuccess.Should().BeTrue();
+            result.ClientSecret.Should().BeNull();
+            provider.Should().NotBeNull();
+            provider!.IsActive.Should().BeTrue();
+            provider.RequirePkce.Should().BeTrue();
+            provider.ClientSecret.Should().BeNullOrEmpty();
+            provider.ClientSecretReference.Should().BeNull();
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Edit_PublicClientWithAStoredSecret_KeepsIt()
+        {
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(PublicClient(string.Empty, Reference));
+            var saved = CaptureSavedClient();
+
+            var result = await Create().SaveOIDCClientAsync(PublicRequest("c1"));
+
+            result.IsSuccess.Should().BeTrue();
+            result.ClientSecret.Should().BeNull();
+            saved()!.ClientSecretReference.Should().Be(Reference);
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Edit_PublicClientWithALegacyPlaintext_MovesItToTheStore()
+        {
+            StoreAccepts();
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(PublicClient(LegacyValue));
+            var saved = CaptureSavedClient();
+
+            var result = await Create().SaveOIDCClientAsync(PublicRequest("c1"));
+
+            result.IsSuccess.Should().BeTrue();
+            result.ClientSecret.Should().BeNull();
+            saved()!.ClientSecret.Should().BeEmpty();
+            saved()!.ClientSecretReference.Should().Be(Reference);
+            _secrets.Verify(s => s.SetAsync(It.Is<SetSecretRequest>(r => r.Value == LegacyValue), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Edit_PublicClientWithoutASecret_StaysWithoutOne()
+        {
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(PublicClient());
+            var saved = CaptureSavedClient();
+
+            var result = await Create().SaveOIDCClientAsync(PublicRequest("c1"));
+
+            result.IsSuccess.Should().BeTrue();
+            saved()!.ClientSecret.Should().BeNullOrEmpty();
+            saved()!.ClientSecretReference.Should().BeNull();
+            _secrets.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task PublicToConfidential_CreatesASecret_SharesItWithTheProvider_AndDoesNotReturnIt()
+        {
+            StoreAccepts();
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(PublicClient());
+            var provider = LinkedProvider();
+            provider.ClientSecretReference = null;
+            _repo.Setup(r => r.GetIdentityProviderByClientIdAsync("c1")).ReturnsAsync(provider);
+            var saved = CaptureSavedClient();
+            var request = Request("c1");
+            request.RegisterAsIdentityProvider = true;
+
+            var result = await Create().SaveOIDCClientAsync(request);
+
+            result.IsSuccess.Should().BeTrue();
+            result.ClientSecret.Should().BeNull();
+            saved()!.ClientType.Should().Be("confidential");
+            saved()!.ClientSecretReference.Should().Be(Reference);
+            provider.ClientSecretReference.Should().Be(Reference);
+            _secrets.Verify(s => s.SetAsync(It.Is<SetSecretRequest>(r => !string.IsNullOrWhiteSpace(r.Value)), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Theory]
+        [InlineData("public", false, null, "Public clients do not use a client secret.")]
+        [InlineData("PUBLIC", false, null, "Public clients do not use a client secret.")]
+        [InlineData("public", false, Reference, "Public clients do not use a client secret.")]
+        [InlineData("public", true, null, "Device-flow clients do not use a client secret.")]
+        public async Task Rotate_PublicClient_IsRefused(string clientType, bool deviceFlow, string? reference, string message)
+        {
+            var client = PublicClient(reference: reference);
+            client.ClientType = clientType;
+            client.IsDeviceFlowClient = deviceFlow;
+            _repo.Setup(r => r.GetOidcClientRegistrationAsync("c1")).ReturnsAsync(client);
+
+            var result = await Create().RotateOidcClientSecretAsync("c1");
+
+            result.IsSuccess.Should().BeFalse();
+            result.ClientSecret.Should().BeNull();
+            result.Errors.Should().Contain("not_supported", message);
+            _repo.Verify(r => r.SaveOidcClientRegistrationAsync(It.IsAny<OidcClientRegistration>()), Times.Never);
+            _secrets.VerifyNoOtherCalls();
         }
 
         // ---------- rotate ----------

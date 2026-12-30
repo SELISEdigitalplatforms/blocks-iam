@@ -7,13 +7,15 @@ namespace Iam.DomainService.AccessGrant
     /// </summary>
     /// <remarks>
     /// Every check returns null when it passes and a <see cref="GrantDenial"/> when it would
-    /// refuse; the service logs it and refuses the request. Every check passes for the system user, so a
-    /// single-organization tenant -- whose callers always resolve to <c>default</c> -- is never
-    /// affected. Any other caller is a top user (its manage power comes from a standalone role or a
-    /// direct permission: the organization's owner) or a descendant (may assign held roles and
-    /// roles below its management roles, but manages only users and roles below itself).
-    /// Nobody edits itself or a role it holds, copies from <c>default</c> are read-only outside
-    /// <c>default</c>, and a slug the organization does not know is never a source of power.
+    /// refuse; the service logs it and refuses the request. Every check passes for the system user
+    /// (workers, platform calls, the console acting on a project). A signed-in user or client of the
+    /// <c>default</c> organization is not the system user: in a single-organization tenant it follows
+    /// the rules like any organization member. Any other caller is a top user (its manage power comes
+    /// from a standalone role or a direct permission: the organization's owner) or a descendant (may
+    /// assign held roles and roles below its management roles, but manages only users and roles below
+    /// itself). Nobody edits itself or a role it holds, copies from <c>default</c> are read-only
+    /// outside <c>default</c> (except to a top client credential of <c>default</c>), and a slug the
+    /// organization does not know is never a source of power.
     /// </remarks>
     public static class AccessGrantRules
     {
@@ -37,6 +39,9 @@ namespace Iam.DomainService.AccessGrant
         /// role that holds it keeps its place in the tree until the rows are retired.
         /// </summary>
         public const string MutateUsersPermission = "blocks-iam::iam::mutate-users";
+
+        /// <summary>The R6 target logged when ending all sessions of a member of another organization is refused.</summary>
+        public const string RevokeAllSessionsTarget = "users/sessions/revoke";
 
         /// <summary>
         /// True for a permission that gives the power to manage roles or users: mutate-roles,
@@ -74,8 +79,16 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>
         /// R2. Permission P may be given directly (to a user or a client credential) only by a top
         /// user. A descendant gives power through roles below it, never as a direct permission.
+        /// A permission given must be a live permission of O: a top user draws from the
+        /// organization's catalog, never an arbitrary string the organization does not define.
+        /// Taking one away needs no catalog entry, so an archived or stray permission can still
+        /// be removed.
         /// </summary>
-        public static GrantDenial? CheckGrantPermission(GrantScope scope, string resource, string rule = GrantPermission)
+        /// <param name="scope">The caller's power.</param>
+        /// <param name="resource">The permission's resource.</param>
+        /// <param name="rule">The rule name for the log.</param>
+        /// <param name="removing">True when the permission is taken away, not given.</param>
+        public static GrantDenial? CheckGrantPermission(GrantScope scope, string resource, string rule = GrantPermission, bool removing = false)
         {
             ArgumentNullException.ThrowIfNull(scope);
             if (scope.IsSystem)
@@ -88,7 +101,14 @@ namespace Iam.DomainService.AccessGrant
                 return new GrantDenial(rule, string.Empty, "permission_empty");
             }
 
-            return scope.IsTop ? null : new GrantDenial(rule, resource, "descendant_cannot_grant_direct_permission");
+            if (!scope.IsTop)
+            {
+                return new GrantDenial(rule, resource, "descendant_cannot_grant_direct_permission");
+            }
+
+            return removing || scope.IsInCatalog(resource)
+                ? null
+                : new GrantDenial(rule, resource, "permission_not_in_catalog");
         }
 
         /// <summary>
@@ -202,6 +222,15 @@ namespace Iam.DomainService.AccessGrant
                 : null;
         }
 
+        /// <summary>A top user acting tenant-wide: the one non-system caller that stands in for the system user (R6, R10).</summary>
+        private static bool IsTenantWideTop(GrantScope scope) => scope.Caller.IsTenantWideCaller && scope.IsTop;
+
+        /// <summary>
+        /// A top client credential of <c>default</c>, the one non-system caller that may edit an
+        /// organization's copy of a role (R5). A signed-in user of <c>default</c> may not.
+        /// </summary>
+        private static bool IsTenantWideTopClient(GrantScope scope) => scope.Caller.IsClient && IsTenantWideTop(scope);
+
         /// <summary>A role below the caller, or one the caller holds too that gives no power to manage.</summary>
         private static bool IsBelowOrSharedBase(GrantScope scope, string slug) =>
             scope.ManagedRoles.Contains(slug)
@@ -237,8 +266,9 @@ namespace Iam.DomainService.AccessGrant
             var (addedRoles, removedRoles) = Delta(GrantsIn(user.Roles, scope.OrganizationId), requestedRoles, emptyListClears);
             var (addedPermissions, removedPermissions) = Delta(GrantsIn(user.Permissions, scope.OrganizationId), requestedPermissions, emptyListClears);
             return CheckRoleDelta(scope, addedRoles, removedRoles)
-                ?? addedPermissions.Concat(removedPermissions)
+                ?? addedPermissions
                     .Select(p => CheckGrantPermission(scope, p, AccessDelta))
+                    .Concat(removedPermissions.Select(p => CheckGrantPermission(scope, p, AccessDelta, removing: true)))
                     .FirstOrDefault(d => d is not null);
         }
 
@@ -294,6 +324,12 @@ namespace Iam.DomainService.AccessGrant
         /// any parent, any permission. A descendant only a role below it, kept below it, and may add
         /// only permissions its own roles carry.
         /// </summary>
+        /// <remarks>
+        /// One caller may edit a copy: a top client credential of <c>default</c>, for automation that
+        /// sets one organization's permissions on a shared role. In practice that is
+        /// roles/assign-permissions only: roles/update and DELETE roles/{id} refuse a copy for every
+        /// caller before they ask this rule.
+        /// </remarks>
         /// <param name="scope">The caller's power.</param>
         /// <param name="role">The role as stored.</param>
         /// <param name="newParentSlug">The parent after the change; only checked when <paramref name="parentChanged"/>.</param>
@@ -313,7 +349,7 @@ namespace Iam.DomainService.AccessGrant
                 return null;
             }
 
-            if (role.CreatedFromDefault)
+            if (role.CreatedFromDefault && !IsTenantWideTopClient(scope))
             {
                 return new GrantDenial(EditRole, role.Slug, "default_copy_is_read_only");
             }
@@ -350,13 +386,14 @@ namespace Iam.DomainService.AccessGrant
 
         /// <summary>
         /// R6. Permissions, tenant configuration, signup settings and account status belong to the
-        /// system user. In the root tenant, where signed-in users are not the system user, a top
-        /// user (the platform admin role at the top of the tree) stands in for it.
+        /// system user. For a tenant-wide caller (a signed-in user or client of <c>default</c>, which is
+        /// not the system user) a top user stands in for it: the platform admin role in the root tenant,
+        /// the owner's standalone role in a project.
         /// </summary>
         public static GrantDenial? CheckSystemOnly(GrantScope scope, string target)
         {
             ArgumentNullException.ThrowIfNull(scope);
-            if (scope.IsSystem || (scope.Caller.IsRootTenantUser && scope.IsTop))
+            if (scope.IsSystem || IsTenantWideTop(scope))
             {
                 return null;
             }
@@ -365,9 +402,9 @@ namespace Iam.DomainService.AccessGrant
         }
 
         /// <summary>
-        /// R6 guard for the root tenant: a permission change that would leave the caller without top
-        /// power is refused. Only a top user gets past R6 there, so the caller staying top means the
-        /// root tenant always keeps one user who can manage it.
+        /// R6 guard for a tenant-wide caller: a permission change that would leave the caller without
+        /// top power is refused. Only a top user gets past R6 there, so the caller staying top means
+        /// the tenant always keeps one user who can manage it.
         /// </summary>
         /// <param name="before">The caller's scope as stored.</param>
         /// <param name="after">The caller's scope rebuilt as if the change were saved.</param>
@@ -376,7 +413,7 @@ namespace Iam.DomainService.AccessGrant
         {
             ArgumentNullException.ThrowIfNull(before);
             ArgumentNullException.ThrowIfNull(after);
-            if (before.IsSystem || !before.Caller.IsRootTenantUser || after.IsTop)
+            if (before.IsSystem || !before.Caller.IsTenantWideCaller || after.IsTop)
             {
                 return null;
             }
@@ -387,6 +424,8 @@ namespace Iam.DomainService.AccessGrant
         /// <summary>
         /// R10. A non-system caller may change the values of access attribute <c>name</c> in O
         /// only within its own values for that name, and may not touch another organization's.
+        /// A tenant-wide top user stands in for the system user here as for R6: it owns the tenant's
+        /// data policies, and before the rules reached the <c>default</c> organization it set any value.
         /// </summary>
         /// <param name="scope">The caller's power.</param>
         /// <param name="targetId">The user the attributes belong to, for the log.</param>
@@ -400,6 +439,12 @@ namespace Iam.DomainService.AccessGrant
         {
             ArgumentNullException.ThrowIfNull(scope);
             if (scope.IsSystem || after is null)
+            {
+                return null;
+            }
+
+            // Malformed is refused for everyone but the system user; only the value check is waived.
+            if (IsTenantWideTop(scope) && !AccessAttributes.IsMalformed(after))
             {
                 return null;
             }
@@ -483,6 +528,19 @@ namespace Iam.DomainService.AccessGrant
             return (user.OrganizationIds ?? []).Contains(organizationId)
                 || (user.Roles?.ContainsKey(organizationId) ?? false)
                 || (user.Permissions?.ContainsKey(organizationId) ?? false);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="user"/> is a member, in the sense of <see cref="IsMember"/>, of any organization
+        /// other than <paramref name="organizationId"/>. <c>default</c> counts as an organization.
+        /// </summary>
+        public static bool IsMemberOfAnotherOrganization(User user, string organizationId)
+        {
+            ArgumentNullException.ThrowIfNull(user);
+            return (user.OrganizationIds ?? [])
+                .Concat(user.Roles?.Keys ?? Enumerable.Empty<string>())
+                .Concat(user.Permissions?.Keys ?? Enumerable.Empty<string>())
+                .Any(o => !string.IsNullOrWhiteSpace(o) && !string.Equals(o, organizationId, StringComparison.Ordinal));
         }
 
         /// <summary>

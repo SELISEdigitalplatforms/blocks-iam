@@ -153,6 +153,8 @@ namespace XUnitTest.Auth.Shared
             services.AddSingleton(new Moq.Mock<Iam.DomainService.Resources.IResourceMutationService>().Object);
             services.AddSingleton(new Moq.Mock<IResourceRepository>().Object);
             services.AddSingleton(new Moq.Mock<Iam.DomainService.Accounts.ISignupOrganizationResolver>().Object);
+            services.AddSingleton(new Moq.Mock<Iam.DomainService.Users.IEmailSignupPolicy>().Object);
+            services.AddSingleton<Authentication.DomainService.Shared.Services.SsoSignupGates>();
             services.AddSingleton(new Moq.Mock<Authentication.DomainService.Shared.Services.IExternalIdentityLinkRepository>().Object);
             services.AddSingleton<Authentication.DomainService.Shared.Services.ISsoUserProvisioningService,
                 Authentication.DomainService.Shared.Services.SsoUserProvisioningService>();

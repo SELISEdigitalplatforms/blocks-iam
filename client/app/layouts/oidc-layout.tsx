@@ -41,6 +41,27 @@ export function useOIDCContext() {
   };
 }
 
+const OIDC_FLOW_PARAMS_KEY = "oidc-flow-params";
+
+/**
+ * Drops the remembered tenant when the server has said it does not exist (404), so a mistyped
+ * or stale tenant_id is not reused as the fallback on later visits. Only that tenant is dropped:
+ * if another page has since remembered a different one, it is kept.
+ */
+export function forgetStoredOidcTenant(tenantId: string | undefined) {
+  if (!tenantId) return;
+  try {
+    const storedStr = localStorage.getItem(OIDC_FLOW_PARAMS_KEY);
+    if (!storedStr) return;
+    const stored = JSON.parse(storedStr) as OIDCContextType;
+    if (stored.tenantId !== tenantId) return;
+    const { tenantId: _dropped, ...rest } = stored;
+    localStorage.setItem(OIDC_FLOW_PARAMS_KEY, JSON.stringify(rest));
+  } catch {
+    localStorage.removeItem(OIDC_FLOW_PARAMS_KEY);
+  }
+}
+
 function OIDCProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -52,7 +73,7 @@ function OIDCProvider({ children }: { children: ReactNode }) {
 
     let stored: OIDCContextType = {};
     try {
-      const storedStr = localStorage.getItem("oidc-flow-params");
+      const storedStr = localStorage.getItem(OIDC_FLOW_PARAMS_KEY);
       if (storedStr) {
         stored = JSON.parse(storedStr);
       }
@@ -97,7 +118,7 @@ function OIDCProvider({ children }: { children: ReactNode }) {
     );
 
     if (hasAnyPersistableParams) {
-      localStorage.setItem("oidc-flow-params", JSON.stringify(persistableParams));
+      localStorage.setItem(OIDC_FLOW_PARAMS_KEY, JSON.stringify(persistableParams));
     }
   }, [params]);
 

@@ -49,6 +49,18 @@ namespace Iam.DomainService.Services
                 _dataAccess,
                 ct);
 
+        /// <summary>
+        /// Reads the configuration of the context tenant's database without the caller's data access scope. Only for
+        /// rules the server enforces on the caller (the email sign-up check): a caller whose scope hides the document
+        /// must not thereby escape the tenant's rules.
+        /// </summary>
+        public Task<IamTenantConfiguration?> ReadForEnforcementAsync(CancellationToken ct = default) =>
+            ReadAsync(
+                _dbContextProvider.GetCollection<BsonDocument>(IdentityConfigurationCollection),
+                _dbContextProvider.GetCollection<IamTenantConfiguration>(LegacyCollection),
+                null, // skip-scope: server-enforced rule, see summary
+                ct);
+
         /// <summary>Reads the configuration of another tenant's database (cross-database read).</summary>
         public static Task<IamTenantConfiguration?> ReadAsync(IMongoDatabase database, CancellationToken ct = default) =>
             ReadAsync(

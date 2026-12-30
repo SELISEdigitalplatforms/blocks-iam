@@ -1,7 +1,9 @@
 using Authentication.DomainService.Services;
 using Iam.DomainService.Utilities;
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Authentication.DomainService.OAuth
@@ -16,7 +18,7 @@ namespace Authentication.DomainService.OAuth
         public GithubLogInService(
             ILogger<GithubLogInService> logger,
             IAuthenticationRepository authenticationRepository,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver)
         {
             _logger = logger;
@@ -79,14 +81,14 @@ namespace Authentication.DomainService.OAuth
             {
                 // GitHub email endpoint (hardcoded as it's provider-specific)
                 var githubEmailUrl = IdpConstants.GithubUserEmailsUrl;
-                var (emailResponse, emailError) = await _httpService.Get<List<GithubEmail>>(
+                var (emailResponse, lookupError) = await _httpService.Get<List<GithubEmail>>(
                 githubEmailUrl,
                 headers: new Dictionary<string, string> { { "Authorization", $"Bearer {tokenResponse.AccessToken}" },
                 { "User-Agent", $"{stateInfo.Audience}" },{ "Accept", "application/vnd.github.v3+json" } });
 
-                if (!string.IsNullOrWhiteSpace(emailError) || emailResponse == null)
+                if (!string.IsNullOrWhiteSpace(lookupError) || emailResponse == null)
                 {
-                    _logger.LogError("Error while getting GitHub user email: {EmailError}", emailError);
+                    _logger.LogError("Error while getting GitHub user email: {LookupError}", lookupError);
                     return new SocialCallbackResult
                     {
                         ExternalUserData = userResponse,

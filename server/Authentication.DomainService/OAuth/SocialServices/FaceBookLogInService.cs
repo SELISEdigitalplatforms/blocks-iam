@@ -1,5 +1,8 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Services;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 
@@ -15,7 +18,7 @@ namespace Authentication.DomainService.OAuth.SocialServices
         public FaceBookLogInService(
             ILogger<FaceBookLogInService> logger,
             IAuthenticationRepository authenticationRepository,
-            IHttpService httpService,
+            [FromKeyedServices(OutboundHttpClients.IdentityProvider)] IHttpService httpService,
             IIdentityProviderSecretResolver secretResolver)
         {
             _logger = logger;
@@ -42,7 +45,7 @@ namespace Authentication.DomainService.OAuth.SocialServices
             }
 
             var faceBookGetAccessTokenUri = new Uri(string.Format("{0}?client_id={1}&redirect_uri={2}&client_secret={3}&code={4}", identityProvider.TokenUrl, identityProvider.ClientId, stateInfo.RedirectUri, clientSecret, stateInfo.Code));
-            _logger.LogInformation("facebook access token host: {Host}", faceBookGetAccessTokenUri.Host);
+            _logger.LogInformation("facebook access token host: {Host}", LogText.Clean(faceBookGetAccessTokenUri.Host));
             var (tokenResponse, error) = await _httpService.Get<SocialOauthAccessToken>(faceBookGetAccessTokenUri.ToString());
 
             if (!string.IsNullOrWhiteSpace(error) || tokenResponse == null)

@@ -52,6 +52,7 @@ namespace Iam.DomainService.Users
         private readonly IBuiltInNotificationSender? _notificationSender;
         private readonly IAccessGrantService? _accessGrant;
         private readonly IActionPublisher? _actionPublisher;
+        private readonly IEmailSignupPolicy? _emailPolicy;
         public UserManagementMutationService(
             ILogger<UserManagementMutationService> logger,
             IValidator<CreateUserRequest> createValidator,
@@ -74,10 +75,14 @@ namespace Iam.DomainService.Users
             // no access grant rule runs.
             IAccessGrantService? accessGrant = null,
             // Trailing and optional like the dependencies above; DI always supplies it.
-            IActionPublisher? actionPublisher = null
+            IActionPublisher? actionPublisher = null,
+            // Trailing and optional like the dependencies above; DI always supplies it. Without it the
+            // invite and SSO paths run no email rule (the validator paths still do).
+            IEmailSignupPolicy? emailPolicy = null
         )
         {
             _actionPublisher = actionPublisher;
+            _emailPolicy = emailPolicy;
             _logger = logger;
             _createValidator = createValidator;
             _updateValidator = updateValidator;
@@ -106,6 +111,7 @@ namespace Iam.DomainService.Users
 
         /// <summary>The refusal users/create answers for an email that is already a member of the organization.</summary>
         public const string UserAlreadyMemberError = "user_already_member";
+        public const string EmailNotAllowedError = "email_not_allowed";
 
         private async Task<BaseMutationResponse> CreateUserCoreAsync(CreateUserRequest command, bool refuseExistingMember)
         {
@@ -149,7 +155,7 @@ namespace Iam.DomainService.Users
                 if (existing != null && IsOrganizationMember(existing, organizationId))
                 {
                     _logger.LogInformation(
-                        "User creation end -- email already belongs to organization {OrganizationId}", organizationId);
+                        "User creation end -- email already belongs to organization {OrganizationId}", LogText.Clean(organizationId));
                     return new BaseMutationResponse
                     {
                         Errors = new Dictionary<string, string>
@@ -181,7 +187,7 @@ namespace Iam.DomainService.Users
 
                 _logger.LogInformation(
                     "User creation end -- email already has an account; granted organization {OrganizationId} instead of creating a duplicate",
-                    organizationId);
+                    LogText.Clean(organizationId));
 
                 // Only for an admin acting through the API. Anonymous signup and queue consumers also
                 // land here, and an "added to organization" mail would be noise on those paths.
@@ -537,12 +543,12 @@ namespace Iam.DomainService.Users
                 });
 
                 _logger.LogInformation("Organization membership mail {Purpose} queued for {UserId} in {OrganizationId}",
-                    mailPurpose, user.ItemId, organizationId);
+                    mailPurpose, user.ItemId, LogText.Clean(organizationId));
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Organization membership mail {Purpose} could not be queued for {UserId} in {OrganizationId}",
-                    mailPurpose, user.ItemId, organizationId);
+                    mailPurpose, user.ItemId, LogText.Clean(organizationId));
             }
         }
 
@@ -597,11 +603,10 @@ namespace Iam.DomainService.Users
         /// <summary>
         /// Deactivate and activate switch the whole account off or on, in every organization it
         /// belongs to, so only a tenant-wide caller may run them: the default organization or a
-        /// platform call, which the access grant reads as the system user. There the endpoint
-        /// permission is the only gate, as for every other default-organization action. An
-        /// organization caller removes the user from its organization (users/revoke-access) instead.
-        /// In the root tenant a top user stands in for the system user, for users it may manage.
-        /// Null when allowed; otherwise the errors to answer with.
+        /// platform call. A signed-in user or client of the default organization follows the access
+        /// grant rules there, and only a top user stands in for the system user, for users it may
+        /// manage and never itself. An organization caller removes the user from its organization
+        /// (users/revoke-access) instead. Null when allowed; otherwise the errors to answer with.
         /// </summary>
         private async Task<Dictionary<string, string>?> AccountStatusDenialAsync(string userId)
         {
@@ -610,7 +615,7 @@ namespace Iam.DomainService.Users
                 return null;
             }
 
-            return _accessGrant!.CurrentCaller().IsRootTenantUser
+            return _accessGrant!.CurrentCaller().IsTenantWideCaller
                 ? AccessGrantErrors.Create()
                 : AccessGrantErrors.CreateDefaultOrganizationRequired();
         }
@@ -819,7 +824,8 @@ namespace Iam.DomainService.Users
                 MfaMethods = new List<UserMfaEnrollment>(),
                 MailPurpose = string.IsNullOrWhiteSpace(command.MailPurpose) ? "AccountActivation" : command.MailPurpose,
                 ProvisioningSource = ResolveProvisioningSource(command.UserCreationType),
-                Status = command.VerifiedType == UserVerifiedType.None ? UserLifecycleStatus.PendingVerification : UserLifecycleStatus.Active,
+                // Active is false here, so the account is pending whatever VerifiedType says; activation sets both.
+                Status = UserLifecycleStatus.PendingVerification,
                 EmailVerifiedAtUtc = command.VerifiedType == UserVerifiedType.Email ? DateTime.UtcNow : null,
                 PhoneVerifiedAtUtc = command.VerifiedType is UserVerifiedType.Sms or UserVerifiedType.WhatsApp ? DateTime.UtcNow : null,
                 SecurityStamp = Guid.NewGuid().ToString("N"),
@@ -1129,7 +1135,7 @@ namespace Iam.DomainService.Users
             {
                 _logger.LogWarning(
                     "User update for {UserId} carried retired field(s) {Fields}; ignored. Roles and permissions belong to POST users/access, MFA state to the MFA endpoints.",
-                    userId, string.Join(", ", retired));
+                    LogText.Clean(userId), LogText.Clean(string.Join(", ", retired)));
             }
         }
 
@@ -1208,7 +1214,7 @@ namespace Iam.DomainService.Users
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Ending sessions inline failed for user {UserId}; queueing logout-all", userId);
+                    _logger.LogError(ex, "Ending sessions inline failed for user {UserId}; queueing logout-all", LogText.Clean(userId));
                 }
             }
 
@@ -1223,7 +1229,7 @@ namespace Iam.DomainService.Users
             {
                 // The account is already deactivated and every refresh is refused by the account-state
                 // guard, so a lost logout-all only leaves dead sessions behind; it must not fail the call.
-                _logger.LogError(ex, "Queueing logout-all failed for deactivated user {UserId}", userId);
+                _logger.LogError(ex, "Queueing logout-all failed for deactivated user {UserId}", LogText.Clean(userId));
             }
         }
 
@@ -1482,7 +1488,7 @@ namespace Iam.DomainService.Users
                 }
             });
 
-            _logger.LogInformation("User activation via social link -- Success for {Id} provider={Provider}", user.ItemId, request.Provider);
+            _logger.LogInformation("User activation via social link -- Success for {Id} provider={Provider}", user.ItemId, LogText.Clean(request.Provider));
             return new BaseMutationResponse
             {
                 IsSuccess = true,
@@ -1562,8 +1568,8 @@ namespace Iam.DomainService.Users
 
             await AccountCodes.IssueAsync(_cacheClient, AccountCodes.Activation, key, user.ItemId, config.ActivationUrlLifetimeInMinutes * 60);
 
-            var emailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
-            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, emailPurpose);
+            var mailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? "AccountActivation" : user.MailPurpose;
+            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, mailPurpose);
 
             await _userRepository.InsertUserKeyMapAsync(new UserKeyMap
             {
@@ -1573,7 +1579,7 @@ namespace Iam.DomainService.Users
                 IssueDate = DateTime.Now,
                 ExpireDate = DateTime.Now.AddMinutes(config.ActivationUrlLifetimeInMinutes),
                 Value = accountActivationUri,
-                MailPurpose = emailPurpose
+                MailPurpose = mailPurpose
             });
 
             _logger.LogInformation("Send Activation for {Id} is {Send}", user.ItemId, result ? "sent" : "not sent");
@@ -1703,7 +1709,7 @@ namespace Iam.DomainService.Users
             var result = await _userRepository.UpdateUserAsync(user);
             if (!result)
             {
-                _logger.LogError("Update User Access Control end -- Repository Error for UserId {UserId}", command.UserId);
+                _logger.LogError("Update User Access Control end -- Repository Error for UserId {UserId}", LogText.Clean(command.UserId));
                 return new BaseMutationResponse();
             }
 
@@ -1853,7 +1859,7 @@ namespace Iam.DomainService.Users
             var result = await _userRepository.UpdateUserAsync(user);
             if (!result)
             {
-                _logger.LogError("Revoke User Access Control end -- Repository Error for UserId {UserId}", command.UserId);
+                _logger.LogError("Revoke User Access Control end -- Repository Error for UserId {UserId}", LogText.Clean(command.UserId));
                 return new BaseMutationResponse
                 {
                     IsSuccess = false,
@@ -1922,6 +1928,7 @@ namespace Iam.DomainService.Users
             if (ValidatePermissionCount(permissions) != null)
             {
                 _logger.LogInformation("User creation end -- Permission Count Error -- CreateUserByEmail");
+                await ReportCreateUserByEmailRefusedAsync(@event, "too_many_permissions");
                 return false;
             }
 
@@ -1948,6 +1955,14 @@ namespace Iam.DomainService.Users
                 return true;
             }
 
+            // The event carries no validator, so the email rules are checked here before a new account is made.
+            if (!await IsEmailAllowedAsync(email, EmailCheckScope.Full))
+            {
+                _logger.LogInformation("User creation end -- Email not allowed -- CreateUserByEmail");
+                await ReportCreateUserByEmailRefusedAsync(@event, "email_not_allowed");
+                return false;
+            }
+
             var command = new CreateUserRequest
             {
                 Email = email,
@@ -1966,6 +1981,7 @@ namespace Iam.DomainService.Users
             catch (ValidationException)
             {
                 _logger.LogInformation("User creation end -- Signup Policy Validation Error -- CreateUserByEmail");
+                await ReportCreateUserByEmailRefusedAsync(@event, "signup_policy_not_met");
                 return false;
             }
 
@@ -2002,6 +2018,30 @@ namespace Iam.DomainService.Users
                 TenantId = @event.TenantId,
                 ForceInvitation = @event.ForceInvitation,
                 KeyExpiresAtUtc = keyExpiresAtUtc,
+                Success = true,
+                RequestedByUserId = @event.RequestedByUserId,
+            });
+        }
+
+        /// <summary>Answers a refused request, only when its sender asked for refusals.</summary>
+        private async Task ReportCreateUserByEmailRefusedAsync(CreateUserByEmailEvent @event, string failureReason)
+        {
+            if (!@event.ReportFailure)
+            {
+                return;
+            }
+
+            await _identityAccessManagementService.SendToQueueAsync(@event.EventQueue, new CreateUserByEmailPostEvent
+            {
+                Key = string.Empty,
+                UserId = string.Empty,
+                EventType = @event.EventType,
+                TenantId = @event.TenantId,
+                ForceInvitation = @event.ForceInvitation,
+                Success = false,
+                FailureReason = failureReason,
+                Email = @event.Email,
+                RequestedByUserId = @event.RequestedByUserId,
             });
         }
 
@@ -2083,6 +2123,17 @@ namespace Iam.DomainService.Users
                 };
             }
 
+            // SSO: the provider checked the mailbox, so only the tenant's own email rules apply.
+            if (!await IsEmailAllowedAsync(command.Email, EmailCheckScope.TenantOnly))
+            {
+                _logger.LogInformation("User creation end -- Email not allowed by the tenant's email rules -- SSO");
+                return new BaseMutationResponse
+                {
+                    IsSuccess = false,
+                    Errors = new Dictionary<string, string> { { EmailNotAllowedError, EmailDomainRules.TenantOnlyDomainsMessage } }
+                };
+            }
+
             var ssoUser = await SaveSsoUserAsync(command);
             var itemId = ssoUser.ItemId;
 
@@ -2120,6 +2171,11 @@ namespace Iam.DomainService.Users
                 ItemId = itemId
             };
         }
+
+        private async Task<bool> IsEmailAllowedAsync(string? email, EmailCheckScope scope) =>
+            _emailPolicy is null
+            || string.IsNullOrWhiteSpace(email)
+            || (await _emailPolicy.CheckAsync(email, scope)).IsAllowed;
 
         public async Task<string> ProcessSsoUserAsync(CreateUserViaSsoRequest command) =>
             (await SaveSsoUserAsync(command)).ItemId;

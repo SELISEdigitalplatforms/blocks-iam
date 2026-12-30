@@ -55,13 +55,13 @@ namespace Blocks.Api.Controllers
                 var session = await _sessionService.GetSessionAsync(sessionId);
                 if (session == null || session.RevokedAt.HasValue)
                 {
-                    _logger.LogWarning($"Session not found or revoked: {sessionId}");
+                    _logger.LogWarning("Session not found or revoked: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                     return NotFound(new { error = "session_not_found" });
                 }
 
                 if (session.IsExpired())
                 {
-                    _logger.LogWarning($"Session expired: {sessionId}");
+                    _logger.LogWarning("Session expired: {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                     return Unauthorized(new { error = "session_expired" });
                 }
 

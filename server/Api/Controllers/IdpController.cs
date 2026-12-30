@@ -72,6 +72,20 @@ public class IdpController : ControllerBase
         return await _idpService.CheckPasswordAsync(request?.Password);
     }
 
+    /// <summary>
+    /// Whether an application address is registered for a client of the caller's tenant
+    /// (<c>X-Blocks-Key</c>), and which application origin the sign-in pages may lead back to.
+    /// Anonymous like the UI config; always 200 with two nullable fields, the same for an unknown
+    /// client as for an unregistered address, and never cached.
+    /// </summary>
+    [HttpGet("return-target")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ReturnTarget([FromQuery] string? clientId, [FromQuery] string? redirectUri)
+    {
+        Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        return await _idpService.GetReturnTargetAsync(clientId, redirectUri);
+    }
+
     [HttpGet("oidc-ui-config")]
     [AllowAnonymous]
     public async Task<IActionResult> OidcUiConfig()

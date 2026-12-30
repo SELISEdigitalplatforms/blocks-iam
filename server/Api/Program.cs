@@ -26,6 +26,9 @@ var messageConfiguration = IdpConstants.GetMessageConfiguration(secret.MessageCo
 messageConfiguration.ServiceName = serviceName;
 ApplicationConfigurations.ConfigureServices(builder.Services, messageConfiguration);
 builder.Configuration.AddKeyValueConfiguration(secret, "blocks-secret-iam");
+// Root tenant guard mode from the key-value store document or appsettings; a pod environment variable still wins.
+RootTenantGuardModeSetting.Apply(builder.Configuration);
+MemberAccessModeSetting.Apply(builder.Configuration);
 builder.Services.Configure<FormOptions>(options =>
 {
     options.MultipartBodyLengthLimit = 15 * 1024 * 1024; // 15 MB
@@ -35,6 +38,9 @@ var services = builder.Services;
 var apiRoutePrefix = builder.Configuration["ApiRouting:Prefix"];
 
 services.AddHealthChecks();
+
+// Request logs never carry a query string (authorization codes, state, emails).
+RequestLogSetup.Configure(services);
 
 // A system schema's validation rules refusing a save: 400 with the failed properties.
 services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options => options.Filters.Add<DataValidationExceptionFilter>());
@@ -74,6 +80,9 @@ await app.Services.StartIamBillingAsync();
 // Connection.RemoteIpAddress (sessions, refresh tokens, audits) sees the client address
 // supplied by a trusted gateway. Not registered at all when no network is configured.
 Blocks.Api.ForwardedHeadersSetup.Apply(app, forwardedHeadersOptions);
+
+// Before the rest of the pipeline so that every response, short-circuited ones included, gets its request line.
+app.UseHttpLogging();
 
 // Configure DomainResolver with IHttpContextAccessor instance
 DomainResolver.Configure(app.Services.GetRequiredService<IHttpContextAccessor>());

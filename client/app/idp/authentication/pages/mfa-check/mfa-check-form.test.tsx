@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
   returnUrl: "",
   mfaId: "mfa-1",
   pathname: "/oidc/mfa-check",
-  // What resolveLoginReturnTarget answers: the flow's own /oidc/login, or the application.
+  // What useLoginReturnTarget answers once the server has replied: the flow's own /oidc/login, or
+  // the confirmed application.
   returnTarget: { href: "/oidc/login?clientId=os-client&tenant_id=t1", external: false },
   // The onExpired the form hands the resend hook.
   onResendExpired: undefined as (() => void) | undefined,
@@ -57,12 +58,16 @@ vi.mock("@blocks-idp/authentication/utils/oidc-utils", () => ({
   extractOIDCParams: () => ({ tenantId: h.urlTenant, themeColor: "#124091" }),
   resolveLoginReturnTarget: vi.fn(() => h.returnTarget),
 }));
+vi.mock("@blocks-idp/authentication/hooks/use-return-target", () => ({
+  getReturnTargetInputs: () => ({ needsCheck: true }),
+  useLoginReturnTarget: vi.fn(() => h.returnTarget),
+}));
 
 import { MfaCheckFrom } from "./mfa-check-form";
 
 const SESSION_EXPIRED_MESSAGE =
   "Your sign-in took too long, so this code can no longer be used. Please sign in again.";
-import { resolveLoginReturnTarget } from "@blocks-idp/authentication/utils/oidc-utils";
+import { useLoginReturnTarget } from "@blocks-idp/authentication/hooks/use-return-target";
 import { useResendOtp } from "@blocks-idp/mfa/hooks/use-resend-otp";
 import {
   DEFAULT_OIDC_UI_TEMPLATE_FIXTURE,
@@ -97,7 +102,11 @@ describe("MfaCheckFrom", () => {
         ...OIDC_UI_TEMPLATE_FIXTURE,
         pages: {
           ...OIDC_UI_TEMPLATE_FIXTURE.pages,
-          mfa: { heading: "Confirm identity", submitButton: "Confirm code", resendButton: "Send again" },
+          mfa: {
+            heading: "Confirm identity",
+            submitButton: "Confirm code",
+            resendButton: "Send again",
+          },
         },
       },
     };
@@ -177,14 +186,19 @@ describe("MfaCheckFrom", () => {
     h.returnUrl = "/device/t1?user_code=ABCD-1234";
     const location = { href: "", origin: "https://iam.example.com" };
     Object.defineProperty(globalThis, "location", { value: location, configurable: true });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      headers: { get: () => "application/json" },
-      json: async () => ({ success: true }),
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => "application/json" },
+        json: async () => ({ success: true }),
+      }),
+    );
     const { container } = render(<MfaCheckFrom />);
     await submitCode(container);
-    await waitFor(() => expect(location.href).toBe("https://iam.example.com/device/t1?user_code=ABCD-1234"));
+    await waitFor(() =>
+      expect(location.href).toBe("https://iam.example.com/device/t1?user_code=ABCD-1234"),
+    );
     expect(h.navigateMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -194,11 +208,14 @@ describe("MfaCheckFrom", () => {
     h.returnUrl = "http://iam.example.com/device/t1?user_code=ABCD-1234";
     const location = { href: "", origin: "https://iam.example.com" };
     Object.defineProperty(globalThis, "location", { value: location, configurable: true });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      headers: { get: () => "application/json" },
-      json: async () => ({ success: true }),
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => "application/json" },
+        json: async () => ({ success: true }),
+      }),
+    );
     const { container } = render(<MfaCheckFrom />);
     await submitCode(container);
     expect(await screen.findByText(/return address is not valid/)).toBeInTheDocument();
@@ -337,18 +354,26 @@ describe("MfaCheckFrom", () => {
       "Your organization is disabled. Please contact your administrator or support.";
 
     const respondWith = (ok: boolean, body: unknown) =>
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-        ok,
-        headers: { get: () => "application/json" },
-        json: async () => body,
-      }));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok,
+          headers: { get: () => "application/json" },
+          json: async () => body,
+        }),
+      );
 
     afterEach(() => {
       vi.unstubAllGlobals();
     });
 
     it("shows the message in the alert slot with the fail animation for organization_disabled", async () => {
-      h.animCtx = { startAnimation: vi.fn(), failAnimation: vi.fn(), succeedAnimation: vi.fn(), resetAnimation: vi.fn() };
+      h.animCtx = {
+        startAnimation: vi.fn(),
+        failAnimation: vi.fn(),
+        succeedAnimation: vi.fn(),
+        resetAnimation: vi.fn(),
+      };
       respondWith(false, { error: "organization_disabled", error_description: "Server text" });
       const { container } = render(<MfaCheckFrom />);
       await submitCode(container);
@@ -468,7 +493,7 @@ describe("MfaCheckFrom", () => {
       const link = screen.getByRole("link", { name: "Back to Sign In" });
       expect(link).toHaveAttribute("href", "/oidc/login?clientId=os-client&tenant_id=t1");
       expect(container.querySelector("input")).toBeInTheDocument();
-      expect(resolveLoginReturnTarget).toHaveBeenCalledWith(true, { preferOidcLogin: true });
+      expect(useLoginReturnTarget).toHaveBeenCalledWith(true, { preferOidcLogin: true });
     });
 
     it("names the application when the way back leads there", () => {
@@ -477,7 +502,7 @@ describe("MfaCheckFrom", () => {
       render(<MfaCheckFrom />);
       const link = screen.getByRole("link", { name: "Back to application" });
       expect(link).toHaveAttribute("href", "https://construct.example.com");
-      expect(resolveLoginReturnTarget).toHaveBeenCalledWith(false, { preferOidcLogin: true });
+      expect(useLoginReturnTarget).toHaveBeenCalledWith(false, { preferOidcLogin: true });
     });
 
     it("replaces the form with the expired notice when the sign-in is gone (authenticator or email)", async () => {

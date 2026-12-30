@@ -73,7 +73,9 @@ namespace XUnitTest.IamTests.Users
         private UserManagementMutationService Create() =>
             new(NullLogger<UserManagementMutationService>.Instance, _createValidator.Object, _updateValidator.Object, _myAccountValidator.Object,
                 _iam.Object, _userRepo.Object, _message.Object, _cache.Object, _tenants.Object, _activity.Object,
-                null, _resourceRepo.Object, null);
+                null, _resourceRepo.Object, null, emailPolicy: _emailPolicy.Object);
+
+        private Mock<IEmailSignupPolicy> _emailPolicy = EmailPolicyStub.Blocking();
 
         private static ValidationResult Invalid(string prop = "Email", string msg = "required") =>
             new(new[] { new ValidationFailure(prop, msg) });
@@ -448,13 +450,33 @@ namespace XUnitTest.IamTests.Users
         }
 
         [Fact]
-        public void MapUser_WithPassword_HashesAndActive()
+        public void MapUser_WithPassword_HashesAndPendingVerification()
         {
             var user = Create().MapUser(new CreateUserRequest { Email = "z@test.com", Password = "secret", VerifiedType = UserVerifiedType.Email });
 
             user.Password.Should().Be("hash:secret");
-            user.Status.Should().Be(UserLifecycleStatus.Active);
+            user.Status.Should().Be(UserLifecycleStatus.PendingVerification);
             user.EmailVerifiedAtUtc.Should().NotBeNull();
+        }
+
+        [Theory]
+        [InlineData(null, UserVerifiedType.Email)] // the invite form
+        [InlineData("Passw0rd!", UserVerifiedType.Email)]
+        [InlineData("Passw0rd!", UserVerifiedType.None)]
+        public async Task CreateUser_IsStoredPending_UntilActivated(string? password, UserVerifiedType verifiedType)
+        {
+            // #752
+            User? stored = null;
+            _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).Callback<User>(u => stored = u).ReturnsAsync(true);
+
+            var result = await Create().CreateUserAsync(new CreateUserRequest { Email = "new@test.com", Password = password, VerifiedType = verifiedType });
+
+            result.IsSuccess.Should().BeTrue();
+            stored!.Status.Should().Be(UserLifecycleStatus.PendingVerification);
+            stored.Active.Should().BeFalse();
+            stored.IsVerified.Should().BeFalse();
+            stored.VerifiedType.Should().Be(verifiedType);
+            UserAccountStates.Resolve(stored.Active, stored.Status, stored.IsVerified).ToString().Should().Be("PendingVerification");
         }
 
         // ---------- CreateSignupUserWithoutOrganizationAsync ----------
@@ -817,6 +839,20 @@ namespace XUnitTest.IamTests.Users
             _activity.Verify(a => a.SendUserActivityAsync(It.Is<UserActivityEvent>(e => e.Event == "USER_ACTIVATED")), Times.Once);
         }
 
+        [Fact]
+        public async Task Activate_NewUserStoredPending_EndsActive()
+        {
+            // #752
+            var user = Create().MapUser(new CreateUserRequest { Email = "new@test.com", VerifiedType = UserVerifiedType.Email });
+            _userRepo.Setup(r => r.GetUserByIdAsync(user.ItemId)).ReturnsAsync(user);
+
+            var result = await Create().ActivateUserAsync(new ActivateUserByAdminRequest { UserId = user.ItemId, Reason = "joined by phone" });
+
+            result.IsSuccess.Should().BeTrue();
+            user.Active.Should().BeTrue();
+            user.Status.Should().Be(UserLifecycleStatus.Active);
+        }
+
         // ---------- ActivateAndLinkSocialIdentityAsync ----------
 
         [Fact]
@@ -1128,7 +1164,132 @@ namespace XUnitTest.IamTests.Users
             existing.Roles["org-2"].Should().BeEquivalentTo(new[] { "member" });
         }
 
+        [Fact]
+        public async Task CreateUserByEmail_RefusedEmail_CreatesNoAccount()
+        {
+            _emailPolicy = EmailPolicyStub.Blocking("mailinator.com");
+
+            var ok = await Create().CreateUserByEmailAsync(new CreateUserByEmailEvent
+            {
+                Email = "invited@mailinator.com", EventType = "AccountActivation", EventQueue = "q", OrganizationId = "default"
+            });
+
+            ok.Should().BeFalse();
+            _userRepo.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+            _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()), Times.Never);
+        }
+
+        private const string RefusalDetail = "detail that must stay in this service";
+
+        private CreateUserByEmailEvent RefusedInvitation(string reason, bool reportFailure)
+        {
+            if (reason == "email_not_allowed")
+            {
+                _emailPolicy = EmailPolicyStub.Blocking("blocked.test");
+            }
+            else if (reason == "signup_policy_not_met")
+            {
+                _userRepo.Setup(r => r.CreateUserAsync(It.IsAny<User>())).ThrowsAsync(new ValidationException(RefusalDetail));
+            }
+
+            return new CreateUserByEmailEvent
+            {
+                Email = "Invited@Blocked.test",
+                EventType = "ProjectInvitation",
+                EventQueue = "answers",
+                OrganizationId = "default",
+                TenantId = "t-1;t-2",
+                ForceInvitation = true,
+                Permissions = reason == "too_many_permissions" ? ["p1", "p2", "p3", "p4", "p5", "p6"] : null!,
+                ReportFailure = reportFailure,
+                RequestedByUserId = "owner-1"
+            };
+        }
+
+        [Theory]
+        [InlineData("too_many_permissions")]
+        [InlineData("email_not_allowed")]
+        [InlineData("signup_policy_not_met")]
+        public async Task CreateUserByEmail_Refused_AnswersASenderThatAskedForRefusals(string reason)
+        {
+            var sent = new List<(string Queue, CreateUserByEmailPostEvent Event)>();
+            _iam.Setup(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()))
+                .Callback<string, CreateUserByEmailPostEvent>((queue, e) => sent.Add((queue, e)))
+                .Returns(Task.CompletedTask);
+
+            var invitation = RefusedInvitation(reason, reportFailure: true);
+            var ok = await Create().CreateUserByEmailAsync(invitation);
+
+            ok.Should().BeFalse();
+            var (queue, answer) = sent.Should().ContainSingle().Subject;
+            queue.Should().Be("answers");
+            answer.Should().BeEquivalentTo(new CreateUserByEmailPostEvent
+            {
+                Key = "",
+                UserId = "",
+                EventType = "ProjectInvitation",
+                TenantId = "t-1;t-2",
+                ForceInvitation = true,
+                KeyExpiresAtUtc = null,
+                Success = false,
+                FailureReason = reason,
+                Email = "Invited@Blocked.test",
+                RequestedByUserId = "owner-1"
+            });
+        }
+
+        // A sender that does not know the Success field would take a refusal for a success.
+        [Theory]
+        [InlineData("too_many_permissions")]
+        [InlineData("email_not_allowed")]
+        [InlineData("signup_policy_not_met")]
+        public async Task CreateUserByEmail_Refused_SendsNothingToASenderThatDidNotAsk(string reason)
+        {
+            var invitation = RefusedInvitation(reason, reportFailure: false);
+            var ok = await Create().CreateUserByEmailAsync(invitation);
+
+            ok.Should().BeFalse();
+            _iam.Verify(i => i.SendToQueueAsync(It.IsAny<string>(), It.IsAny<CreateUserByEmailPostEvent>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task CreateUserByEmail_Accepted_AnswersSuccessForTheRequester(bool reportFailure)
+        {
+            _userRepo.Setup(r => r.GetUserByIdAsync(It.IsAny<string>())).ReturnsAsync(new User { ItemId = "new-id", Language = "en-US" });
+            _userRepo.Setup(r => r.GetIamConfigurationAsync()).ReturnsAsync(new IamConfiguration { ActivationUrlLifetimeInMinutes = 60 });
+            _userRepo.Setup(r => r.InsertUserKeyMapAsync(It.IsAny<UserKeyMap>())).ReturnsAsync(true);
+
+            var ok = await Create().CreateUserByEmailAsync(new CreateUserByEmailEvent
+            {
+                Email = "emailed@test.com", EventType = "ProjectInvitation", EventQueue = "answers", TenantId = "t-1",
+                ReportFailure = reportFailure, RequestedByUserId = "owner-1"
+            });
+
+            ok.Should().BeTrue();
+            _iam.Verify(i => i.SendToQueueAsync("answers", It.Is<CreateUserByEmailPostEvent>(p =>
+                p.Success == true && p.FailureReason == null && p.RequestedByUserId == "owner-1"
+                && p.TenantId == "t-1" && !string.IsNullOrEmpty(p.UserId) && !string.IsNullOrEmpty(p.Key))), Times.Once);
+        }
+
         // ---------- CreateUserFromSsoAsync ----------
+
+        [Fact]
+        public async Task CreateUserFromSso_RefusedByTheTenantsEmailRules_CreatesNoAccount()
+        {
+            _emailPolicy = EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "test.com");
+
+            var result = await Create().CreateUserFromSsoAsync(new CreateUserViaSsoRequest
+            {
+                Email = "sso@test.com", Platform = "google", OrganizationId = "default", ExternalUserId = "ext-1"
+            });
+
+            result.IsSuccess.Should().BeFalse();
+            result.Errors.Should().ContainKey(UserManagementMutationService.EmailNotAllowedError);
+            _userRepo.Verify(r => r.CreateUserAsync(It.IsAny<User>()), Times.Never);
+            _emailPolicy.Verify(p => p.CheckAsync(It.IsAny<IReadOnlyCollection<string>>(), EmailCheckScope.TenantOnly, It.IsAny<CancellationToken>()), Times.Once);
+        }
 
         [Fact]
         public async Task CreateUserFromSso_HappyPath_CreatesUser()

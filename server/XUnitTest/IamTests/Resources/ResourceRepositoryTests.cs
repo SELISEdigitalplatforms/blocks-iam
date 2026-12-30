@@ -1124,6 +1124,62 @@ namespace XUnitTest.IamTests.Resources
             }
         }
 
+        private static string Rendered<T>(FilterDefinition<T> filter) =>
+            filter.Render(new RenderArgs<T>(BsonSerializer.LookupSerializer<T>(), BsonSerializer.SerializerRegistry)).ToJson();
+
+        private static List<string> CaptureFilters<T>(Mock<IMongoCollection<T>> col)
+        {
+            var sent = new List<string>();
+            col.Setup(c => c.FindAsync(It.IsAny<FilterDefinition<T>>(), It.IsAny<FindOptions<T, T>>(), It.IsAny<CancellationToken>()))
+                .Callback((FilterDefinition<T> filter, FindOptions<T, T> _, CancellationToken _) => sent.Add(Rendered(filter)))
+                .ReturnsAsync(() => MongoMock.Cursor(Array.Empty<T>()));
+            return sent;
+        }
+
+        private static string Json(string pattern, string options) => new BsonRegularExpression(pattern, options).ToJson();
+
+        /// <summary>The searches match the typed text, never a pattern; the permission search stays case-sensitive.</summary>
+        [Theory]
+        [InlineData("[", @"\[")]
+        [InlineData("^admin$", @"\^admin\$")]
+        [InlineData("/api/users", "/api/users")]
+        [InlineData("/", "/")]
+        [InlineData("Cloud User", @"Cloud\ User")]
+        public async Task Searches_SendTheTypedTextEscaped(string typed, string pattern)
+        {
+            var permissions = CaptureFilters(Register<Permission>());
+            var roles = CaptureFilters(Register<Role>());
+
+            await Sut().GetPermissionsAsync(new GetPermissionsRequest { PageSize = 10, Filter = new GetPermissionFilter { Search = typed } }, "default");
+            await Sut().GetFeResourceFeaturesAsync(["admin"], [], typed, null, "default");
+            await Sut().GetRolesAsync(new GetRolesRequest { PageSize = 10, Filter = new GetRolesFilter { Search = typed } }, "default");
+
+            permissions.Should().HaveCount(2);
+            permissions[0].Should().Contain(Json(pattern, "")).And.NotContain(Json(pattern, "i"));
+            permissions[1].Should().Contain(Json(pattern, "i"));
+            roles.Should().ContainSingle().Which.Should().Contain(Json(pattern, "i"));
+        }
+
+        [RealMongoTheory]
+        [InlineData("[", "p-list")]
+        [InlineData("/api/users", "p-path")]
+        [InlineData("List [all]", "p-list")]
+        [InlineData(".*", null)]
+        [InlineData("list [all]", null)]
+        public async Task GetPermissionsAsync_FindsTheTypedText_OnRealMongo(string typed, string? expected)
+        {
+            using var mongo = new RealMongo();
+            var typedCollection = mongo.Database.GetCollection<Permission>("Permissions");
+            _iam.Setup(r => r.GetCollection<Permission>()).Returns(typedCollection);
+            var list = Perm("p-list");
+            list.Name = "List [all]";
+            await typedCollection.InsertManyAsync([list, Perm("p-path", "GET /api/users")]);
+
+            var (items, _) = await Sut().GetPermissionsAsync(new GetPermissionsRequest { PageSize = 10, Filter = new GetPermissionFilter { Search = typed } }, "default");
+
+            items.Select(p => p.ItemId).Should().BeEquivalentTo(expected is null ? [] : new[] { expected });
+        }
+
         [RealMongoFact]
         public async Task UpdatePermissionAsync_IamOnlyDocument_WritesNoSupersetFields()
         {

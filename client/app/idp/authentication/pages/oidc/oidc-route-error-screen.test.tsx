@@ -1,5 +1,5 @@
 import { StrictMode, type ReactNode } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,8 +13,13 @@ const h = vi.hoisted(() => {
       error: vi.fn(),
     };
   };
-  return { makeRollbar, rollbar: makeRollbar(), getRollbar: vi.fn() };
+  return { makeRollbar, rollbar: makeRollbar(), getRollbar: vi.fn(), returnTargetGet: vi.fn() };
 });
+
+// The server's return-target answer (GET /api/idp/return-target); unconfirmed unless a test says so.
+vi.mock("@/lib/http-client", () => ({
+  serviceInstances: { idpService: { get: h.returnTargetGet } },
+}));
 
 vi.mock("@seliseblocks/genesis-os/observability", () => ({
   createHttpFailureReporter: () => () => undefined,
@@ -24,18 +29,26 @@ vi.mock("@seliseblocks/genesis-os/observability", () => ({
   },
 }));
 vi.mock("@blocks-idp/authentication/hooks/use-oidc-ui-config", async () => {
-  const { OIDC_UI_TEMPLATE_FIXTURE } = await import(
-    "@blocks-idp/authentication/test-utils/oidc-ui-template-fixture"
-  );
+  const { OIDC_UI_TEMPLATE_FIXTURE } =
+    await import("@blocks-idp/authentication/test-utils/oidc-ui-template-fixture");
   const data = { captcha: null, template: OIDC_UI_TEMPLATE_FIXTURE };
-  return { useOidcUiConfig: () => ({ data, isLoading: false }) };
+  return {
+    resolveTenantId: (override?: string) => override ?? "tenant-1",
+    useOidcUiConfig: () => ({ data, isLoading: false }),
+  };
 });
 
 import { OidcRouteErrorScreen } from "./oidc-route-error-screen";
-import { OIDC_ROUTE_ERROR_SOURCE, reportOidcRouteError, stripQueryStrings } from "./oidc-route-error-report";
+import {
+  OIDC_ROUTE_ERROR_SOURCE,
+  reportOidcRouteError,
+  stripQueryStrings,
+} from "./oidc-route-error-report";
 import { router as appRouter } from "@/router";
+import { createWrapper } from "@/test-utils/test-providers/query-client";
 
-const QUERY = "?code=secret-code&clientId=client-1&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&lang=en";
+const QUERY =
+  "?code=secret-code&clientId=client-1&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&lang=en";
 const PAGE_URL = `https://iam.example.com/oidc/activate/tenant-1${QUERY}`;
 
 const Thrower = (): ReactNode => {
@@ -54,7 +67,12 @@ const renderRoute = (strict = false) => {
     ],
     { initialEntries: [`/oidc/activate/tenant-1${QUERY}`] },
   );
-  const app = <RouterProvider router={router} />;
+  const Wrapper = createWrapper();
+  const app = (
+    <Wrapper>
+      <RouterProvider router={router} />
+    </Wrapper>
+  );
   return render(strict ? <StrictMode>{app}</StrictMode> : app);
 };
 
@@ -63,6 +81,7 @@ let reload: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.returnTargetGet.mockResolvedValue({ redirectUri: null, applicationOrigin: null });
   h.rollbar = h.makeRollbar();
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -97,7 +116,9 @@ describe("OidcRouteErrorScreen (blocks-iam#682)", () => {
 
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
     // The shell's heading renders one span per word.
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^Something\s*went\s*wrong$/);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      /^Something\s*went\s*wrong$/,
+    );
     expect(screen.getByRole("link", { name: "Back to login" })).toBeInTheDocument();
   });
 
@@ -124,7 +145,10 @@ describe("OidcRouteErrorScreen (blocks-iam#682)", () => {
       body: {
         telemetry: [
           { type: "navigation", body: { from: PAGE_URL, to: `${PAGE_URL}#top` } },
-          { type: "network", body: { url: "https://iam.example.com/api/idp/oidc-ui-config?tenant_id=tenant-1" } },
+          {
+            type: "network",
+            body: { url: "https://iam.example.com/api/idp/oidc-ui-config?tenant_id=tenant-1" },
+          },
           { type: "log", body: { message: "plain" } },
         ],
       },
@@ -143,7 +167,10 @@ describe("OidcRouteErrorScreen (blocks-iam#682)", () => {
     renderRoute();
     await screen.findByRole("button", { name: "Try again" });
     const transform = h.rollbar.options.transform as (data: unknown, item: unknown) => void;
-    const other = { custom: { source: "react-query" }, request: { url: PAGE_URL, query_string: QUERY } };
+    const other = {
+      custom: { source: "react-query" },
+      request: { url: PAGE_URL, query_string: QUERY },
+    };
 
     transform(other, {});
 
@@ -159,11 +186,24 @@ describe("OidcRouteErrorScreen (blocks-iam#682)", () => {
     expect(window.location.href).toBe(PAGE_URL);
   });
 
-  it("sends Back to login to the originating application when the link carried its redirect_uri", async () => {
+  it("sends Back to login to the originating application once return-target confirms its redirect_uri (C13, C14)", async () => {
+    let answer: (value: unknown) => void = () => {};
+    h.returnTargetGet.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     renderRoute();
     const link = await screen.findByRole("link", { name: "Back to login" });
 
-    expect(link).toHaveAttribute("href", "https://app.example.com");
+    // Until the server confirms the address, IAM's own sign-in.
+    expect(link.getAttribute("href")).toMatch(/^\/oidc\/login\?/);
+    answer({
+      redirectUri: "https://app.example.com/cb",
+      applicationOrigin: "https://app.example.com",
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Back to login" })).toHaveAttribute(
+        "href",
+        "https://app.example.com",
+      ),
+    );
   });
 
   it("puts the side panel in its failed state with the title", async () => {
@@ -171,7 +211,10 @@ describe("OidcRouteErrorScreen (blocks-iam#682)", () => {
     await screen.findByRole("button", { name: "Try again" });
 
     await act(async () => {});
-    expect(container.querySelector("[data-anim-phase]")).toHaveAttribute("data-anim-phase", "failed");
+    expect(container.querySelector("[data-anim-phase]")).toHaveAttribute(
+      "data-anim-phase",
+      "failed",
+    );
   });
 });
 
@@ -181,16 +224,25 @@ describe("reportOidcRouteError", () => {
     reportOidcRouteError("plain text", "/oidc/login");
 
     expect((h.rollbar.error.mock.calls[0][0] as Error).message).toBe("404 Not Found");
-    expect(h.rollbar.error.mock.calls[0][1]).toEqual({ source: OIDC_ROUTE_ERROR_SOURCE, route: "/oidc/missing" });
+    expect(h.rollbar.error.mock.calls[0][1]).toEqual({
+      source: OIDC_ROUTE_ERROR_SOURCE,
+      route: "/oidc/missing",
+    });
     expect((h.rollbar.error.mock.calls[1][0] as Error).message).toBe("plain text");
   });
 });
 
 describe("stripQueryStrings", () => {
   it("keeps values that are not URLs with a query and tolerates missing parts", () => {
-    const data = { request: { url: 42 }, body: { telemetry: [{}, { body: { url: "/plain/path" } }] } };
+    const data = {
+      request: { url: 42 },
+      body: { telemetry: [{}, { body: { url: "/plain/path" } }] },
+    };
     stripQueryStrings(data as never);
-    expect(data).toEqual({ request: { url: 42 }, body: { telemetry: [{}, { body: { url: "/plain/path" } }] } });
+    expect(data).toEqual({
+      request: { url: 42 },
+      body: { telemetry: [{}, { body: { url: "/plain/path" } }] },
+    });
     expect(() => stripQueryStrings({})).not.toThrow();
   });
 });

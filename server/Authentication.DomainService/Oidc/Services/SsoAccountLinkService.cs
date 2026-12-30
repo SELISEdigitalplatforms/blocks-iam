@@ -331,7 +331,7 @@ namespace Authentication.DomainService.Oidc.Services
             var generated = await _codeSender.SendAsync(recipient, IdpConstants.SsoAccountLinkResendCooldownSeconds);
             if (!generated.IsSuccess || string.IsNullOrWhiteSpace(generated.MfaId))
             {
-                _logger.LogError("Could not send the account-link email code for link {LinkId}", linkId);
+                _logger.LogError("Could not send the account-link email code for link {LinkId}", LogText.Clean(linkId));
                 return SsoAccountLinkOutcome<bool>.Failure(SsoAccountLinkError.Failed);
             }
 
@@ -474,6 +474,8 @@ namespace Authentication.DomainService.Oidc.Services
             var oidcState = Guid.NewGuid().ToString("n");
             var restarted = JsonSerializer.Deserialize<OidcContext>(JsonSerializer.Serialize(original))!;
             restarted.ProviderPrompt = SsoSignInIntent.SelectAccountPrompt;
+            // The person wants another account: the typed email is no longer a hint.
+            restarted.LoginHint = null;
             restarted.CreatedAt = DateTime.UtcNow;
 
             await _cacheClient.AddStringValueAsync(
@@ -521,7 +523,7 @@ namespace Authentication.DomainService.Oidc.Services
             var challenge = otpService == null ? null : await otpService.GenerateAsync(UserInfoOf(user));
             if (challenge == null || !challenge.IsSuccess || string.IsNullOrWhiteSpace(challenge.MfaId))
             {
-                _logger.LogError("Could not start the second factor for account link {LinkId}", linkId);
+                _logger.LogError("Could not start the second factor for account link {LinkId}", LogText.Clean(linkId));
                 return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Failed);
             }
 
@@ -554,7 +556,7 @@ namespace Authentication.DomainService.Oidc.Services
             var identity = ExternalIdentityLinkPolicy.IdentityOf(pending.ExternalUser.ToExternalUserData(), pending.Provider);
             if (identity == null)
             {
-                _logger.LogError("Account link {LinkId} holds no verified identity", linkId);
+                _logger.LogError("Account link {LinkId} holds no verified identity", LogText.Clean(linkId));
                 return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Failed);
             }
 
@@ -564,8 +566,8 @@ namespace Authentication.DomainService.Oidc.Services
             {
                 _logger.LogWarning(
                     "Account link {LinkId} refused: the {Provider} identity is already linked to user {HolderId}",
-                    linkId,
-                    pending.Provider,
+                    LogText.Clean(linkId),
+                    LogText.Clean(pending.Provider),
                     holder.ItemId);
                 await _cacheClient.RemoveKeyAsync(CacheKey(linkId));
                 ClearBrowserBinding(request, response);
@@ -587,7 +589,7 @@ namespace Authentication.DomainService.Oidc.Services
                 var (linked, changed) = await _externalIdentityLinks.ReplaceAsync(user.ItemId, user.Email, identity);
                 if (!linked)
                 {
-                    _logger.LogError("Account link {LinkId}: writing the link to user {UserId} failed", linkId, user.ItemId);
+                    _logger.LogError("Account link {LinkId}: writing the link to user {UserId} failed", LogText.Clean(linkId), user.ItemId);
                     ClearBrowserBinding(request, response);
                     return SsoAccountLinkOutcome<SsoAccountLinkStep>.Failure(SsoAccountLinkError.Failed);
                 }
@@ -602,9 +604,9 @@ namespace Authentication.DomainService.Oidc.Services
             _logger.LogInformation(
                 "Linked the {Provider} identity to user {UserId} after the person proved the account (link {LinkId}); " +
                 "earlier connections removed from {AccountsChanged} account(s)",
-                pending.Provider,
+                LogText.Clean(pending.Provider),
                 user.ItemId,
-                linkId,
+                LogText.Clean(linkId),
                 accountsChanged);
 
             return SsoAccountLinkOutcome<SsoAccountLinkStep>.Success(new SsoAccountLinkStep
@@ -656,7 +658,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Unreadable pending account link {LinkId}", linkId);
+                _logger.LogWarning(ex, "Unreadable pending account link {LinkId}", LogText.Clean(linkId));
                 pending = null;
             }
 
@@ -669,14 +671,14 @@ namespace Authentication.DomainService.Oidc.Services
             var tenantId = CurrentTenantId();
             if (!string.Equals(Blank(pending.TenantId), Blank(tenantId), StringComparison.Ordinal))
             {
-                _logger.LogWarning("Pending account link {LinkId} was asked for from another tenant", linkId);
+                _logger.LogWarning("Pending account link {LinkId} was asked for from another tenant", LogText.Clean(linkId));
                 return SsoAccountLinkOutcome<PendingSsoAccountLink>.Failure(SsoAccountLinkError.NotThisBrowser);
             }
 
             var secret = SsoSignupCookie.ReadKey(request, IdpConstants.BuildSsoAccountLinkCookieKey(tenantId));
             if (string.IsNullOrEmpty(secret) || !SsoSignupConfirmationService.HashMatches(secret, pending.SecretHash))
             {
-                _logger.LogWarning("Pending account link {LinkId} was asked for without its browser cookie", linkId);
+                _logger.LogWarning("Pending account link {LinkId} was asked for without its browser cookie", LogText.Clean(linkId));
                 return SsoAccountLinkOutcome<PendingSsoAccountLink>.Failure(SsoAccountLinkError.NotThisBrowser);
             }
 

@@ -51,5 +51,8 @@
   "SESSION_MAPPER.STATUS_REVOKED": "Revoked",
   "SESSION_MAPPER.UNKNOWN_BROWSER": "Unknown browser",
   "SESSION_MAPPER.UNKNOWN_DEVICE": "Unknown device",
-  "SESSION_MAPPER.UNKNOWN_OS": "Unknown OS"
+  "SESSION_MAPPER.UNKNOWN_OS": "Unknown OS",
+  "SIGN_OUT_EVERYWHERE.BUTTON": "Sign out everywhere",
+  "SIGN_OUT_EVERYWHERE.DESCRIPTION": "This ends your sessions on all devices, including this one. You will need to sign in again.",
+  "SIGN_OUT_EVERYWHERE.TITLE": "Sign out everywhere?"
 }

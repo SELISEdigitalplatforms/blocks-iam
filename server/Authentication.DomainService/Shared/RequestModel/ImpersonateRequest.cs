@@ -1,10 +1,17 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Authentication.DomainService.Shared.RequestModel
 {
     public sealed class ImpersonateRequest
     {
-        [JsonPropertyName("targeted_tenant_id")]
+        private const string TargetTenantIdField = "targeted_tenant_id";
+
+        // ModelBinder only names the field in the validation answer; the JSON name comes from JsonPropertyName.
+        [JsonPropertyName(TargetTenantIdField)]
+        [ModelBinder(Name = TargetTenantIdField)]
+        [Required(ErrorMessage = TargetTenantIdField + " is required.")]
         public string TargetTenantId { get; set; }
 
         [JsonPropertyName("organization_id")]
@@ -16,6 +23,11 @@ namespace Authentication.DomainService.Shared.RequestModel
         [JsonPropertyName("impersonation_id")]
         public string? ImpersonationId { get; set; }
 
+        /// <summary>
+        /// The user starting the impersonation, set only by the server's own sign-in flow (the IdP callback).
+        /// Never read from a request body: an HTTP caller's user always comes from its token.
+        /// </summary>
+        [JsonIgnore]
         public string? ImpersontingUserId { get; set; }
 
         [JsonPropertyName("client_id")]

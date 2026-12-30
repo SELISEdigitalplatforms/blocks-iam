@@ -1,4 +1,5 @@
 using Authentication.DomainService.Shared;
+using Authentication.DomainService.Shared.Services;
 using FluentValidation;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -32,7 +33,7 @@ namespace Authentication.DomainService.OAuth
         {
             try
             {
-                using var httpClient = _httpClientFactory.CreateClient(nameof(SaveSsoCredentialRequestValidator));
+                using var httpClient = _httpClientFactory.CreateClient(OidcDiscoveryClient.HttpClientName);
 
                 var response = await httpClient.GetAsync(wellKnownUrl, cancellationToken);
                 if (!response.IsSuccessStatusCode) return false;

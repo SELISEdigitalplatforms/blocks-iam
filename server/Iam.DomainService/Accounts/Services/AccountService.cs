@@ -80,8 +80,10 @@ namespace Iam.DomainService.Accounts
         private readonly IBuiltInNotificationSender? _notificationSender;
 
         private readonly IActionPublisher? _actionPublisher;
+        private readonly IAccountLockNoticeLimiter _lockNoticeLimiter;
+        private readonly IRequestClientInfoProvider? _requestClientInfo;
 
-        public AccountService(
+        public AccountService( // NOSONAR S107 — already 24 dependencies on dev; #781 adds the optional lock-notice limiter and request-info provider its spec requires
             ILogger<AccountService> logger,
             IIdentityAccessManagementRepository repository,
             IIdentityAccessManagementService identityAccessManagementService,
@@ -108,9 +110,13 @@ namespace Iam.DomainService.Accounts
             IFailedLoginTracker? failedLoginTracker = null,
             IAccessGrantService? accessGrant = null,
             IBuiltInNotificationSender? notificationSender = null,
-            IActionPublisher? actionPublisher = null)
+            IActionPublisher? actionPublisher = null,
+            IAccountLockNoticeLimiter? lockNoticeLimiter = null,
+            IRequestClientInfoProvider? requestClientInfo = null)
         {
             _actionPublisher = actionPublisher;
+            _lockNoticeLimiter = lockNoticeLimiter ?? new AccountLockNoticeLimiter(cacheClient, null);
+            _requestClientInfo = requestClientInfo;
             _notificationSender = notificationSender;
             _logger = logger;
             _repository = repository;
@@ -348,9 +354,9 @@ namespace Iam.DomainService.Accounts
             {
                 await _resourceMutationService.DeleteOrganizationAsync(organizationId);
                 _logger.LogInformation(
-                    "Rolled back organization {OrganizationId} after failed signup for {Email}",
-                    organizationId,
-                    email);
+                    "Rolled back organization {OrganizationId} after failed signup for {EmailFingerprint}",
+                    LogText.Clean(organizationId),
+                    LogText.Fingerprint(email));
             }
             catch (Exception ex)
             {
@@ -358,9 +364,9 @@ namespace Iam.DomainService.Accounts
                 // caller sees, so log and move on.
                 _logger.LogError(
                     ex,
-                    "Failed to roll back organization {OrganizationId} after failed signup for {Email}",
-                    organizationId,
-                    email);
+                    "Failed to roll back organization {OrganizationId} after failed signup for {EmailFingerprint}",
+                    LogText.Clean(organizationId),
+                    LogText.Fingerprint(email));
             }
         }
 
@@ -475,7 +481,7 @@ namespace Iam.DomainService.Accounts
                     return SignupAccepted();
                 }
 
-                _logger.LogWarning("ActivateAndLink failed for {Email}: {Errors}", normalizedEmail, string.Join(",", linkResult.Errors?.Keys ?? Enumerable.Empty<string>()));
+                _logger.LogWarning("ActivateAndLink failed for {EmailFingerprint}: {Errors}", LogText.Fingerprint(normalizedEmail), LogText.Clean(string.Join(",", linkResult.Errors?.Keys ?? Enumerable.Empty<string>())));
                 return new BaseAccountResponse
                 {
                     IsSuccess = false,
@@ -669,7 +675,7 @@ namespace Iam.DomainService.Accounts
             {
                 // Suggestions are a nicety layered on top of an error that is already being
                 // returned; failing to produce them must not change what the caller sees.
-                _logger.LogWarning(ex, "Could not generate organization name suggestions for {OrganizationName}", organizationName);
+                _logger.LogWarning(ex, "Could not generate organization name suggestions for {OrganizationName}", LogText.Clean(organizationName));
                 return new List<string>();
             }
         }
@@ -758,7 +764,7 @@ namespace Iam.DomainService.Accounts
                 : await _userManagementMutationService.CreateUserAsync(createUserRequest);
             if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.ItemId))
             {
-                _logger.LogWarning("Signup user creation failed for email: {Email}", normalizedEmail);
+                _logger.LogWarning("Signup user creation failed for email: {EmailFingerprint}", LogText.Fingerprint(normalizedEmail));
                 return new BaseAccountResponse
                 {
                     IsSuccess = false,
@@ -1056,7 +1062,7 @@ namespace Iam.DomainService.Accounts
 
         public async Task<bool> ProcessRecoverAccountAsync(
             User user,
-            string emailPurpose,
+            string mailPurpose,
             string? clientId = null,
             string? redirectUri = null)
         {
@@ -1080,7 +1086,7 @@ namespace Iam.DomainService.Accounts
 
             await AccountCodes.IssueAsync(_cacheClient, AccountCodes.Reset, key, user.ItemId, config.RecoverAccountUrlLifetimeInMinutes * 60);
 
-            emailPurpose = string.IsNullOrWhiteSpace(emailPurpose) ? AccountMailPurposes.RecoverAccount : emailPurpose;
+            mailPurpose = string.IsNullOrWhiteSpace(mailPurpose) ? AccountMailPurposes.RecoverAccount : mailPurpose;
 
             // Stored before the mail goes out: a reset spends this row, so it must exist by the time the
             // link can be clicked.
@@ -1093,18 +1099,18 @@ namespace Iam.DomainService.Accounts
                 IssueDate = DateTime.Now,
                 ExpireDate = DateTime.Now.AddMinutes(config.RecoverAccountUrlLifetimeInMinutes),
                 Value = string.Empty,
-                MailPurpose = emailPurpose
+                MailPurpose = mailPurpose
             });
 
-            var result = await SendActivationToEmailAsync(user, recoverAccountUrl, emailPurpose);
+            var result = await SendActivationToEmailAsync(user, recoverAccountUrl, mailPurpose);
 
             _logger.LogInformation("Send Activation for {UserId} is {Send}", user.ItemId, result ? "sent" : "not sent");
             return result;
         }
 
-        public async Task<bool> SendActivationToEmailAsync(User user, string recoverAccountUrl, string emailPurpose)
+        public async Task<bool> SendActivationToEmailAsync(User user, string recoverAccountUrl, string mailPurpose)
         {
-            _logger.LogInformation("Sending recovery for {Aid} by email: {MPurpose}", user.ItemId, emailPurpose);
+            _logger.LogInformation("Sending recovery for {Aid} by email: {MPurpose}", user.ItemId, mailPurpose);
             var sendMailCommand = new SendMail
             {
                 Cc = Array.Empty<string>(),
@@ -1115,7 +1121,7 @@ namespace Iam.DomainService.Accounts
                     { "EmailVerification.PageUrl" , recoverAccountUrl}
                 },
                 Language = user.Language ?? "en-US",
-                Purpose = emailPurpose,
+                Purpose = mailPurpose,
                 To = new string[] { NormalizeEmail(user.Email) }
             };
 
@@ -1307,16 +1313,9 @@ namespace Iam.DomainService.Accounts
                 return;
             }
 
-            await PublishActionAsync(IamActionNames.UserLocked, new { userId = lockedUser.ItemId, reason = "failed_logins" });
-
-            try
-            {
-                await SendAccountLockedNotificationAsync(lockedUser, lockedUser.LockoutUntilUtc.Value);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to send account locked notification after failed password change for user: {UserId}", lockedUser.ItemId);
-            }
+            // Change password runs here, away from the HTTP helpers, so the device and IP come through the provider.
+            var client = _requestClientInfo?.GetCurrent() ?? RequestClientInfo.Empty;
+            await NotifyAccountLockedAsync(lockedUser, new AccountLockNotice(AccountLockNotice.FailedLogins, client.DeviceInformation, client.IpAddress));
         }
 
         // Inline, so the sessions are dead before the response goes out; the logout-all queue is
@@ -1358,7 +1357,7 @@ namespace Iam.DomainService.Accounts
             var user = await _repository.GetUserByIdAsync(resendActivationRequest.UserId);
             if (user == null)
             {
-                _logger.LogError("User not found for user id: {RuserId}", resendActivationRequest.UserId);
+                _logger.LogError("User not found for user id: {RuserId}", LogText.Clean(resendActivationRequest.UserId));
                 return new BaseAccountResponse
                 {
                     Errors = new Dictionary<string, string> { { nameof(ResendActivationRequest.UserId), "User_Not_Found" } }
@@ -1440,8 +1439,8 @@ namespace Iam.DomainService.Accounts
 
             await AccountCodes.IssueAsync(_cacheClient, AccountCodes.Activation, key, user.ItemId, config.ActivationUrlLifetimeInMinutes * 60);
 
-            var emailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? AccountMailPurposes.AccountActivation : user.MailPurpose;
-            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, emailPurpose);
+            var mailPurpose = string.IsNullOrWhiteSpace(user.MailPurpose) ? AccountMailPurposes.AccountActivation : user.MailPurpose;
+            var result = await _identityAccessManagementService.SendActivationToEmailAsync(user, accountActivationUri, mailPurpose);
             if (!result)
             {
                 _logger.LogWarning("Send ReActivation for {UsId} is not sent", user.ItemId);
@@ -1456,7 +1455,7 @@ namespace Iam.DomainService.Accounts
                 IssueDate = DateTime.Now,
                 ExpireDate = DateTime.Now.AddMinutes(config.ActivationUrlLifetimeInMinutes),
                 Value = accountActivationUri,
-                MailPurpose = emailPurpose
+                MailPurpose = mailPurpose
             });
 
             _logger.LogInformation("Send ReActivation for {UsId} is sent", user.ItemId);
@@ -1695,12 +1694,50 @@ namespace Iam.DomainService.Accounts
         }
 
         /// <summary>
-        /// Sends email notification when account is locked due to failed login attempts.
+        /// Announces a lock: publishes <c>UserLocked</c> at once, then, off the request path, sends the
+        /// <c>AccountLockedNotification</c> mail and the in-app <c>AccountLocked</c> notice together when the
+        /// account has an email and <see cref="IAccountLockNoticeLimiter"/> allows it. The returned task does
+        /// not wait for the limiter, the mail or the notice; their failures are only logged.
         /// </summary>
-        public async Task SendAccountLockedNotificationAsync(User user, DateTime lockoutUntilUtc)
+        public async Task NotifyAccountLockedAsync(User lockedUser, AccountLockNotice notice)
         {
-            ArgumentNullException.ThrowIfNull(user);
+            ArgumentNullException.ThrowIfNull(lockedUser);
+            ArgumentNullException.ThrowIfNull(notice);
 
+            await PublishActionAsync(IamActionNames.UserLocked, new { userId = lockedUser.ItemId, reason = notice.Reason });
+
+            if (string.IsNullOrWhiteSpace(NormalizeEmail(lockedUser.Email)) || !lockedUser.LockoutUntilUtc.HasValue)
+            {
+                return;
+            }
+
+            var tenantId = BlocksContext.GetContext()?.TenantId ?? string.Empty;
+            var lockedAtUtc = lockedUser.LastLockoutUtc ?? DateTime.UtcNow;
+            _ = Task.Run(() => SendLimitedLockNoticeAsync(lockedUser, notice, tenantId, lockedAtUtc));
+        }
+
+        /// <summary>The background half of <see cref="NotifyAccountLockedAsync"/>. Never throws.</summary>
+        private async Task SendLimitedLockNoticeAsync(User user, AccountLockNotice notice, string tenantId, DateTime lockedAtUtc)
+        {
+            try
+            {
+                if (!await _lockNoticeLimiter.TryAcquireAsync(tenantId, user.ItemId, DateTime.UtcNow))
+                {
+                    return;
+                }
+
+                await SendAccountLockedMailAsync(user, notice, tenantId, lockedAtUtc);
+                await SendAccountLockedNoticeAsync(user);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Account locked notice could not be sent for user: {UserId}", user.ItemId);
+            }
+        }
+
+        private async Task SendAccountLockedMailAsync(User user, AccountLockNotice notice, string tenantId, DateTime lockedAtUtc)
+        {
+            var lockoutUntilUtc = user.LockoutUntilUtc!.Value;
             try
             {
                 var sendMailCommand = new SendMail
@@ -1711,37 +1748,68 @@ namespace Iam.DomainService.Accounts
                     {
                         { "User.DisplayName", $"{user.FirstName} {user.LastName}" },
                         { "LockoutUntil", lockoutUntilUtc.ToString("g") },
-                        { "LockoutReason", "Too many failed login attempts" }
+                        { "LockoutReason", "Too many failed login attempts" },
+                        { "LockedAtUtc", ToIsoUtc(lockedAtUtc) },
+                        { "LockoutUntilUtc", ToIsoUtc(lockoutUntilUtc) },
+                        { "DeviceInformation", notice.DeviceInformation ?? string.Empty },
+                        { "IpAddress", notice.IpAddress ?? string.Empty },
+                        { "ResetPasswordUrl", BuildResetPasswordUrl(tenantId) }
                     },
                     Language = user.Language ?? "en-US",
                     Purpose = "AccountLockedNotification",
                     To = new[] { NormalizeEmail(user.Email) }
                 };
 
-                var recipientEmail = sendMailCommand.To.FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(recipientEmail))
-                {
-                    await _identityAccessManagementService.SendEmailAsync(sendMailCommand);
-                    _logger.LogInformation("Account locked notification sent to user: {UserId}", user.ItemId);
-                }
+                await _identityAccessManagementService.SendEmailAsync(sendMailCommand);
+                _logger.LogInformation("Account locked notification sent to user: {UserId}", user.ItemId);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to send account locked notification for user: {UserId}", user.ItemId);
             }
-
-            await SendAccountNotificationAsync(
-                user,
-                BuiltInNotificationNames.AccountLocked,
-                "Account locked",
-                "Your account was locked after too many failed sign-in attempts.",
-                new Dictionary<string, object?>
-                {
-                    ["userId"] = user.ItemId,
-                    ["lockoutUntilUtc"] = lockoutUntilUtc,
-                    ["reason"] = "too_many_failed_attempts"
-                });
         }
+
+        private async Task SendAccountLockedNoticeAsync(User user)
+        {
+            try
+            {
+                await SendAccountNotificationAsync(
+                    user,
+                    BuiltInNotificationNames.AccountLocked,
+                    "Account locked",
+                    "Your account was locked after too many failed sign-in attempts.",
+                    new Dictionary<string, object?>
+                    {
+                        ["userId"] = user.ItemId,
+                        ["lockoutUntilUtc"] = user.LockoutUntilUtc,
+                        ["reason"] = "too_many_failed_attempts"
+                    });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to send the in-app account locked notice for user: {UserId}", user.ItemId);
+            }
+        }
+
+        /// <summary>
+        /// The hosted forgot-password page of this IAM for the tenant, or empty (with a warning) when the
+        /// IAM base URL is not configured.
+        /// </summary>
+        private string BuildResetPasswordUrl(string tenantId)
+        {
+            var baseUrl = IamHelper.GetConfiguredIamBaseUrl(_configuration).TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                _logger.LogWarning("BLOCKS_IAM_BASE_URL is not configured; the account locked mail has no reset link");
+                return string.Empty;
+            }
+
+            return $"{baseUrl}/oidc/forgot-password?tenant_id={Uri.EscapeDataString(tenantId)}";
+        }
+
+        private static string ToIsoUtc(DateTime value) =>
+            DateTime.SpecifyKind(value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value, DateTimeKind.Utc)
+                .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
         /// <summary>
         /// Sends email notification when account is unlocked by admin.

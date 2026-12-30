@@ -46,7 +46,6 @@ export interface ISetupUserTotpResponse {
 export interface IGenerateUserMfaOtpPayload {
   userId: string;
   mfaType: number;
-  sendPhoneNumberAsEmailDomain?: string;
 }
 export interface IGenerateUserMfaOtpResponse {
   errors: unknown | null;
@@ -67,7 +66,6 @@ export interface IVerifyMfaOtpResponse {
 }
 export interface IResendMfaOtpPayload {
   mfaId: string;
-  sendPhoneNumberAsEmailDomain?: string;
   /** Tenant of the sign-in the challenge belongs to. Sent as X-Blocks-Key, not in the body. */
   tenantId?: string;
 }

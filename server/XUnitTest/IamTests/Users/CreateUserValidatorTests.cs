@@ -46,7 +46,9 @@ namespace XUnitTest.IamTests.Users
         }
 
         private CreateUserValidator Create() =>
-            new(_userRepo.Object, _configRepo.Object, _resourceRepo.Object);
+            new(_userRepo.Object, _configRepo.Object, _resourceRepo.Object, _emailPolicy.Object);
+
+        private Mock<IEmailSignupPolicy> _emailPolicy = EmailPolicyStub.Blocking("mailinator.com");
 
         private static CreateUserRequest ValidRequest() => new()
         {
@@ -76,6 +78,33 @@ namespace XUnitTest.IamTests.Users
             req.Email = "not-an-email";
             var result = await Create().TestValidateAsync(req);
             result.ShouldHaveValidationErrorFor(x => x.Email);
+        }
+
+        [Fact]
+        public async Task Email_RefusedByTheGlobalCheck_FailsWithTheNeutralMessage()
+        {
+            var req = ValidRequest();
+            req.Email = "someone@Inbox.Mailinator.com";
+            var result = await Create().TestValidateAsync(req);
+            result.ShouldHaveValidationErrorFor(x => x.Email).WithErrorMessage(EmailDomainRules.BlockedEmailMessage);
+        }
+
+        [Fact]
+        public async Task Email_OutsideTheTenantsDomains_FailsWithTheCompanyEmailMessage()
+        {
+            _emailPolicy = EmailPolicyStub.Refusing(EmailRefusal.NotInTenantDomains, "example.com");
+            var result = await Create().TestValidateAsync(ValidRequest());
+            result.ShouldHaveValidationErrorFor(x => x.Email).WithErrorMessage(EmailDomainRules.TenantOnlyDomainsMessage);
+        }
+
+        [Fact]
+        public async Task Email_BlackListUnreachable_FailsTheRequest()
+        {
+            // An outage must never read as "not listed": the disposable address would get through.
+            _emailPolicy.Setup(p => p.CheckAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<EmailCheckScope>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new TimeoutException());
+            var act = () => Create().TestValidateAsync(ValidRequest());
+            await act.Should().ThrowAsync<TimeoutException>();
         }
 
         [Fact]
@@ -161,13 +190,15 @@ namespace XUnitTest.IamTests.Users
             result.ShouldHaveValidationErrorFor(x => x.UserMfaType);
         }
 
-        [Fact]
-        public async Task Password_Weak_FailsAgainstTenantRegex()
+        [Theory]
+        [InlineData("weak")]
+        [InlineData("alllowercase123")] // no uppercase letter
+        public async Task Password_Weak_FailsAgainstTenantRegex(string password)
         {
             _configRepo.Setup(c => c.GetConfigurationAsync())
                 .ReturnsAsync(new IamConfiguration { PasswordStrengthCheckerRegex = "^(?=.*[A-Z])(?=.*\\d).{8,}$" });
             var req = ValidRequest();
-            req.Password = "weak";
+            req.Password = password;
             var result = await Create().TestValidateAsync(req);
             result.ShouldHaveValidationErrorFor(x => x.Password);
         }

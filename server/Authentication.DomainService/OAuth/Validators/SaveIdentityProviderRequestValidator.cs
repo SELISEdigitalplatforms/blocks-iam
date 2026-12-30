@@ -1,5 +1,7 @@
+using Authentication.DomainService.Authentication.EmailDomainRouting;
 using Authentication.DomainService.Services;
 using Authentication.DomainService.Shared.RequestModel;
+using Authentication.DomainService.Shared.Services;
 using FluentValidation;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -69,6 +71,23 @@ namespace Authentication.DomainService.OAuth
             RuleFor(x => x.InitialPermissions)
                 .Must(AllNonEmpty)
                 .When(x => x.InitialPermissions != null && x.InitialPermissions.Count > 0);
+
+            // Email domains (social providers only): every entry valid, at most 50 distinct ones.
+            RuleForEach(x => x.Domains)
+                .Must(entry => EmailDomainNormalizer.TryNormalize(entry, out _))
+                .WithMessage((_, entry) => EmailDomainNormalizer.InvalidDomainMessage(entry))
+                .When(x => x.Domains != null);
+
+            RuleFor(x => x.Domains)
+                .Must(domains => EmailDomainNormalizer.NormalizeAll(domains!).Count <= EmailDomainNormalizer.MaxDomainsPerProvider)
+                .WithMessage(EmailDomainNormalizer.TooManyDomainsMessage)
+                .When(x => x.Domains != null);
+
+            // On create the type comes with the request; an update checks the stored type instead.
+            RuleFor(x => x.Domains)
+                .Must((request, domains) => domains!.Count == 0 || SocialProviderEndpoints.IsSocial(request.ProviderType))
+                .WithMessage(EmailDomainNormalizer.NotSocialMessage)
+                .When(x => x.Domains != null);
         }
 
         private static bool BeInProviderTypes(string? value)
@@ -102,7 +121,7 @@ namespace Authentication.DomainService.OAuth
         {
             try
             {
-                using var httpClient = _httpClientFactory.CreateClient(nameof(SaveIdentityProviderRequestValidator));
+                using var httpClient = _httpClientFactory.CreateClient(OidcDiscoveryClient.HttpClientName);
 
                 var response = await httpClient.GetAsync(wellKnownUrl, cancellationToken);
                 if (!response.IsSuccessStatusCode) return false;

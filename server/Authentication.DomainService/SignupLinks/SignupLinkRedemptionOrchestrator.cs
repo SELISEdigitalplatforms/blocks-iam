@@ -67,10 +67,15 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
     private readonly IPasswordCredentialVerifier? _passwordVerifier;
     private readonly ILogger<SignupLinkRedemptionCollaborators> _logger;
 
+    private readonly IMfaAttemptGate _mfaAttemptGate;
+
     public SignupLinkRedemptionOrchestrator(
         SignupLinkRedemptionStores stores,
-        SignupLinkRedemptionCollaborators collaborators)
+        SignupLinkRedemptionCollaborators collaborators,
+        IMfaAttemptGate? mfaAttemptGate = null)
     {
+        // The registered gate announces the locks it applies; the fallback keeps older call sites working.
+        _mfaAttemptGate = mfaAttemptGate ?? new MfaAttemptGate(collaborators.Authentication);
         _links = stores.Links;
         _redemptions = stores.Redemptions;
         _linkSessions = stores.LinkSessions;
@@ -110,8 +115,8 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
             // the value SignupLinks.CodeHash holds.
             _logger.LogWarning(
                 "Signup link redeem rejected: no link matches code hash {CodeHash} (tenant hint {TenantIdHint}). The code is wrong, or the link was generated in another tenant",
-                hash,
-                tenantIdHint);
+                LogText.Clean(hash),
+                LogText.Clean(tenantIdHint));
             return InvalidLink();
         }
 
@@ -717,7 +722,7 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
         // Counted toward the account's lockout before it is checked, with the same settings the
         // login mfa step uses, so parallel codes get no more checks than the lock threshold.
         var authConfiguration = await _authentication.GetAuthenticationConfigurationAsync() ?? new IdentityConfiguration();
-        var attempt = await new MfaAttemptGate(_authentication).CheckAsync(user.ItemId, authConfiguration, async () =>
+        var attempt = await _mfaAttemptGate.CheckAsync(user.ItemId, authConfiguration, async () =>
             (await otpService.VerifyAsync(new VerifyOtpRequest
             {
                 AuthType = user.UserMfaType,
@@ -1521,9 +1526,9 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
     }
 
     /// <summary>
-    /// Created and never activated. Status alone does not say so: an invite whose
-    /// VerifiedType is not None -- Email is the default -- is stored with Status Active and
-    /// Active false, and so are documents written before Status existed. This is the rule
+    /// Created and never activated. Status alone does not say so: older invites whose
+    /// VerifiedType is not None are stored with Status Active and Active false, and so are
+    /// documents written before Status existed. This is the rule
     /// the user list applies, so an account it shows as pending is one a link will activate.
     /// An inactive account that was ever verified reads as deactivated and stays refused.
     /// </summary>
@@ -1792,13 +1797,12 @@ public sealed class SignupLinkRedemptionOrchestrator : ISignupLinkRedemptionOrch
         // Every rejection answers the caller with the same invalid-link body on purpose, so
         // this line and the signup-link-redeem activity event are the only places the reason shows.
         _logger.LogWarning(
-            "Signup link redeem rejected ({Reason}) for link {LinkId} in tenant {TenantId}, invitee {MaskedEmail}, user {UserId}: {Detail}",
-            reason,
+            "Signup link redeem rejected ({Reason}) for link {LinkId} in tenant {TenantId}, user {UserId}: {Detail}",
+            LogText.Clean(reason),
             link.ItemId,
             link.TenantId,
-            SignupLinkCodeHasher.MaskEmail(link.Email),
-            userId,
-            detail ?? reason);
+            LogText.Clean(userId),
+            LogText.Clean(detail ?? reason));
 
         try
         {

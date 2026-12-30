@@ -1,3 +1,4 @@
+using Authentication.DomainService.Authentication;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.Oidc.Repositories;
 using Authentication.DomainService.Security.Models;
@@ -372,6 +373,60 @@ namespace XUnitTest.Auth.Security
             result.ClientId.Should().Be("c1");
             _cache.Verify(c => c.RemoveKeyAsync("rt-1"), Times.Once);
             _activity.Verify(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()), Times.Once);
+        }
+
+        // ---- notifyUser (#802 §6.3): the audit record stays, only the per-session notification is switched off ----
+
+        private List<UserActivityEvent> CaptureActivity()
+        {
+            var events = new List<UserActivityEvent>();
+            _activity.Setup(a => a.SendUserActivityAsync(It.IsAny<UserActivityEvent>()))
+                .Callback<UserActivityEvent>(events.Add)
+                .Returns(Task.CompletedTask);
+            _security.Setup(s => s.GetUserSessionAsync("user-2", "sess-9", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(ActiveSession("sess-9"));
+            _refresh.Setup(r => r.GetActiveTokensBySessionIdAsync("sess-9")).ReturnsAsync(new List<RefreshTokenModel>());
+            _refresh.Setup(r => r.RevokeAllBySessionIdAsync("sess-9", "Lost laptop")).ReturnsAsync(1);
+            return events;
+        }
+
+        [Fact]
+        public async Task C15_RevokeSession_TheExistingMethodStillNotifiesTheUser()
+        {
+            var events = CaptureActivity();
+
+            await Create().RevokeSessionAsync("sess-9", "user-2", "current", "Lost laptop", CancellationToken.None);
+
+            events.Should().ContainSingle().Which.SuppressNotification.Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task H2_RevokeSession_WithoutNotification_StoresTheSameAuditEvent_OnlySuppressed()
+        {
+            var events = CaptureActivity();
+            var service = Create();
+
+            var notified = await service.RevokeSessionAsync("sess-9", "user-2", "current", "Lost laptop", CancellationToken.None);
+            var silent = await service.RevokeSessionAsync("sess-9", "user-2", "current", "Lost laptop", notifyUser: false, CancellationToken.None);
+
+            silent.Should().BeEquivalentTo(notified, o => o.Excluding(r => r.RevokedAt));
+            events.Should().HaveCount(2);
+            events[1].SuppressNotification.Should().BeTrue();
+            events[1].Should().BeEquivalentTo(events[0], o => o.Excluding(e => e.SuppressNotification));
+            events[1].Event.Should().Be(SessionAuditEvents.UserRevokedSession);
+            events[1].ReasonCode.Should().Be("Lost laptop");
+            events[1].ActorUserId.Should().Be(Actor);
+            events[1].UserId.Should().Be("user-2");
+        }
+
+        [Fact]
+        public async Task RevokeSession_WithNotification_IsTheExistingBehaviour()
+        {
+            var events = CaptureActivity();
+
+            await Create().RevokeSessionAsync("sess-9", "user-2", "current", "Lost laptop", notifyUser: true, CancellationToken.None);
+
+            events.Should().ContainSingle().Which.SuppressNotification.Should().BeFalse();
         }
     }
 }

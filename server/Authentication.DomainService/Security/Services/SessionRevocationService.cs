@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using Authentication.DomainService.Authentication;
 using Authentication.DomainService.Entities;
 using Authentication.DomainService.Oidc.Repositories;
@@ -8,6 +9,7 @@ using Blocks.Genesis;
 using Authentication.DomainService.Security.Models;
 using Authentication.DomainService.Security.Repositories;
 using Microsoft.Extensions.Logging;
+using Authentication.DomainService.Utilities;
 using Blocks.Genesis.Entities.Iam;
 
 namespace Authentication.DomainService.Security.Services
@@ -48,7 +50,10 @@ namespace Authentication.DomainService.Security.Services
             _userActivityDispatcher = userActivityDispatcher;
         }
 
-        public async Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, CancellationToken ct)
+        public Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, CancellationToken ct) =>
+            RevokeSessionAsync(sessionId, userId, currentSessionId, reason, notifyUser: true, ct);
+
+        public async Task<RevokeSessionResponse> RevokeSessionAsync(string sessionId, string userId, string currentSessionId, string? reason, bool notifyUser, CancellationToken ct)
         {
             var response = new RevokeSessionResponse
             {
@@ -101,7 +106,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to read live refresh tokens for session {SessionId}", sessionId);
+                _logger.LogWarning(ex, "Failed to read live refresh tokens for session {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 liveTokens = Array.Empty<RefreshTokenModel>();
             }
 
@@ -112,7 +117,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to revoke refresh tokens for session {SessionId}", sessionId);
+                _logger.LogWarning(ex, "Failed to revoke refresh tokens for session {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 response.Warnings.Add("refresh_token_revoke_skipped:db_unreachable");
                 revokedRefreshTokens = 0;
             }
@@ -129,7 +134,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to remove refresh-token cache keys for session {SessionId}", sessionId);
+                _logger.LogWarning(ex, "Failed to remove refresh-token cache keys for session {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 response.Warnings.Add("refresh_token_cache_remove_failed");
             }
 
@@ -159,12 +164,13 @@ namespace Authentication.DomainService.Security.Services
                     {
                         IpAddress = session.PrimaryIpAddress
                     },
-                    Metadata = new Dictionary<string, string> { { "actionBy", actionBy } }
+                    Metadata = new Dictionary<string, string> { { "actionBy", actionBy } },
+                    SuppressNotification = !notifyUser
                 });
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to publish user_revoked_session UserActivity event for session {SessionId}", sessionId);
+                _logger.LogWarning(ex, "Failed to publish user_revoked_session UserActivity event for session {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 response.Warnings.Add("timeline_event_publish_failed");
             }
 
@@ -183,7 +189,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to revoke the IdP session {SessionId}", sessionId);
+                _logger.LogWarning(ex, "Failed to revoke the IdP session {SessionFingerprint}", SecretLogMask.Fingerprint(sessionId));
                 response.Warnings.Add("idp_session_revoke_failed");
             }
 
@@ -194,7 +200,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to mark session {SessionId} as revoked", sessionId);
+                _logger.LogWarning(ex, "Failed to mark session {SessionFingerprint} as revoked", SecretLogMask.Fingerprint(sessionId));
                 response.Warnings.Add("revoked_session_mark_failed");
             }
         }
@@ -268,7 +274,7 @@ namespace Authentication.DomainService.Security.Services
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to revoke refresh token {TokenFingerprint}", tokenId.Length <= 8 ? tokenId : tokenId.Substring(0, 8));
+                _logger.LogWarning(ex, "Failed to revoke refresh token {TokenFingerprint}", LogText.Clean(tokenId.Length <= 8 ? tokenId : tokenId.Substring(0, 8)));
                 response.Warnings.Add("refresh_token_revoke_skipped:db_unreachable");
             }
 

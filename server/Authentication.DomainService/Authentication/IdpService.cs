@@ -95,6 +95,36 @@ namespace Authentication.DomainService.Authentication
             });
         }
 
+        // Longer inputs are answered without a read; no registered client id or address comes near them.
+        internal const int ReturnTargetMaxClientIdLength = 200;
+        internal const int ReturnTargetMaxRedirectUriLength = 2048;
+
+        public async Task<IActionResult> GetReturnTargetAsync(string? clientId, string? redirectUri)
+        {
+            var none = new OkObjectResult(new ReturnTargetResponse());
+            if (string.IsNullOrWhiteSpace(clientId)
+                || string.IsNullOrWhiteSpace(redirectUri)
+                || clientId.Length > ReturnTargetMaxClientIdLength
+                || redirectUri.Length > ReturnTargetMaxRedirectUriLength)
+            {
+                return none;
+            }
+
+            var client = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
+            if (!RegisteredRedirectUris.IsUsable(client))
+            {
+                return none;
+            }
+
+            // Both values come from the registration, never from the request.
+            var registered = client.RedirectUris?.FirstOrDefault(entry => string.Equals(entry, redirectUri, StringComparison.Ordinal));
+            return new OkObjectResult(new ReturnTargetResponse
+            {
+                RedirectUri = registered,
+                ApplicationOrigin = RegisteredRedirectUris.TrustedOrigin(client, redirectUri)
+            });
+        }
+
         /// <summary>
         /// The pass/fail the client cannot work out for itself, for a rule the config endpoint
         /// published as <c>RequiresServerCheck</c>.
@@ -291,7 +321,7 @@ namespace Authentication.DomainService.Authentication
                 if (isResolved && !string.IsNullOrWhiteSpace(domain))
                 {
                     AppendCookies(tokenResponseObj, httpResponse, domain);
-                    _logger.LogInformation("Successfully completed authentication flow for state: {State}", state);
+                    _logger.LogInformation("Successfully completed authentication flow for state: {State}", LogText.Clean(state));
 
                     return new OkObjectResult(new
                     {
@@ -303,7 +333,7 @@ namespace Authentication.DomainService.Authentication
                 }
 
 
-                _logger.LogInformation("Successfully completed authentication flow for state: {State}", state);
+                _logger.LogInformation("Successfully completed authentication flow for state: {State}", LogText.Clean(state));
 
                 return new OkObjectResult(new
                 {
@@ -334,7 +364,7 @@ namespace Authentication.DomainService.Authentication
             // Check for IdP errors
             if (!string.IsNullOrWhiteSpace(error))
             {
-                _logger.LogWarning("IdP returned error: {Error}, description: {ErrorDescription}", error, error_description);
+                _logger.LogWarning("IdP returned error: {Error}, description: {ErrorDescription}", LogText.Clean(error), LogText.Clean(error_description));
                 return (new BadRequestObjectResult(new
                 {
                     error = error,
@@ -361,7 +391,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(flowContextJson))
             {
-                _logger.LogWarning("Flow context not found or expired for state: {State}", state);
+                _logger.LogWarning("Flow context not found or expired for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = "invalid_state", error_description = "State not found or expired (5 minute timeout)" }), null, null, string.Empty);
             }
 
@@ -369,13 +399,13 @@ namespace Authentication.DomainService.Authentication
             var flowContext = System.Text.Json.JsonSerializer.Deserialize<FlowContext>(flowContextJson);
             if (flowContext == null)
             {
-                _logger.LogWarning("Failed to deserialize flow context for state: {State}", state);
+                _logger.LogWarning("Failed to deserialize flow context for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = ErrorServerError, error_description = "Invalid flow context" }), null, null, cacheKey);
             }
 
             if (string.IsNullOrWhiteSpace(flowContext.Provider))
             {
-                _logger.LogWarning("Flow context missing provider for state: {State}", state);
+                _logger.LogWarning("Flow context missing provider for state: {State}", LogText.Clean(state));
                 return (new BadRequestObjectResult(new { error = "invalid_provider", error_description = "Provider missing in flow context" }), null, null, cacheKey);
             }
 

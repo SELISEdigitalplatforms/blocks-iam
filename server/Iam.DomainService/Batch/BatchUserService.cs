@@ -15,16 +15,20 @@ namespace Iam.DomainService.Batch
     /// <summary>The user, organization and activity stores the batch reads and writes; one dependency for the service.</summary>
     public sealed class BatchUserStores
     {
-        public BatchUserStores(IUserRepository users, IResourceRepository resources, IUserActivityRepository activities)
+        public BatchUserStores(IUserRepository users, IResourceRepository resources, IUserActivityRepository activities, IEmailSignupPolicy emailPolicy)
         {
             Users = users;
             Resources = resources;
             Activities = activities;
+            EmailPolicy = emailPolicy;
         }
 
         public IUserRepository Users { get; }
         public IResourceRepository Resources { get; }
         public IUserActivityRepository Activities { get; }
+
+        /// <summary>The email check for the job's new users (one call per job, not per item).</summary>
+        public IEmailSignupPolicy EmailPolicy { get; }
     }
 
     public interface IBatchUserService
@@ -73,6 +77,7 @@ namespace Iam.DomainService.Batch
         private readonly IUserRepository _users;
         private readonly IResourceRepository _resources;
         private readonly IUserActivityRepository _activities;
+        private readonly IEmailSignupPolicy _emailPolicy;
         private readonly IAccessGrantService _accessGrant;
         private readonly IUserManagementMutationService _userMutations;
         private readonly IMessageClient _messageClient;
@@ -94,6 +99,7 @@ namespace Iam.DomainService.Batch
             _users = stores.Users;
             _resources = stores.Resources;
             _activities = stores.Activities;
+            _emailPolicy = stores.EmailPolicy;
             _accessGrant = accessGrant;
             _userMutations = userMutations;
             _messageClient = messageClient;
@@ -456,13 +462,22 @@ namespace Iam.DomainService.Batch
                 .GroupBy(u => UserIdentityRules.NormalizeEmail(u.Email), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
+            // One check for every new email of the job, so the email rules add no per-item read.
+            var newEmails = items
+                .Select(i => i.Data.Email)
+                .OfType<string>()
+                .Where(email => !usersByEmail.ContainsKey(UserIdentityRules.NormalizeEmail(email)))
+                .ToList();
+            var emailDecisions = await _emailPolicy.CheckAsync(newEmails, EmailCheckScope.Full);
+
             return new BatchPreload(
                 multiOrg,
                 organizationsById,
                 liveRoles,
                 usersByEmail,
                 await BuildCallerAsync(job),
-                LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()));
+                LanguageDefaults.ProjectDefault(await _users.GetIamConfigurationAsync()),
+                emailDecisions);
         }
 
         private async Task<Dictionary<string, IReadOnlySet<string>>> LoadLiveRolesAsync(
@@ -506,11 +521,12 @@ namespace Iam.DomainService.Batch
         }
 
         /// <summary>
-        /// The submitter, re-read now: roles and permissions can change while the job waits. An organization
-        /// caller gets its grant scope in its organization. A user or client of the default organization is the
-        /// system user for the grant rules, but must still hold manage-user-roles and update-user-profiles
-        /// itself (Q1: B), so its own roles and direct permissions in the default organization are read. Only a
-        /// platform call with no user and no client needs neither.
+        /// The submitter, re-read now: roles and permissions can change while the job waits. A non-system
+        /// submitter -- an organization caller, or a user or client of the default organization calling over the
+        /// API -- gets its grant scope in its organization. A system submitter with a user or client (the console
+        /// acting on a project) skips the grant rules, but must still hold manage-user-roles and
+        /// update-user-profiles itself (Q1: B), so its own roles and direct permissions in the default
+        /// organization are read. Only a platform call with no user and no client needs neither.
         /// </summary>
         private async Task<BatchCaller> BuildCallerAsync(BatchJob job)
         {

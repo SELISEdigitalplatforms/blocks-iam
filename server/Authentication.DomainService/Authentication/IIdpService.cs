@@ -34,9 +34,29 @@ namespace Authentication.DomainService.Authentication
         Task<IActionResult> GetUiConfigAsync();
 
         /// <summary>
+        /// Whether <paramref name="redirectUri"/> is registered for the usable client <paramref name="clientId"/>
+        /// in the request's tenant, and which application origin the sign-in pages may lead back to.
+        /// Always answers 200 with <see cref="ReturnTargetResponse"/>; the body is the same for an unknown
+        /// client as for an unregistered address, and holds no requested value that is not a registered entry.
+        /// </summary>
+        Task<IActionResult> GetReturnTargetAsync(string? clientId, string? redirectUri);
+
+        /// <summary>
         /// Reports whether a candidate password satisfies the tenant's rule, without disclosing
         /// what the rule is. Runs the same check the account endpoints enforce on submit.
         /// </summary>
         Task<IActionResult> CheckPasswordAsync(string? password);
+    }
+
+    /// <summary>Body of <c>GET /api/idp/return-target</c>.</summary>
+    public sealed class ReturnTargetResponse
+    {
+        /// <summary>The registered entry equal to the requested address, or null.</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("redirectUri")]
+        public string? RedirectUri { get; init; }
+
+        /// <summary>The trusted origin built from a registered http(s) entry, or null.</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("applicationOrigin")]
+        public string? ApplicationOrigin { get; init; }
     }
 }

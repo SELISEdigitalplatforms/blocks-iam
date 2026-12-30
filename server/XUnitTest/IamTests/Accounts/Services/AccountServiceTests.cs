@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using XUnitTest.IamTests.Users;
 using MongoDB.Driver;
 using XUnitTest.IamTests.Accounts.TestHelpers;
 using Blocks.Genesis.Entities.Iam;
@@ -1906,50 +1907,13 @@ namespace XUnitTest.IamTests.Accounts.Services
         #region SendAccountLocked / Unlocked Notifications
 
         [Fact]
-        public async Task SendLocked_NullUser_Throws()
+        public async Task NotifyLocked_NullUserOrNotice_Throws()
         {
             var service = CreateService();
-            var act = async () => await service.SendAccountLockedNotificationAsync(null!, DateTime.UtcNow);
-            await act.Should().ThrowAsync<ArgumentNullException>();
-        }
-
-        [Fact]
-        public async Task SendLocked_NoEmail_SkipsSending()
-        {
-            var service = CreateService();
-            var user = TestDataBuilder.CreateUser();
-            user.Email = null;
-
-            await service.SendAccountLockedNotificationAsync(user, DateTime.UtcNow);
-
-            _iamServiceMock.Verify(s => s.SendEmailAsync(It.IsAny<SendMail>()), Times.Never);
-        }
-
-        [Fact]
-        public async Task SendLocked_WithEmail_SendsMail_WithLockedPurpose()
-        {
-            var service = CreateService();
-            var user = TestDataBuilder.CreateUser();
-            SendMail? captured = null;
-            _iamServiceMock.Setup(s => s.SendEmailAsync(It.IsAny<SendMail>()))
-                .Callback<SendMail>(m => captured = m)
-                .ReturnsAsync(true);
-
-            await service.SendAccountLockedNotificationAsync(user, DateTime.UtcNow);
-
-            captured.Should().NotBeNull();
-            captured!.Purpose.Should().Be("AccountLockedNotification");
-        }
-
-        [Fact]
-        public async Task SendLocked_EmailThrows_DoesNotRethrow()
-        {
-            var service = CreateService();
-            var user = TestDataBuilder.CreateUser();
-            _iamServiceMock.Setup(s => s.SendEmailAsync(It.IsAny<SendMail>())).ThrowsAsync(new Exception("boom"));
-
-            var act = async () => await service.SendAccountLockedNotificationAsync(user, DateTime.UtcNow);
-            await act.Should().NotThrowAsync();
+            await FluentActions.Awaiting(() => service.NotifyAccountLockedAsync(null!, new AccountLockNotice("failed_logins", "", "")))
+                .Should().ThrowAsync<ArgumentNullException>();
+            await FluentActions.Awaiting(() => service.NotifyAccountLockedAsync(TestDataBuilder.CreateUser(), null!))
+                .Should().ThrowAsync<ArgumentNullException>();
         }
 
         [Fact]
@@ -2639,7 +2603,7 @@ namespace XUnitTest.IamTests.Accounts.Services
 
             var realMutation = new UserManagementMutationService(
                 NullLogger<UserManagementMutationService>.Instance,
-                new CreateUserValidator(userRepository.Object, Mock.Of<Iam.DomainService.Configurations.IIamConfigurationRepository>(), _resourceRepositoryMock.Object),
+                new CreateUserValidator(userRepository.Object, Mock.Of<Iam.DomainService.Configurations.IIamConfigurationRepository>(), _resourceRepositoryMock.Object, XUnitTest.IamTests.Users.EmailPolicyStub.Blocking().Object),
                 Mock.Of<IValidator<UpdateUserRequest>>(),
                 Mock.Of<IValidator<UpdateMyAccountRequest>>(),
                 _iamServiceMock.Object,

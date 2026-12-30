@@ -101,7 +101,10 @@ namespace Authentication.DomainService.Oidc.Services
         ProvisioningFailed,
 
         /// <summary>The email has an account not linked to this identity, and it cannot be proven here.</summary>
-        AccountLinkRequired
+        AccountLinkRequired,
+
+        /// <summary>The tenant's email rules refuse this email.</summary>
+        EmailNotAllowed
     }
 
     public sealed class SsoSignupConfirmationOutcome<T>
@@ -290,6 +293,8 @@ namespace Authentication.DomainService.Oidc.Services
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.SignupDisabled);
                 case SsoProvisioningOutcome.OrganizationUnavailable:
                     return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.OrganizationUnavailable);
+                case SsoProvisioningOutcome.EmailNotAllowed:
+                    return SsoSignupConfirmationOutcome<SsoSignupConfirmed>.Failure(SsoSignupConfirmationError.EmailNotAllowed);
                 case SsoProvisioningOutcome.LinkRequired when provisioning.User != null && _accountLinks != null:
                     // An account for this email appeared while the person read the page, and it is not linked to this
                     // Microsoft identity: never signed in by the email. The person proves it instead.
@@ -336,6 +341,8 @@ namespace Authentication.DomainService.Oidc.Services
             var oidcState = Guid.NewGuid().ToString("n");
             var restarted = JsonSerializer.Deserialize<OidcContext>(JsonSerializer.Serialize(original))!;
             restarted.ProviderPrompt = SsoSignInIntent.SelectAccountPrompt;
+            // The person wants another account: the typed email is no longer a hint.
+            restarted.LoginHint = null;
             restarted.CreatedAt = DateTime.UtcNow;
 
             await _cacheClient.AddStringValueAsync(
@@ -389,7 +396,7 @@ namespace Authentication.DomainService.Oidc.Services
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Unreadable pending SSO sign-up {ConfirmationId}", confirmationId);
+                _logger.LogWarning(ex, "Unreadable pending SSO sign-up {ConfirmationId}", LogText.Clean(confirmationId));
                 pending = null;
             }
 
@@ -401,14 +408,14 @@ namespace Authentication.DomainService.Oidc.Services
             var tenantId = CurrentTenantId();
             if (!string.Equals(Blank(pending.TenantId), Blank(tenantId), StringComparison.Ordinal))
             {
-                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for from another tenant", confirmationId);
+                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for from another tenant", LogText.Clean(confirmationId));
                 return SsoSignupConfirmationOutcome<PendingLookup>.Failure(SsoSignupConfirmationError.NotThisBrowser);
             }
 
             var secret = SsoSignupCookie.Read(request, tenantId);
             if (string.IsNullOrEmpty(secret) || !HashMatches(secret, pending.SecretHash))
             {
-                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for without its browser cookie", confirmationId);
+                _logger.LogWarning("Pending SSO sign-up {ConfirmationId} was asked for without its browser cookie", LogText.Clean(confirmationId));
                 return SsoSignupConfirmationOutcome<PendingLookup>.Failure(SsoSignupConfirmationError.NotThisBrowser);
             }
 

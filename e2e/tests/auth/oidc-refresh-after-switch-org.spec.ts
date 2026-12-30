@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test";
+import { request as pwRequest, type Page, type Request } from "@playwright/test";
 import { test, expect } from "../../support/test-base";
 import { loginThroughOidc } from "../../support/login-helper";
 import {
@@ -24,9 +24,12 @@ import {
  *   C6      switch-org to a non-member organization returns 400 organization_not_available
  *           and leaves both cookies untouched
  *
- * Every call runs in-page with credentials included, so rotated cookies land in the browser.
- * A refresh made outside the browser would rotate the token while the browser kept the old
- * cookie, and a later replay of that cookie is treated as theft.
+ * Also covers blocks-iam#764 B / #798 A: switch-org with refresh_token in the body and no cookies.
+ *
+ * Every other call runs in-page with credentials included, so rotated cookies land in the browser.
+ * A refresh made outside the browser rotates the token while the browser keeps the old cookie, and
+ * a later replay of that cookie is treated as theft. The body-token step has to run outside the
+ * browser, so it puts the tokens it receives back into the browser's cookies.
  *
  * Shared account: the test needs an account that belongs to at least two organizations. It
  * switches away from the current organization and always switches back in `finally`. It never
@@ -59,6 +62,63 @@ async function switchOrganization(
     error: res.json?.error,
     errorDescription: res.json?.error_description,
   };
+}
+
+/**
+ * switch-org as a mobile app calls it: outside the browser, so with no cookies and no Origin, with
+ * the access token as a bearer and the refresh token in the body. The answer then carries the new
+ * tokens in the body. They replace the browser's cookies before anything is asserted, so the shared
+ * account can still be restored if a later check fails. Tokens are never returned or logged.
+ */
+async function switchOrganizationWithBodyToken(
+  page: Page,
+  organizationId: string,
+  tenant: string,
+): Promise<TokenCallOutcome & { cookieSet?: boolean; tokensInBody: boolean }> {
+  const { hostname, origin } = new URL(page.url());
+  const cookies = await page.context().cookies();
+  const access = cookies.find((c) => c.name === hostname);
+  const refresh = cookies.find((c) => c.name === `rt_${hostname}`);
+  if (!access || !refresh) {
+    throw new Error(`The browser holds no access and rt_ session cookies for ${hostname}`);
+  }
+
+  const mobileApp = await pwRequest.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+    extraHTTPHeaders: {
+      Accept: "application/json",
+      Authorization: `Bearer ${access.value}`,
+      "X-Blocks-Key": tenant,
+    },
+  });
+  try {
+    const res = await mobileApp.post("/api/auth/switch-org", {
+      data: { organization_id: organizationId, refresh_token: refresh.value },
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      error_description?: string;
+      cookie_set?: boolean;
+      access_token?: string;
+      refresh_token?: string;
+    };
+    if (json.access_token && json.refresh_token) {
+      await page.context().addCookies([
+        { ...access, value: json.access_token },
+        { ...refresh, value: json.refresh_token },
+      ]);
+    }
+    return {
+      status: res.status(),
+      error: json.error,
+      errorDescription: json.error_description,
+      cookieSet: json.cookie_set,
+      tokensInBody: Boolean(json.access_token && json.refresh_token),
+    };
+  } finally {
+    await mobileApp.dispose();
+  }
 }
 
 async function authRefresh(page: Page, tenant: string): Promise<TokenCallOutcome> {
@@ -233,6 +293,25 @@ test.describe("OIDC refresh after switch-org and /auth/refresh (blocks-iam#624)"
           sameCookies(before, after),
           "both session cookies are unchanged after a refused switch",
         ).toBe(true);
+      });
+
+      await test.step("[#764 B] switch-org with the refresh token in the body and no cookies returns the new tokens in the body", async () => {
+        const outcome = await switchOrganizationWithBodyToken(page, originalOrganization!, tenant);
+        expect(
+          outcome.status,
+          `body-token switch-org to ${originalOrganization}: ${summarize(outcome)}`,
+        ).toBe(200);
+        expect(outcome.cookieSet, "no cookie can be set for a caller without an Origin").toBe(
+          false,
+        );
+        expect(outcome.tokensInBody, "both new tokens are in the body").toBe(true);
+        expect(await currentOrganization(page)).toBe(originalOrganization);
+
+        const viaOidc = await oidcRefresh(page, clientId!, tenant);
+        expect(
+          viaOidc.status,
+          `/oidc/token refresh with the tokens from the body: ${summarize(viaOidc)}`,
+        ).toBe(200);
       });
     } finally {
       // Leave the shared account where it started, whatever happened above.

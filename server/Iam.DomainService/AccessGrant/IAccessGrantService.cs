@@ -63,6 +63,16 @@ namespace Iam.DomainService.AccessGrant
         Task<bool> AuthorizeManageUserAsync(string userId);
 
         /// <summary>
+        /// Whether the current caller may end every session of <paramref name="userId"/>. Null when no such user
+        /// exists in this environment, active or not. Otherwise R3 as for one session
+        /// (<see cref="AuthorizeManageUserAsync"/>) and, when the user is also a member of an organization other than
+        /// the caller's (by organization, role or permission; <c>default</c> counts), R6
+        /// (<see cref="AuthorizeSystemOnlyAsync"/>), which the console acting for the whole environment and a
+        /// tenant-wide top user pass.
+        /// </summary>
+        Task<bool?> AuthorizeRevokeAllSessionsAsync(string userId);
+
+        /// <summary>
         /// R1/R2 on everything granted plus the R11 warning for the roles, then the mode. The usual
         /// call for a path that hands out roles and permissions.
         /// </summary>

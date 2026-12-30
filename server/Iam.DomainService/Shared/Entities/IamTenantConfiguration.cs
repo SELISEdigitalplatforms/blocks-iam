@@ -36,5 +36,29 @@ namespace Iam.DomainService.Shared.Entities
         /// false, so no migration is needed. Only exposed on the admin config read.
         /// </summary>
         public bool AllowNoOrgSignInForDisabledOrganizations { get; set; }
+
+        /// <summary>
+        /// The tenant's own email rules for new accounts (allowed lists, only-these-domains). Null or empty lists mean
+        /// no tenant rule. A document written before this field existed reads as null, so no migration is needed.
+        /// Only exposed on the admin email-rules read.
+        /// </summary>
+        public TenantEmailRules? EmailRules { get; set; }
+    }
+
+    /// <summary>
+    /// The tenant's email rules, checked before the global block lists (see <c>EmailSignupPolicy</c>). Every entry is
+    /// stored in the form <c>EmailDomainRules</c> compares: domains lower-case punycode, addresses canonical.
+    /// </summary>
+    [BsonIgnoreExtraElements]
+    public class TenantEmailRules
+    {
+        /// <summary>Domains this tenant accepts even when the global soft block lists them. Sub-domains match too.</summary>
+        public List<string> AllowedEmailDomains { get; set; } = [];
+
+        /// <summary>Addresses this tenant accepts even when the soft block or <see cref="OnlyEmailDomains"/> would refuse them.</summary>
+        public List<string> AllowedEmails { get; set; } = [];
+
+        /// <summary>When not empty, only these domains (and their sub-domains) may join this tenant.</summary>
+        public List<string> OnlyEmailDomains { get; set; } = [];
     }
 }

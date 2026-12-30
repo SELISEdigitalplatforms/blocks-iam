@@ -235,7 +235,7 @@ namespace XUnitTest.Auth.OAuth
         {
             SetupMfaRequiredPolicy(mustEnroll: false, preferred: UserMfaType.Email);
             var otp = new Mock<IOtpService>();
-            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "" });
+            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "" });
             _otpFactory.Setup(f => f.GetOTPService(It.IsAny<UserMfaType>())).Returns(otp.Object);
 
             var result = await Create().ManageTokenAsync(MakeRequest(GrantTypes.Password), new IdentityConfiguration(), new User { ItemId = "u1", Email = "e@x.com" });
@@ -250,7 +250,7 @@ namespace XUnitTest.Auth.OAuth
         {
             SetupMfaRequiredPolicy(mustEnroll: false, preferred: UserMfaType.Email);
             var otp = new Mock<IOtpService>();
-            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "mfa-123" });
+            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "mfa-123" });
             _otpFactory.Setup(f => f.GetOTPService(UserMfaType.Email)).Returns(otp.Object);
 
             var result = await Create().ManageTokenAsync(MakeRequest(GrantTypes.Password), new IdentityConfiguration(), new User { ItemId = "u1", Email = "e@x.com" });
@@ -268,7 +268,7 @@ namespace XUnitTest.Auth.OAuth
         {
             SetupMfaRequiredPolicy(mustEnroll: false, preferred: UserMfaType.Email);
             var otp = new Mock<IOtpService>();
-            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("boom"));
+            otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ThrowsAsync(new InvalidOperationException("boom"));
             _otpFactory.Setup(f => f.GetOTPService(It.IsAny<UserMfaType>())).Returns(otp.Object);
 
             var result = await Create().ManageTokenAsync(MakeRequest(GrantTypes.Password), new IdentityConfiguration(), new User { ItemId = "u1", Email = "e@x.com" });

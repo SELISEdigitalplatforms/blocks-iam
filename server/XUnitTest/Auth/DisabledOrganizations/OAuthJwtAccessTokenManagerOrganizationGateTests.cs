@@ -75,7 +75,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
                     PreferredMethod = UserMfaType.Email,
                     AllowedMethods = new List<UserMfaType> { UserMfaType.Email }
                 });
-            _otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "mfa-1" });
+            _otp.Setup(o => o.GenerateAsync(It.IsAny<UserInfo>())).ReturnsAsync(new OtpGenerationResponse { MfaId = "mfa-1" });
             _otpFactory.Setup(f => f.GetOTPService(It.IsAny<UserMfaType>())).Returns(_otp.Object);
             _tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(RefreshTokenAuthenticationServiceTests.MakeTenant());
         }
@@ -106,7 +106,7 @@ namespace XUnitTest.Auth.DisabledOrganizations
         {
             _mfaPolicy.Verify(p => p.EvaluateAsync(It.IsAny<User>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
             _otpFactory.Verify(f => f.GetOTPService(It.IsAny<UserMfaType>()), Times.Never);
-            _otp.Verify(o => o.GenerateAsync(It.IsAny<UserInfo>(), It.IsAny<string>()), Times.Never);
+            _otp.Verify(o => o.GenerateAsync(It.IsAny<UserInfo>()), Times.Never);
             _idpSession.Verify(s => s.ResolveOrCreateAsync(It.IsAny<HttpContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
             _idpSession.Verify(s => s.IsSessionActiveAsync(It.IsAny<string>()), Times.Never);
             _jwtProvider.Verify(p => p.GetJwtAccessToken(It.IsAny<IdentityConfiguration>(), It.IsAny<Tenant>(), It.IsAny<User>(), It.IsAny<TokenRequest>(), It.IsAny<StateInfo>()), Times.Never);

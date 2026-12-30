@@ -36,11 +36,20 @@ public static class IamSchemas
     public const string BatchJob = "BatchJob";
 
     /// <summary>
+    /// Email domains of social identity providers (<c>IdentityProviderDomains</c>). IAM-owned like
+    /// <see cref="BatchJob"/>: not a Genesis system entity, no data access schema. Writes follow the
+    /// provider's own data access outcome instead (see AuthenticationDomainService).
+    /// </summary>
+    public const string IdentityProviderDomains = "IdentityProviderDomains";
+
+    /// <summary>
     /// IAM-internal stores that never have a data access schema. The resolver would only answer "not found" for
     /// them, so it is not asked: same outcome (allowed, original filter), without a thrown and logged exception
     /// on every call.
     /// </summary>
-    public static bool HasNoSchema(string schema) => string.Equals(schema, BatchJob, StringComparison.Ordinal);
+    public static bool HasNoSchema(string schema) =>
+        string.Equals(schema, BatchJob, StringComparison.Ordinal)
+        || string.Equals(schema, IdentityProviderDomains, StringComparison.Ordinal);
 
     private static readonly HashSet<string> Governed =
     [

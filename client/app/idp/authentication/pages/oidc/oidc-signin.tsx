@@ -5,8 +5,11 @@ import { showErrorToast } from "@/hooks/use-toast";
 import { useAuthStore } from "@seliseblocks/genesis-os";
 import { Signin } from "@blocks-idp/authentication/pages/login";
 import { oauthService } from "@blocks-idp/authentication/services/oauth.service";
-import { useOIDCContext } from "@/layouts/oidc-layout";
-import { buildOIDCNavigationUrl, getCurrentOIDCParams } from "@blocks-idp/authentication/utils/oidc-utils";
+import { forgetStoredOidcTenant, useOIDCContext } from "@/layouts/oidc-layout";
+import {
+  buildOIDCNavigationUrl,
+  getCurrentOIDCParams,
+} from "@blocks-idp/authentication/utils/oidc-utils";
 import { OidcLoginForm } from "./oidc-login-form";
 import { OidcAuthShell, OidcFooter } from "./oidc-auth-shell";
 import {
@@ -16,6 +19,11 @@ import {
 } from "./oidc-login-skeleton";
 import { OIDC_LOGIN_PANEL } from "./oidc-panel-config";
 import { useOidcUiConfig } from "@blocks-idp/authentication/hooks/use-oidc-ui-config";
+import {
+  isNotFoundError,
+  LOGIN_PAGE_QUERY_OPTIONS,
+} from "@blocks-idp/authentication/hooks/login-page-query-options";
+import { OidcLoginUnavailable } from "./oidc-login-unavailable";
 import { useGetLoginOptions } from "@blocks-idp/authentication/hooks/use-auth";
 import { useGetSignUpSetting } from "@blocks-idp/iam/hooks/use-user";
 import { tStatic, useT } from "@seliseblocks/genesis-os/i18n";
@@ -26,13 +34,19 @@ export const OIDCSignin = () => {
   const navigate = useNavigate();
   const { setAuthenticated, setTokens } = useAuthStore();
   const [isActivatingSocial, setIsActivatingSocial] = useState(false);
+  // The email step's heading for its current view (blocks-iam#754); none: the login page's own.
+  const [emailFirstHeading, setEmailFirstHeading] = useState<string | undefined>(undefined);
   const oidcContext = useOIDCContext();
   const tenantId = oidcContext.tenantId || searchParams.get("tenant_id") || undefined;
   const {
     data: oidcUiConfig,
     isLoading: isUiConfigLoading,
     isSuccess: isUiConfigLoaded,
-  } = useOidcUiConfig(tenantId);
+    isError: isUiConfigError,
+    isFetching: isUiConfigFetching,
+    error: uiConfigError,
+    refetch: refetchUiConfig,
+  } = useOidcUiConfig(tenantId, LOGIN_PAGE_QUERY_OPTIONS);
   const template = oidcUiConfig?.template;
   const showAnimationPanel = template?.layout.showAnimationPanel;
 
@@ -56,7 +70,14 @@ export const OIDCSignin = () => {
       redirectUri: oidcContext.redirectUri,
       themeColor: oidcContext.themeColor,
     }),
-    [oidcContext.clientId, oidcContext.nonce, oidcContext.redirectUri, oidcContext.scope, oidcContext.state, oidcContext.themeColor],
+    [
+      oidcContext.clientId,
+      oidcContext.nonce,
+      oidcContext.redirectUri,
+      oidcContext.scope,
+      oidcContext.state,
+      oidcContext.themeColor,
+    ],
   );
 
   const isOidcPasswordFlow = window.location.pathname.includes("/oidc/login");
@@ -83,15 +104,43 @@ export const OIDCSignin = () => {
   // setting (the "create an account" link). All three are asked for here, side by side, and the
   // page waits for all of them, so it renders once, as configured, instead of drawing defaults
   // and correcting them. The form reads the same queries (same keys) from the cache.
-  const { isLoading: isLoginOptionsLoading } = useGetLoginOptions(
-    tenantId,
-    rendersLoginShell,
-    effectiveClientId,
-  );
-  const { isLoading: isSignUpSettingLoading } = useGetSignUpSetting(tenantId, {
+  const {
+    isLoading: isLoginOptionsLoading,
+    isError: isLoginOptionsError,
+    isFetching: isLoginOptionsFetching,
+    error: loginOptionsError,
+    refetch: refetchLoginOptions,
+  } = useGetLoginOptions(tenantId, rendersLoginShell, effectiveClientId, LOGIN_PAGE_QUERY_OPTIONS);
+  const {
+    isLoading: isSignUpSettingLoading,
+    isError: isSignUpSettingError,
+    refetch: refetchSignUpSetting,
+  } = useGetSignUpSetting(tenantId, {
     enabled: rendersLoginShell,
+    ...LOGIN_PAGE_QUERY_OPTIONS,
   });
   const isPageConfigLoading = isUiConfigLoading || isLoginOptionsLoading || isSignUpSettingLoading;
+
+  // Without the template or the login options there is no page to draw. A 404 means the tenant
+  // or application in the link does not exist: final, so it says so instead of loading forever.
+  // Anything else may pass, so the user can try again. The sign-up setting only decides whether
+  // the "create an account" link shows, so its failure just hides the link.
+  const loadFailure: "not-found" | "failed" | null =
+    isUiConfigError || isLoginOptionsError
+      ? isNotFoundError(uiConfigError) || isNotFoundError(loginOptionsError)
+        ? "not-found"
+        : "failed"
+      : null;
+  // A tenant the server does not know must not become the remembered fallback for later visits.
+  useEffect(() => {
+    if (isNotFoundError(uiConfigError)) forgetStoredOidcTenant(tenantId);
+  }, [uiConfigError, tenantId]);
+  const isRetryingLoad = loadFailure !== null && (isUiConfigFetching || isLoginOptionsFetching);
+  const retryLoad = () => {
+    if (isUiConfigError) void refetchUiConfig();
+    if (isLoginOptionsError) void refetchLoginOptions();
+    if (isSignUpSettingError) void refetchSignUpSetting();
+  };
 
   useEffect(() => {
     if (!code || !state) {
@@ -144,7 +193,15 @@ export const OIDCSignin = () => {
     };
 
     activateSocial();
-  }, [code, navigate, oidcContext.clientId, oidcContext.userName, setAuthenticated, setTokens, state]);
+  }, [
+    code,
+    navigate,
+    oidcContext.clientId,
+    oidcContext.userName,
+    setAuthenticated,
+    setTokens,
+    state,
+  ]);
 
   // `/oidc/login` with no application at all — no client, no return address, no tenant —
   // is reached from a bookmark or an IAM page whose "Sign in" link lost the flow. The
@@ -171,7 +228,11 @@ export const OIDCSignin = () => {
     );
   }
 
-  if (rendersLoginShell && (isPageConfigLoading || !template)) {
+  if (rendersLoginShell && loadFailure && !isRetryingLoad) {
+    return <OidcLoginUnavailable reason={loadFailure} onRetry={retryLoad} />;
+  }
+
+  if (rendersLoginShell && (isPageConfigLoading || isRetryingLoad || !template)) {
     return <OidcLoginPageSkeleton showSidePanel={readRememberedSidePanel(tenantId) ?? true} />;
   }
 
@@ -184,7 +245,7 @@ export const OIDCSignin = () => {
         logoUrlLight={template.branding.logoUrlLight}
         logoUrlDark={template.branding.logoUrlDark}
         brandName={template.branding.brandName}
-        heading={template.pages.login.heading}
+        heading={emailFirstHeading ?? template.pages.login.heading}
         headingDimFirst={3}
         successTitle={t("OIDC_SIGNIN.ACCESS_GRANTED")}
         successSubtitle={t("OIDC_SIGNIN.REDIRECTING")}
@@ -205,6 +266,9 @@ export const OIDCSignin = () => {
           // Not on a return trip that carries a provider code: that round trip is this page's
           // own social sign-in, and starting another one from it could loop.
           autoStartSingleProvider={!code}
+          // An app's login_hint from /oidc/authorize (rule 8); never on a provider return trip.
+          loginHint={code ? undefined : searchParams.get("login_hint") || undefined}
+          onHeadingChange={setEmailFirstHeading}
         />
       </OidcAuthShell>
     );

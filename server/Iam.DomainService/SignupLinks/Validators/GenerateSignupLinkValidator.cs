@@ -1,18 +1,25 @@
 using FluentValidation;
+using Iam.DomainService.Users;
 
 namespace Iam.DomainService.SignupLinks;
 
 public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkRequest>
 {
-    public GenerateSignupLinkValidator()
+    private readonly IEmailSignupPolicy _emailPolicy;
+
+    public GenerateSignupLinkValidator(IEmailSignupPolicy emailPolicy)
     {
+        _emailPolicy = emailPolicy;
+
         RuleFor(x => x.ConfigurationId)
             .NotEmpty().WithMessage("ConfigurationId is required");
 
         RuleFor(x => x.Email)
             .Cascade(CascadeMode.Stop)
             .NotEmpty().WithMessage("Email is required")
-            .EmailAddress().WithMessage("Email is not valid");
+            .EmailAddress().WithMessage("Email is not valid")
+            // Refused when the link is made, so no link is ever sent to an address the email rules refuse.
+            .CustomAsync(BeAnAllowedEmail);
 
         RuleFor(x => x.FirstName)
             .Cascade(CascadeMode.Stop)
@@ -45,5 +52,14 @@ public class GenerateSignupLinkValidator : AbstractValidator<GenerateSignupLinkR
                 SignupLinkConfigurationValidation.MaxLifetimeMinutes)
             .When(x => x.ExpiresInMinutes.HasValue)
             .WithMessage("Must be between 5 and 10080");
+    }
+
+    private async Task BeAnAllowedEmail(string email, ValidationContext<GenerateSignupLinkRequest> context, CancellationToken cancellationToken)
+    {
+        var decision = await _emailPolicy.CheckAsync(email, EmailCheckScope.Full, cancellationToken);
+        if (!decision.IsAllowed)
+        {
+            context.AddFailure(nameof(GenerateSignupLinkRequest.Email), decision.Message!);
+        }
     }
 }

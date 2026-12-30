@@ -18,6 +18,15 @@ namespace Iam.DomainService.Services
         Task<IamConfiguration> GetIamConfigurationAsync();
         Task<bool> CheckPasswordBlackListedAsync(string password);
 
+        /// <summary>
+        /// The context tenant's email rules, read without the caller's data access scope (the server enforces them on
+        /// the caller). Null when the tenant has none. Throws when the database fails: the sign-up must fail then.
+        /// </summary>
+        Task<TenantEmailRules?> GetTenantEmailRulesAsync(CancellationToken ct = default);
+
+        /// <summary>Replaces the tenant's email rules. False when the data access policy refuses the edit.</summary>
+        Task<bool> SaveTenantEmailRulesAsync(TenantEmailRules rules, string? updatedBy);
+
         /// <summary>Idempotently ensures the (Key, Value) index on the root blacklist collection.</summary>
         Task EnsureIndexesAsync(CancellationToken ct = default);
         Task<bool> InsertUserKeyMapAsync(UserKeyMap userKeyMap);

@@ -50,6 +50,26 @@ namespace XUnitTest.ApiTests
         }
 
         [Fact]
+        public async Task OpenIdConfiguration_UnknownTenant_Returns404()
+        {
+            _discovery.Setup(d => d.GetMetadataAsync()).ReturnsAsync((DiscoveryMetadata?)null);
+
+            var result = await CreateController().OpenIdConfiguration();
+
+            result.Should().BeOfType<NotFoundObjectResult>();
+        }
+
+        [Fact]
+        public async Task OAuthAuthorizationServer_UnknownTenant_Returns404()
+        {
+            _discovery.Setup(d => d.GetAuthorizationServerMetadataAsync()).ReturnsAsync((OAuthAuthorizationServerMetadata?)null);
+
+            var result = await CreateController().OAuthAuthorizationServer();
+
+            result.Should().BeOfType<NotFoundObjectResult>();
+        }
+
+        [Fact]
         public async Task OpenIdConfiguration_ServiceThrows_Returns500()
         {
             _discovery.Setup(d => d.GetMetadataAsync()).ThrowsAsync(new Exception("boom"));

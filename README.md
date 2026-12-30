@@ -111,6 +111,70 @@ No Node process is required on the server at runtime.
 
 Controller route templates omit the `api` segment in code; `GlobalApiRoutePrefixConvention` in `Program.cs` prefixes `api` for all attribute-routed controllers. `/api` is reserved for the HTTP API; the React router redirects mistaken navigations to `/api` back home.
 
+### Member access check (environment sessions)
+
+Genesis's member access check narrows a console user's environment session to the menus and actions the project owner chose for them. It runs right after the root tenant guard and only for environment sessions: a project's own users, anonymous endpoints and the web pages are never checked.
+
+- `MemberAccessMode`: `Off` (default, nothing is read), `Audit` (logs each request `Enforce` would refuse, refuses nothing) or `Enforce`. Set it in the `blocks-secret-iam` key-value document or in appsettings; a `MemberAccessMode` environment variable on the pod wins. An unknown value runs without the check and logs one warning. The appsettings files do not set it.
+- Which action opens which endpoint is stored only in the root key-value store, under `project-feature-guards:blocks-iam`, not in this repository.
+- **A new endpoint needs an entry in that document**: without one, a member with limited access is refused under `Enforce`, and the startup log names the missing entry.
+
+### Ending all sessions of a user
+
+`POST /api/security/users/{userId}/sessions/revoke` with `{ "reason": "..." }` (3 to 500 characters after trimming) ends every session of another user of the environment. It answers `{ "revokedSessions": n, "failedSessions": m }`; a session that was already gone counts in neither.
+
+- Permission `blocks-iam::iam::revoke-user-sessions`. Only an environment session (the console inside an environment) may call it, never for its own user (use `POST /api/auth/logout-all`), and only for a user it may manage. A user who is also a member of another organization needs the console acting for the whole environment or a tenant-wide top user.
+- Each session ends through the single-session sign-out, which stores its `user_revoked_session` audit record with the reason. The user gets one "Session ended" notification for the whole action, with the reason, and none when nothing ended.
+- Member access: list it under `users::status` in `project-feature-guards:blocks-iam`, like ending a single session.
+
+### Outbound calls to configured URLs
+
+OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
+
+- When a deployment's own OIDC endpoints are on an internal address (local development, or a host name that resolves privately inside the cluster), list the exact `host:port` in `OidcDiscovery:AllowedInternalHosts`, for example `OidcDiscovery__AllowedInternalHosts__0=localhost:5000`. The list is empty by default. It opens every path on that host and port to discovery and sign-in providers, and it does not apply to back-channel logout.
+- The back-channel logout body's `session_id` is a fingerprint, not the session id: the first 12 hex characters (lowercase) of its SHA-256. A receiver that holds a token's `sid` can compute the same value from it.
+
+### Email-domain SSO routing
+
+A project can send people with a given email domain to a social sign-in (for example, its own Microsoft Entra entry). Nothing changes for a project that has no domains and leaves the switch off. The routing only advises: the signed-in identity always comes from the provider, and password sign-in stays as the login policy allows.
+
+- **Domains on identity providers.** `POST /api/auth/identity-providers` and `PUT /api/auth/identity-providers/{id}` accept an optional `domains: string[]`. The permissions don't change.
+  - Only `social` providers can have domains. A non-empty list on any other type returns 400 `errors["Domains"]`.
+  - Each entry is trimmed, lower-cased, has one trailing dot removed and is converted to punycode.
+  - An entry is valid only as a host name with at least two labels. Each label has 1–63 characters of `a-z`, `0-9` and `-`. The whole name has at most 253 characters, and the last label is not all digits. So `@`, a scheme, a path, a port, a wildcard, `localhost` and IPv4 addresses are refused.
+  - Each invalid entry returns 400 `errors["Domains[i]"]`. Duplicates are collapsed, keeping the first order. More than 50 distinct domains returns 400 `errors["Domains"]`.
+  - On update, an omitted or `null` list keeps the stored domains, `[]` clears them and a list replaces them.
+  - The domains are written after the provider is saved. If that write fails, the response is a 500 and the provider stays saved; sending the same update again repairs it.
+  - Reads (`GET /api/auth/identity-providers` and `GET /api/auth/identity-providers/{id}`) return `domains` on every provider, `[]` when there are none.
+  - Deleting a provider deletes its domains. Activating or deactivating it keeps them.
+  - The domains live in the project collection `IdentityProviderDomains` (one record per provider id). It has no data access schema, and a domains write follows the provider's own edit permission.
+- **Lookup: `POST /api/auth/login-options/by-email`** (anonymous). The project comes from the usual `x-blocks-key` / `tenant_id`, never from the body, and the query string is ignored.
+  - Body: `{ "email"?: string, "domain"?: string, "client_id"?: string, "oidcClientId"?: string }`. Send exactly one of `email` (its domain is the part after the last `@`) or `domain`, and at most one client id.
+  - `client_id` uses the IAM login page's options for that OIDC client. `oidcClientId` uses an app's own form, narrowed by that client. With neither, the embedded options with the tenant policy apply.
+  - It answers 200 `{ "method": "provider", "providers": [ { "provider", "displayName", "icon", "clientId" } ] }` with the allowed entries whose domains contain the domain exactly, in `ssoInfo` order (oldest first). With no match it answers `{ "method": "password", "providers": [] }`.
+  - Every input error returns 400 `{ "error": "invalid_request", "error_description": "Send exactly one of email or domain with a valid domain, and at most one of client_id or oidcClientId." }`. An unknown or inactive client returns 400 `invalid_client`.
+  - It never reads accounts and never returns a domain list. It is not cached and not rate-limited, and it doesn't depend on the email-first switch.
+- **`POST /api/auth/social/initiate`** (anonymous). Body: `{ "clientId": string, "redirectUri": string, "oidcClientId"?: string, "loginHint"?: string, "prompt"?: string }`.
+  - `clientId` and `redirectUri` are required. It runs the same checks and returns the same errors and response as `GET /api/auth/social/initiate` (`{ authorizationUrl, requirePkce }`).
+  - `loginHint` must be a valid email of at most 254 characters. Otherwise it returns 400 `invalid_request` "loginHint must be a valid email address of at most 254 characters.".
+  - `prompt` accepts only `select_account`. Otherwise it returns 400 `invalid_request` "prompt supports only select_account.".
+  - For Google and Microsoft, `&login_hint=<percent-encoded>` and/or `&prompt=select_account` are added to `authorizationUrl`. Other providers accept both but get neither. The GET takes no hint.
+- **Login hints in the OIDC flow.** `POST /api/oidc/login` takes an optional `login_hint` with `provider_client_id`. It is validated as above (400 `invalid_request` "login_hint must be a valid email address of at most 254 characters."), kept in the OIDC context and sent to Google and Microsoft. "Use a different account" clears it.
+  - `GET /api/oidc/authorize` takes an optional `login_hint` and passes it on, unchecked and percent-encoded, only in the login page URL of an unauthenticated request. Error redirects and restart URLs never carry it.
+- **Only registered application addresses.** A `redirect_uri` counts as registered only when it equals one of the client's registered entries exactly (no case, slash, encoding or port normalisation).
+  - `GET /api/oidc/authorize` checks it right after the client, before the login policy. A browser refusal made before the address is verified (invalid request, unknown or inactive client, unregistered address, an unexpected error), and any refusal for a device-flow client, redirects to `/oidc/error?error=…&error_description=…[&tenant_id=…]` with no client or address. Later refusals still return to the login page with the verified address. API callers get the same JSON bodies as before.
+  - `POST /api/oidc/login` runs one client check first in all three branches (password, social start with `provider_client_id`, MFA completion on the cached pair), after only the social `login_hint` check and the MFA field and session checks. It answers 400 `invalid_client` "client_id is required"; 400 `invalid_request` "redirect_uri is required" (a blank address is allowed only for an active device-flow client); 400 `invalid_client` "OIDC client '<client_id>' not found or not configured in the tenant resolved from the request"; and the new 400 `invalid_request` "Invalid redirect_uri" for a non-blank address that is not registered. Nothing else runs on these answers: no user read, captcha, password or code check, attempt count, audit event, cache write or provider call. The client check now comes before "username and password are required".
+  - **`GET /api/idp/return-target?clientId=…&redirectUri=…`** (anonymous, tenant from `X-Blocks-Key`, `Cache-Control: no-store, no-cache, must-revalidate`) always answers 200 `{ "redirectUri": string | null, "applicationOrigin": string | null }`. `redirectUri` is the registered entry equal to the request; `applicationOrigin` is `scheme://host[:port]` built from the first registered http(s) entry with the same scheme, host and port as the requested http(s) address without user-info. Unknown and inactive clients, unregistered addresses, and missing or oversize input (client id over 200 characters, address over 2,048) answer both `null`, the last without a read. The sign-in pages lead back to an application only through this answer; until it arrives they offer IAM's own sign-in.
+  - Account emails (recovery, re-activation, activation) keep the request's `clientId` and `redirect_uri` only when the address is registered for an active client; otherwise they carry the tenant's default client, or no pair when there is none.
+- **The email-first switch.** `GET /api/auth/config` returns `emailFirstSignIn` (`false` if never saved). `POST /api/auth/config` accepts `emailFirstSignIn`, and an omitted or `null` value keeps the stored one.
+  - `GET /api/auth/login-options` adds `signIn.oidc.emailFirst`. It is `true` only when all three hold:
+    - the switch and the project's OIDC switch are both on;
+    - the IAM login page offers more than one way to sign in for that client (password and at least one provider entry, or at least two entries);
+    - at least one of its entries has a domain.
+- **Template page.** The OIDC UI template may carry `pages.emailFirst` with `heading`, `emailLabel`, `continueButton`, `providerChoiceHeading`, `signInAnotherWayLink` and `useDifferentEmailLink` (at most 200 characters each), plus `redirectingMessage` and `noMatchMessage` (at most 500 each).
+  - The page and each field are optional. A field that is sent must not be blank (400 `errors["Pages.EmailFirst.<Field>"]`).
+- **Logging.** IAM's own log lines never hold a typed email or hint in full. The local part is masked (`***@example.com`).
+
 ## Role assignment
 
 After the endpoint permission check, organization callers may assign live roles they already
