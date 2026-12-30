@@ -15,6 +15,7 @@ using Blocks.CaptchaDriver;
 using Blocks.Genesis;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using System.Text;
@@ -42,6 +43,7 @@ namespace Authentication.DomainService.Authentication
         private readonly IIdentityAccessManagementRepository _iamRepository;
         private readonly ILogger<IdpService> _logger;
         private readonly IIdentityProviderSecretResolver _secretResolver;
+        private readonly IConfiguration _configuration;
 
         public IdpService(
             IAuthenticationRepository authenticationRepository,
@@ -53,8 +55,10 @@ namespace Authentication.DomainService.Authentication
             ICaptchaConfigurationRepository captchaConfigurationRepository,
             IIdentityAccessManagementRepository iamRepository,
             ILogger<IdpService> logger,
-            IIdentityProviderSecretResolver secretResolver)
+            IIdentityProviderSecretResolver secretResolver,
+            IConfiguration configuration)
         {
+            _configuration = configuration;
             _secretResolver = secretResolver;
             _authenticationRepository = authenticationRepository;
             _authCodeRepo = authCodeRepo;
@@ -576,7 +580,7 @@ namespace Authentication.DomainService.Authentication
             }
 
             var signupUrl = OidcRedirectUrlBuilder.BuildSignupUrl(
-                OidcRedirectUrlBuilder.ResolvePublicBaseUrl(httpRequest),
+                OidcRedirectUrlBuilder.ResolvePublicBaseUrl(_configuration, httpRequest),
                 tenantId,
                 provider.ClientId,
                 redirectUri,

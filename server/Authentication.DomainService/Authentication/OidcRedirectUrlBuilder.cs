@@ -1,4 +1,6 @@
+using Iam.DomainService.Utilities;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using System.Net.Http.Headers;
 using System.Text;
 
@@ -11,13 +13,18 @@ namespace Authentication.DomainService.Authentication
     public static class OidcRedirectUrlBuilder
     {
         /// <summary>
-        /// Returns the base URL (scheme + host) used when building device-flow
-        /// verification URIs.
+        /// The base URL (scheme + host) of the links users open: the device pages and the sign-up page.
+        /// It is this deployment's configured URL. Behind the ingress the request arrives over http, and
+        /// its Host header is the caller's choice, so the request is used only when no URL is configured.
         /// </summary>
-        public static string ResolvePublicBaseUrl(HttpRequest request)
+        public static string ResolvePublicBaseUrl(IConfiguration configuration, HttpRequest request)
         {
-            return $"{request.Scheme}://{request.Host.Value}";
+            var configuredBaseUrl = IamHelper.GetConfiguredIamBaseUrl(configuration);
+            return string.IsNullOrWhiteSpace(configuredBaseUrl)
+                ? $"{request.Scheme}://{request.Host.Value}"
+                : configuredBaseUrl;
         }
+
         public static string BuildRedirectUri(string baseUri, IDictionary<string, string> parameters)
         {
             var sb = new StringBuilder(baseUri);

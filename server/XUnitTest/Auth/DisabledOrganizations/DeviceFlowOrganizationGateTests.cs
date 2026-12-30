@@ -55,7 +55,8 @@ namespace XUnitTest.Auth.DisabledOrganizations
         // ---------- approval ----------
 
         private DeviceVerificationService Verification() =>
-            new(_repo.Object, _sessionRepo.Object, _authRepo.Object, _resourceRepo.Object, NullLogger<DeviceVerificationService>.Instance);
+            new(_repo.Object, _sessionRepo.Object, _authRepo.Object, _resourceRepo.Object, NullLogger<DeviceVerificationService>.Instance,
+                TestSupport.IamBaseUrlConfiguration.With(null));
 
         private DeviceAuthorizationRequestModel ArrangeApproval(params string[] approverMemberships)
         {

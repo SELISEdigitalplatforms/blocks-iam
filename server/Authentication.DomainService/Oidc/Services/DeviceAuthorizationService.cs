@@ -8,6 +8,7 @@ using Blocks.Genesis;
 using Iam.DomainService.Services;
 using Idp.DomainService.Oidc.Contracts;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
@@ -34,6 +35,7 @@ namespace Authentication.DomainService.Oidc.Services
         private readonly ITenants _tenants;
         private readonly IOptions<DeviceFlowOptions> _options;
         private readonly ILogger<DeviceAuthorizationService> _logger;
+        private readonly IConfiguration _configuration;
 
         public DeviceAuthorizationService(
             IDeviceAuthorizationRepository repository,
@@ -41,7 +43,8 @@ namespace Authentication.DomainService.Oidc.Services
             IAuthenticationRepository authenticationRepository,
             ITenants tenants,
             IOptions<DeviceFlowOptions> options,
-            ILogger<DeviceAuthorizationService> logger)
+            ILogger<DeviceAuthorizationService> logger,
+            IConfiguration configuration)
         {
             _repository = repository;
             _codeGenerator = codeGenerator;
@@ -49,6 +52,7 @@ namespace Authentication.DomainService.Oidc.Services
             _tenants = tenants;
             _options = options;
             _logger = logger;
+            _configuration = configuration;
         }
 
         public async Task<DeviceAuthorizationResponse> RequestAsync(DeviceAuthorizationRequest request, HttpRequest httpRequest, CancellationToken ct = default)
@@ -139,7 +143,7 @@ namespace Authentication.DomainService.Oidc.Services
                 attempt++;
             }
 
-            var apiBase = OidcRedirectUrlBuilder.ResolvePublicBaseUrl(httpRequest); 
+            var apiBase = OidcRedirectUrlBuilder.ResolvePublicBaseUrl(_configuration, httpRequest);
             var verificationUri = OidcRedirectUrlBuilder.BuildVerificationUri(apiBase, null, blocksContext.TenantId);
             var verificationUriComplete = OidcRedirectUrlBuilder.BuildVerificationUriComplete(apiBase, userCode, blocksContext.TenantId);
 

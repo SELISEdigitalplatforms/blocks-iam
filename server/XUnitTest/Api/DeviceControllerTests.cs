@@ -33,7 +33,8 @@ namespace XUnitTest.ApiTests
                 _sessionRepo.Object,
                 _authRepo.Object,
                 _resourceRepo.Object,
-                NullLogger<DeviceVerificationService>.Instance);
+                NullLogger<DeviceVerificationService>.Instance,
+                TestSupport.IamBaseUrlConfiguration.With(null));
 
             var controller = new DeviceController(verification);
             controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };

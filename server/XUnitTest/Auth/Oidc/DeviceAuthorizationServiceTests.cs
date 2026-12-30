@@ -48,7 +48,8 @@ namespace XUnitTest.Auth.Oidc
             Mock<IDeviceAuthorizationRepository> repo,
             Mock<IAuthenticationRepository> authRepo,
             OidcClientRegistration? client = null,
-            Tenant? tenant = null)
+            Tenant? tenant = null,
+            string? iamBaseUrl = null)
         {
             var tenants = new Mock<Blocks.Genesis.ITenants>();
             tenants.Setup(t => t.GetTenantByID(It.IsAny<string>())).Returns(tenant ?? BuildTenant("tenant-1"));
@@ -61,7 +62,8 @@ namespace XUnitTest.Auth.Oidc
                 authRepo.Object,
                 tenants.Object,
                 Options.Create(new DeviceFlowOptions()),
-                NullLogger<DeviceAuthorizationService>.Instance);
+                NullLogger<DeviceAuthorizationService>.Instance,
+                TestSupport.IamBaseUrlConfiguration.With(iamBaseUrl));
         }
 
         private static Tenant BuildTenant(string id)
@@ -111,7 +113,8 @@ namespace XUnitTest.Auth.Oidc
                 authRepo.Object,
                 tenants.Object,
                 Options.Create(new DeviceFlowOptions()),
-                NullLogger<DeviceAuthorizationService>.Instance);
+                NullLogger<DeviceAuthorizationService>.Instance,
+                TestSupport.IamBaseUrlConfiguration.With(null));
 
             var act = async () => await service.RequestAsync(new DeviceAuthorizationRequest { ClientId = "cli" }, new DefaultHttpContext().Request);
             await act.Should().ThrowAsync<DeviceAuthorizationException>().Where(e => e.Error == "invalid_tenant");
@@ -151,6 +154,26 @@ namespace XUnitTest.Auth.Oidc
 
             var act = async () => await service.RequestAsync(new DeviceAuthorizationRequest { ClientId = "c1", Scope = "forbidden other" }, new DefaultHttpContext().Request);
             await act.Should().ThrowAsync<DeviceAuthorizationException>().Where(e => e.Error == "invalid_scope");
+        }
+
+        [Theory]
+        [InlineData("https://iam.example.com", "http", "iam.example.com", "https://iam.example.com")] // behind the ingress
+        [InlineData("https://iam.example.com/", "https", "attacker.example", "https://iam.example.com")] // forged Host
+        [InlineData(null, "http", "localhost:5000", "http://localhost:5000")] // local development
+        public async Task RequestAsync_VerificationLinks_UseTheConfiguredAddress_ElseTheRequests(
+            string? configured, string scheme, string host, string expectedBase)
+        {
+            SetContext("t1");
+            var client = new OidcClientRegistration { ClientId = "c1", IsDeviceFlowClient = true, IsActive = true, AllowedScopes = new List<string> { "openid" } };
+            var service = CreateService(new Mock<IDeviceAuthorizationRepository>(), new Mock<IAuthenticationRepository>(), client, iamBaseUrl: configured);
+            var context = new DefaultHttpContext();
+            context.Request.Scheme = scheme;
+            context.Request.Host = new HostString(host);
+
+            var response = await service.RequestAsync(new DeviceAuthorizationRequest { ClientId = "c1", Scope = "openid" }, context.Request);
+
+            response.VerificationUri.Should().Be($"{expectedBase}/device/t1");
+            response.VerificationUriComplete.Should().Be($"{expectedBase}/device/t1?user_code={response.UserCode}");
         }
 
         [Fact]
