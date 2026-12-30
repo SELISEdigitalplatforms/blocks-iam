@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using MongoDB.Driver;
 using Blocks.Genesis;
 using Iam.DomainService.Services;
@@ -59,7 +60,7 @@ namespace Authentication.DomainService.Oidc.Repositories
 
             var collection = GetDatabase().GetCollection<RefreshTokenModel>("IdpRefreshTokens");
             await _dataAccess.InsertOneAsync(collection, IamSchemas.RefreshTokenModel, token, "RefreshTokenRepository.CreateAsync");
-            _logger.LogInformation("Refresh token created for user {UserId}, client {ClientId}, session {SessionFingerprint}", token.UserId, token.ClientId, SecretLogMask.Fingerprint(token.SessionId));
+            _logger.LogInformation("Refresh token created for user {UserId}, client {ClientId}, session {SessionFingerprint}", LogText.Clean(token.UserId), LogText.Clean(token.ClientId), SecretLogMask.Fingerprint(token.SessionId));
             return token.TokenId;
         }
 

@@ -87,7 +87,7 @@ namespace Blocks.Api.Controllers
                     return BadRequest(new { error = result.Error, error_description = result.ErrorDescription });
                 }
 
-                _logger.LogInformation($"Token revoked successfully, hint: {token_type_hint}");
+                _logger.LogInformation("Token revoked successfully, hint: {TokenTypeHint}", LogText.Clean(token_type_hint));
 
                 var userId = User.FindFirst("sub")?.Value ?? string.Empty;
                 await PublishTimelineAsync(
@@ -143,7 +143,7 @@ namespace Blocks.Api.Controllers
 
                 var result = await _revocationService.IntrospectTokenAsync(token, token_type_hint ?? string.Empty, authenticatedClientId);
 
-                _logger.LogInformation($"Token introspection: active={result.Active}, client={authenticatedClientId}");
+                _logger.LogInformation("Token introspection: active={Active}, client={ClientId}", result.Active, LogText.Clean(authenticatedClientId));
 
                 var actorId = User.FindFirst("sub")?.Value ?? authenticatedClientId;
                 await PublishTimelineAsync(

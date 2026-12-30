@@ -1,3 +1,4 @@
+using Iam.DomainService.Utilities;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Blocks.Genesis;
@@ -69,7 +70,7 @@ return 0";
             }
             await Task.WhenAll(set, expire);
 
-            _logger.LogInformation("Authorization code created for user {UserId}, client {ClientId}", code.UserId, code.ClientId);
+            _logger.LogInformation("Authorization code created for user {UserId}, client {ClientId}", LogText.Clean(code.UserId), LogText.Clean(code.ClientId));
             return code.Code;
         }
 

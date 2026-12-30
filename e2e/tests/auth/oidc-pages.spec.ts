@@ -203,7 +203,7 @@ test.describe("OIDC MFA check", () => {
 
       // The page uses window.location.href (full-page redirect), so the URL
       // bar of the test browser reflects the redirect.
-      await page.waitForURL(/example\.com/, { timeout: 15_000 });
+      await page.waitForURL(/^https:\/\/example\.com\/cb/, { timeout: 15_000 });
 
       await page.unroute("**/api/oidc/login").catch(() => {});
     });

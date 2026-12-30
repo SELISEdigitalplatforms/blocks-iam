@@ -126,11 +126,11 @@ namespace Authentication.DomainService.Oidc.Services
                 {
                     if (!string.IsNullOrWhiteSpace(await _cacheClient.GetStringValueAsync(UsedStateKey(state))))
                     {
-                        _logger.LogInformation("OIDC social state {State} was already used", state);
+                        _logger.LogInformation("OIDC social state {State} was already used", LogText.Clean(state));
                         return new OidcCallbackResult { IsSuccess = false, ErrorCode = "state_already_used", ErrorMessage = "This sign-in was already completed" };
                     }
 
-                    _logger.LogWarning("Invalid OIDC state: {State}", state);
+                    _logger.LogWarning("Invalid OIDC state: {State}", LogText.Clean(state));
                     return new OidcCallbackResult { IsSuccess = false, ErrorCode = "invalid_state", ErrorMessage = "Invalid or expired OIDC state" };
                 }
 
@@ -169,7 +169,7 @@ namespace Authentication.DomainService.Oidc.Services
 
             if (context == null)
             {
-                _logger.LogWarning("Provider returned {Error} for state {State}, with no recoverable OIDC context", errorCode, state);
+                _logger.LogWarning("Provider returned {Error} for state {State}, with no recoverable OIDC context", LogText.Clean(errorCode), LogText.Clean(state));
             }
 
             return new OidcCallbackResult

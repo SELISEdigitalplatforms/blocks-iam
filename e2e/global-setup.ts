@@ -21,7 +21,9 @@ export default function globalSetup() {
   if (!baseURL) return; // playwright.config.ts already throws when unset
 
   const indexHtml = path.resolve(__dirname, "../server/Api/wwwroot/index.html");
-  if (!fs.existsSync(indexHtml)) {
+  // One descriptor for the read and the write, so the file cannot be swapped in between.
+  const fd = openIfExists(indexHtml);
+  if (fd === undefined) {
     const isLocalTarget = /localhost|127\.0\.0\.1|:5000|:5001/.test(baseURL);
     if (isLocalTarget) {
       console.warn(
@@ -32,14 +34,29 @@ export default function globalSetup() {
     return;
   }
 
-  const original = fs.readFileSync(indexHtml, "utf8");
-  const patched = original.replace(/(BLOCKS_IAM_BASE_URL:\s*")([^"]*)(")/g, `$1${baseURL}$3`);
+  try {
+    const original = fs.readFileSync(fd, "utf8");
+    const patched = original.replace(/(BLOCKS_IAM_BASE_URL:\s*")([^"]*)(")/g, `$1${baseURL}$3`);
 
-  if (patched === original) {
-    console.log(`[e2e] BLOCKS_IAM_BASE_URL already "${baseURL}" — no patch needed.`);
-    return;
+    if (patched === original) {
+      console.log(`[e2e] BLOCKS_IAM_BASE_URL already "${baseURL}" — no patch needed.`);
+      return;
+    }
+
+    fs.ftruncateSync(fd, 0);
+    fs.writeSync(fd, patched, 0, "utf8");
+    console.log(`[e2e] Patched BLOCKS_IAM_BASE_URL -> "${baseURL}" in served index.html.`);
+  } finally {
+    fs.closeSync(fd);
   }
+}
 
-  fs.writeFileSync(indexHtml, patched);
-  console.log(`[e2e] Patched BLOCKS_IAM_BASE_URL -> "${baseURL}" in served index.html.`);
+/** Opens a file for reading and writing, or returns undefined when it does not exist. */
+function openIfExists(file: string): number | undefined {
+  try {
+    return fs.openSync(file, "r+");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }

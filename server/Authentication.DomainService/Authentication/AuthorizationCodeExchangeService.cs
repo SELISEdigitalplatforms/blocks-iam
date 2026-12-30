@@ -124,7 +124,7 @@ namespace Authentication.DomainService.Authentication
 
             if (string.IsNullOrWhiteSpace(exchangeResult.AccessToken))
             {
-                _logger.LogError("Access token generation failed for client {ClientId}", clientId);
+                _logger.LogError("Access token generation failed for client {ClientId}", LogText.Clean(clientId));
                 return new BadRequestObjectResult(new { error = "server_error", error_description = "Failed to generate access token" });
             }
 
@@ -143,7 +143,7 @@ namespace Authentication.DomainService.Authentication
 
                 if (!cookiesSet)
                 {
-                    _logger.LogWarning("Failed to set authentication cookies for client {ClientId}, domain {TokenDomain}. Falling back to token response body.", clientId, tokenDomain);
+                    _logger.LogWarning("Failed to set authentication cookies for client {ClientId}, domain {TokenDomain}. Falling back to token response body.", LogText.Clean(clientId), LogText.Clean(tokenDomain));
                     return TokenBody(exchangeResult, new
                     {
                         access_token = exchangeResult.AccessToken,
@@ -168,7 +168,7 @@ namespace Authentication.DomainService.Authentication
 
             if (useTokensCookie && !exchangeResult.CanSetCookies)
             {
-                _logger.LogWarning("Cannot set cookies for client {ClientId}: domain resolution failed. Returning tokens in response body.", clientId);
+                _logger.LogWarning("Cannot set cookies for client {ClientId}: domain resolution failed. Returning tokens in response body.", LogText.Clean(clientId));
             }
 
             return TokenBody(exchangeResult, new
@@ -303,7 +303,7 @@ namespace Authentication.DomainService.Authentication
             };
             if (!await _authCodeRepo.RecordMintAsync(authCode, mint))
             {
-                _logger.LogWarning("Authorization code reuse refused for client {ClientId}", clientId);
+                _logger.LogWarning("Authorization code reuse refused for client {ClientId}", LogText.Clean(clientId));
                 await _cacheClient.RemoveKeyAsync(refreshTokenModel.TokenId);
                 await RevokeMintAsync(mint);
                 return OidcExchangeResult.FromError(InvalidCode());
@@ -314,7 +314,7 @@ namespace Authentication.DomainService.Authentication
             // Do NOT call _refreshTokenRepo.CreateAsync here — it would (a) duplicate by TokenId ([BsonId])
             // and (b) fail the tightened RefreshTokenRepository.CreateAsync validation when fields are empty.
 
-            _logger.LogInformation("Tokens issued for user {UserId}, client {ClientId}", authCode.UserId, clientId);
+            _logger.LogInformation("Tokens issued for user {UserId}, client {ClientId}", LogText.Clean(authCode.UserId), LogText.Clean(clientId));
 
             var (domain, cookieDomain, isResolved) = DomainResolver.ResolveDomain(tenant, request);
             var refreshExpiry = refreshTokenModel.AbsoluteExpiry == default
@@ -436,7 +436,7 @@ namespace Authentication.DomainService.Authentication
                 && !string.IsNullOrWhiteSpace(authCode.TenantId)
                 && !string.Equals(authCode.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Tenant mismatch for code exchange. Presented tenant: {TenantId}, code tenant: {CodeTenantId}", tenantId, authCode.TenantId);
+                _logger.LogWarning("Tenant mismatch for code exchange. Presented tenant: {TenantId}, code tenant: {CodeTenantId}", LogText.Clean(tenantId), LogText.Clean(authCode.TenantId));
                 return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "Tenant mismatch" }));
             }
 
@@ -456,7 +456,7 @@ namespace Authentication.DomainService.Authentication
             var client = await _authenticationRepository.GetOidcClientRegistrationAsync(clientId);
             if (client == null || !client.IsActive)
             {
-                _logger.LogWarning("Unknown or inactive client refused for code exchange: {ClientId}", clientId);
+                _logger.LogWarning("Unknown or inactive client refused for code exchange: {ClientId}", LogText.Clean(clientId));
                 return (ClientAuthenticationFailed(), null);
             }
 
@@ -474,7 +474,7 @@ namespace Authentication.DomainService.Authentication
                         })
                         { StatusCode = StatusCodes.Status503ServiceUnavailable }), null);
                     case OidcClientSecretCheck.DoesNotMatch:
-                        _logger.LogWarning("Client authentication failed for code exchange, client {ClientId}", clientId);
+                        _logger.LogWarning("Client authentication failed for code exchange, client {ClientId}", LogText.Clean(clientId));
                         return (ClientAuthenticationFailed(), null);
                 }
             }
@@ -517,7 +517,7 @@ namespace Authentication.DomainService.Authentication
             // verifier must not skip the check (RFC 7636 4.6, RFC 9700 2.1.1).
             if (!string.IsNullOrWhiteSpace(authCode.CodeChallenge) && string.IsNullOrWhiteSpace(codeVerifier))
             {
-                _logger.LogWarning("PKCE code_verifier missing for client {ClientId}", clientId);
+                _logger.LogWarning("PKCE code_verifier missing for client {ClientId}", LogText.Clean(clientId));
                 return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "PKCE code_verifier is required" }));
             }
 
@@ -526,7 +526,7 @@ namespace Authentication.DomainService.Authentication
                 var pkceValid = await _pkceService.ValidateVerifierAsync(authCode.CodeChallenge, codeVerifier, authCode.CodeChallengeMethod);
                 if (!pkceValid)
                 {
-                    _logger.LogWarning("PKCE validation failed for client {ClientId}", clientId);
+                    _logger.LogWarning("PKCE validation failed for client {ClientId}", LogText.Clean(clientId));
                     return OidcExchangeResult.FromError(new BadRequestObjectResult(new { error = "invalid_grant", error_description = "PKCE code_verifier is invalid" }));
                 }
             }
@@ -563,7 +563,7 @@ namespace Authentication.DomainService.Authentication
                 return null;
             }
 
-            _logger.LogWarning("Authorization code reuse refused for client {ClientId}", clientId);
+            _logger.LogWarning("Authorization code reuse refused for client {ClientId}", LogText.Clean(clientId));
             if (consumed == AuthorizationCodeConsumeResult.Reused)
             {
                 // Only the tokens minted from this code; other sessions of the user stay.
