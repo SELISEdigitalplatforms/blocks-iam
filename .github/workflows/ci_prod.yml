@@ -178,7 +178,7 @@ jobs:
     # if: github.event_name == 'pull_request' && needs.initialization.outputs.run_sonarqube == 'true'
     if: needs.initialization.outputs.run_sonarqube == 'true'
     needs: [ initialization ]
-    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sonarqube-dotnet.yml@a9c7946993ffc683744ade542039bcf90242d52c # main
+    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sonarqube-dotnet.yml@9dbe26e702384bbf099620345df72fb5071e5b4d # main
     with:
       SOLUTION_NAME: ${{ needs.initialization.outputs.solution_name }}
       SONARQUBE_HOST: ${{ needs.initialization.outputs.sonarqube_host }}
@@ -213,7 +213,7 @@ jobs:
       id-token: write
     if: needs.initialization.outputs.run_sca_scan == 'true'
     needs: [ initialization ]
-    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sca-scan-dotnet.yml@a9c7946993ffc683744ade542039bcf90242d52c # main
+    uses: SELISEdigitalplatforms/blocks-inventory/.github/workflows/sca-scan-dotnet.yml@9dbe26e702384bbf099620345df72fb5071e5b4d # main
     with:
       # Project Configuration
       PROJECT_NAME: ${{ needs.initialization.outputs.project_name }}
