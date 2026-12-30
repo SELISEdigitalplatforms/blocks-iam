@@ -74,12 +74,11 @@ namespace Authentication.DomainService.Authentication
                 { StatusCode = statusCode };
             }
 
-            return new OkObjectResult(new 
+            return new OkObjectResult(new ClientCredentialsTokenResponse
             {
                 AccessToken = result.AccessToken,
-                TokenType = "Bearer",
                 ExpiresIn = result.ExpiresIn,
-                ExpiresUtc= result.ExpiresUtc
+                ExpiresUtc = result.ExpiresUtc
             });
         }
 
