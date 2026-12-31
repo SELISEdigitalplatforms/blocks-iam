@@ -7,6 +7,8 @@
 	  <PackageReference Include="FluentValidation" />
 	  <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
 	  <PackageReference Include="MongoDB.Driver" />
+	  <!-- Billing in-process (Billing/BillingGuardClient.cs): registered by the Api and Worker only when Billing:Enabled is true. -->
+	  <PackageReference Include="SeliseBlocks.BillingDriver.OS" />
   </ItemGroup>
 
   <ItemGroup>

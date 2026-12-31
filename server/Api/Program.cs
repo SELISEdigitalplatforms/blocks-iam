@@ -1,6 +1,7 @@
 using Api.Middleware;
 using Api.Security;
 using Iam.DomainService.Utilities;
+using Iam.DomainService.Billing;
 using Authentication.DomainService.Utilities;
 using Blocks.Genesis;
 using Microsoft.AspNetCore.Http.Features;
@@ -62,10 +63,18 @@ ApplyFrontendRuntimeSettings(builder.Configuration, wwwrootPath);
 
 services.RegisterAllServices();
 
+// Billing in-process (SeliseBlocks.BillingDriver.OS), after Genesis: billing decides plan-limited operations (iam.identity-provider.create)
+// on the root tenant's database, when Billing:Enabled is true. Without that setting nothing of billing is registered and
+// every billing check proceeds.
+services.AddIamBilling(builder.Configuration);
+
 // Built before the host so an invalid ForwardedHeaders:KnownNetworks entry fails startup.
 var forwardedHeadersOptions = Blocks.Api.ForwardedHeadersSetup.BuildOptions(builder.Configuration);
 
 var app = builder.Build();
+
+// Billing's start-up; a failure is logged and IAM still serves (billing checks then fail open).
+await app.Services.StartIamBillingAsync();
 
 // Forwarded headers run before every other middleware so that each later reader of
 // Connection.RemoteIpAddress (sessions, refresh tokens, audits) sees the client address
