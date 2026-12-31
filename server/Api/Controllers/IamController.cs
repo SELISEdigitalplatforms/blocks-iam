@@ -276,7 +276,7 @@ namespace Api.Controllers
             return await _userManagementQueryService.GetAccountAsync();
         }
 
-        [HttpPost("me", Name = "iam.my-account.update")]
+        [HttpPost("me", Name = "iam.account.update")]
         [Authorize]
         [RootConsoleApi]
         public async Task<IActionResult> UpdateMyAccount([FromBody] UpdateMyAccountRequest command)
@@ -286,7 +286,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users/access", Name = "iam.user-access.update")]
+        [HttpPost("users/access", Name = "iam.user.update-access")]
         [ProtectedEndPoint(UserPermissions.ManageUserRoles)]
         public async Task<IActionResult> UpdateUserAccessControl(UpdateUserAccessControlRequest command)
         {
@@ -314,7 +314,7 @@ namespace Api.Controllers
         /// Queue a bulk role delta. 202 rather than 200: the status code is the only place the
         /// contract can say the change has not happened yet.
         /// </summary>
-        [HttpPost("users/roles/bulk", Name = "iam.user-roles.change")]
+        [HttpPost("users/roles/bulk", Name = "iam.user.change-roles")]
         [ProtectedEndPoint(UserPermissions.ManageUserRoles)]
         public async Task<IActionResult> SubmitBulkRoleChange(BulkRoleChangeRequest command)
         {
@@ -327,7 +327,7 @@ namespace Api.Controllers
             return result.Errors is { Count: > 0 } ? BadRequest(result) : Accepted(result);
         }
 
-        [HttpPost("users/revoke-access", Name = "iam.user-access.revoke")]
+        [HttpPost("users/revoke-access", Name = "iam.user.revoke-access")]
         [ProtectedEndPoint(UserPermissions.RevokeUserAccess)]
         public async Task<IActionResult> RevokeUserAccessControl(RevokeUserAccessControlRequest command)
         {
