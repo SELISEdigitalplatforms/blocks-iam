@@ -81,7 +81,7 @@ public sealed class ApiVerificationMfaHttpTests : IAsyncDisposable
             o.DefaultChallengeScheme = "Test";
             o.DefaultForbidScheme = "Test";
         });
-        builder.Services.AddScoped(_ => _kit.Create());
+        builder.Services.AddScoped<IApiVerificationMfa>(_ => _kit.Create());
         // Only ASP.NET Core's own handler: [Authorize] needs a signed-in caller. Genesis' permission handlers need its
         // stores and are not what these endpoints use (no permission).
         builder.Services.RemoveAll<IAuthorizationHandler>();

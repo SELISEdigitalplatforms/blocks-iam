@@ -8,7 +8,8 @@ namespace Api.Controllers;
 /// <summary>
 /// The MFA part of the shared captcha and MFA check, for services other than blocks-iam (the HTTP version in Genesis
 /// calls these). Both act only for the user of the token. A decided result is always 200; every other status means
-/// "unavailable" to the caller. No route name: these endpoints are never protected by the check themselves.
+/// "unavailable" to the caller. The MFA service is blocks-iam's own (see <c>ApiVerificationSetup</c>), the same
+/// instance the check uses in process. No route name: these endpoints are never protected by the check themselves.
 /// </summary>
 [ApiController]
 [Route("mfa/api-verification")]
@@ -16,10 +17,10 @@ public sealed class ApiVerificationMfaController : ControllerBase
 {
     private const string Unavailable = "verification_unavailable";
 
-    private readonly ApiVerificationMfaService _mfa;
+    private readonly IApiVerificationMfa _mfa;
     private readonly ILogger<ApiVerificationMfaController> _logger;
 
-    public ApiVerificationMfaController(ApiVerificationMfaService mfa, ILogger<ApiVerificationMfaController> logger)
+    public ApiVerificationMfaController(IApiVerificationMfa mfa, ILogger<ApiVerificationMfaController> logger)
     {
         _mfa = mfa;
         _logger = logger;

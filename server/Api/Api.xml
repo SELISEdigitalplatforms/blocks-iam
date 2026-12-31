@@ -8,7 +8,8 @@
             <summary>
             The MFA part of the shared captcha and MFA check, for services other than blocks-iam (the HTTP version in Genesis
             calls these). Both act only for the user of the token. A decided result is always 200; every other status means
-            "unavailable" to the caller. No route name: these endpoints are never protected by the check themselves.
+            "unavailable" to the caller. The MFA service is blocks-iam's own (see <c>ApiVerificationSetup</c>), the same
+            instance the check uses in process. No route name: these endpoints are never protected by the check themselves.
             </summary>
         </member>
         <member name="M:Api.Controllers.ApiVerificationMfaController.GetStatus(System.Threading.CancellationToken)">
