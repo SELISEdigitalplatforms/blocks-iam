@@ -51,7 +51,7 @@ namespace Api.Controllers
 
         #region Resource
 
-        [HttpPost("permissions/create")]
+        [HttpPost("permissions/create", Name = "iam.permission.create")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-permissions")]
         public async Task<IActionResult> CreatePermission([FromBody] CreatePermissionRequest command)
         {
@@ -59,7 +59,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("permissions/{id}")]
+        [HttpPost("permissions/{id}", Name = "iam.permission.update")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-permissions")]
         public async Task<IActionResult> UpdatePermission([FromRoute] string id, [FromBody] UpdatePermissionRequest command)
         {
@@ -68,7 +68,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpDelete("permissions/{id}")]
+        [HttpDelete("permissions/{id}", Name = "iam.permission.archive")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-permissions")]
         public async Task<IActionResult> ArchivePermission([FromRoute] string id, [FromQuery] bool confirmRevokeFromUsers = false)
         {
@@ -84,7 +84,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("roles/update")]
+        [HttpPost("roles/update", Name = "iam.role.update")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-roles")]
         public async Task<IActionResult> UpdateRole([FromBody] UpdateRoleRequest command)
         {
@@ -92,7 +92,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpDelete("roles/{id}")]
+        [HttpDelete("roles/{id}", Name = "iam.role.archive")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-roles")]
         public async Task<IActionResult> ArchiveRole([FromRoute] string id, [FromQuery] bool confirmRevokeFromUsers = false)
         {
@@ -220,7 +220,7 @@ namespace Api.Controllers
 
         #region User
 
-        [HttpPost("users/create")]
+        [HttpPost("users/create", Name = "iam.user.create")]
         [ProtectedEndPoint(UserPermissions.CreateUsers)]
         public async Task<IActionResult> CreateUser([FromBody] CreateUserRequest command)
         {
@@ -228,7 +228,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users/{id}")]
+        [HttpPost("users/{id}", Name = "iam.user.update")]
         [ProtectedEndPoint(UserPermissions.UpdateUserProfiles)]
         public async Task<IActionResult> UpdateUser([FromRoute] string id, [FromBody] UpdateUserRequest command)
         {
@@ -237,7 +237,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users/deactivate")]
+        [HttpPost("users/deactivate", Name = "iam.user.deactivate")]
         [ProtectedEndPoint(UserPermissions.DeactivateUsers)]
         public async Task<IActionResult> DeactivateUser([FromBody] DeactivateUserRequest request)
         {
@@ -245,7 +245,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users/activate")]
+        [HttpPost("users/activate", Name = "iam.user.activate")]
         [ProtectedEndPoint(UserPermissions.ActivateUsers)]
         public async Task<IActionResult> ActivateUser([FromBody] ActivateUserByAdminRequest request)
         {
@@ -253,7 +253,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users")]
+        [HttpPost("users", Name = "iam.user.list")]
         [ProtectedEndPoint("blocks-iam::iam::users")]
         public async Task<GetUsersResponse> GetUsers([FromBody] GetUsersRequest query)
         {
@@ -276,7 +276,7 @@ namespace Api.Controllers
             return await _userManagementQueryService.GetAccountAsync();
         }
 
-        [HttpPost("me")]
+        [HttpPost("me", Name = "iam.account.update")]
         [Authorize]
         [RootConsoleApi]
         public async Task<IActionResult> UpdateMyAccount([FromBody] UpdateMyAccountRequest command)
@@ -286,7 +286,7 @@ namespace Api.Controllers
             return MutationResult(result, result.IsSuccess, result.Errors);
         }
 
-        [HttpPost("users/access")]
+        [HttpPost("users/access", Name = "iam.user.update-access")]
         [ProtectedEndPoint(UserPermissions.ManageUserRoles)]
         public async Task<IActionResult> UpdateUserAccessControl(UpdateUserAccessControlRequest command)
         {
@@ -314,7 +314,7 @@ namespace Api.Controllers
         /// Queue a bulk role delta. 202 rather than 200: the status code is the only place the
         /// contract can say the change has not happened yet.
         /// </summary>
-        [HttpPost("users/roles/bulk")]
+        [HttpPost("users/roles/bulk", Name = "iam.user.change-roles")]
         [ProtectedEndPoint(UserPermissions.ManageUserRoles)]
         public async Task<IActionResult> SubmitBulkRoleChange(BulkRoleChangeRequest command)
         {
@@ -327,7 +327,7 @@ namespace Api.Controllers
             return result.Errors is { Count: > 0 } ? BadRequest(result) : Accepted(result);
         }
 
-        [HttpPost("users/revoke-access")]
+        [HttpPost("users/revoke-access", Name = "iam.user.revoke-access")]
         [ProtectedEndPoint(UserPermissions.RevokeUserAccess)]
         public async Task<IActionResult> RevokeUserAccessControl(RevokeUserAccessControlRequest command)
         {
@@ -430,7 +430,7 @@ namespace Api.Controllers
         /// written to; the organization is still created.
         /// </para>
         /// </remarks>
-        [HttpPost("organizations/create")]
+        [HttpPost("organizations/create", Name = "iam.organization.create")]
         [ProtectedEndPoint("blocks-iam::iam::create-organizations")]
         public async Task<ActionResult<BaseMutationResponse>> CreateOrganization([FromBody] CreateOrganizationRequest request)
         {
@@ -444,7 +444,7 @@ namespace Api.Controllers
             return GrantExistenceErrors.IsUnknownGrant(result.Errors) ? BadRequest(result) : result;
         }
 
-        [HttpPost("organizations/{id}")]
+        [HttpPost("organizations/{id}", Name = "iam.organization.update")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-organizations")]
         public async Task<ActionResult<BaseResponse>> UpdateOrganization([FromRoute] string id, [FromBody] SaveOrganizationRequest request)
         {

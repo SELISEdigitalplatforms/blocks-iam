@@ -25,7 +25,7 @@ namespace Api.Controllers
         /// Create or update up to 100 users. 202 with the job id: the users are written by the worker,
         /// and the result is read from <c>batch/jobs/{jobId}</c>.
         /// </summary>
-        [HttpPost("batch/users")]
+        [HttpPost("batch/users", Name = "iam.user.import")]
         [ProtectedEndPoint(UserPermissions.ImportUsers)]
         public async Task<IActionResult> SubmitUsers([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] BatchUsersRequest? request)
         {

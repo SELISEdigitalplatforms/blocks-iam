@@ -4,6 +4,22 @@
         <name>Api</name>
     </assembly>
     <members>
+        <member name="T:Api.Controllers.ApiVerificationMfaController">
+            <summary>
+            The MFA part of the shared captcha and MFA check, for services other than blocks-iam (the HTTP version in Genesis
+            calls these). Both act only for the user of the token. A decided result is always 200; every other status means
+            "unavailable" to the caller. The MFA service is blocks-iam's own (see <c>ApiVerificationSetup</c>), the same
+            instance the check uses in process. No route name: these endpoints are never protected by the check themselves.
+            </summary>
+        </member>
+        <member name="M:Api.Controllers.ApiVerificationMfaController.GetStatus(System.Threading.CancellationToken)">
+            <summary>Whether the user of the token has a usable MFA method: <c>{ "usable": true | false }</c>.</summary>
+        </member>
+        <member name="M:Api.Controllers.ApiVerificationMfaController.Verify(Authentication.DomainService.ApiVerification.ApiVerificationMfaVerifyRequest,System.Threading.CancellationToken)">
+            <summary>
+            Checks the code of the user's own challenge: <c>{ "result": "valid" | "invalid" | "setup_required" | "locked" }</c>.
+            </summary>
+        </member>
         <member name="T:Api.Controllers.AuthenticationController">
             <summary>
             Authentication and Authorization Controller
@@ -181,7 +197,7 @@
             claims only (sub, profile and email claims); Blocks-specific data stays on GET auth/me.
             </summary>
         </member>
-        <member name="M:Api.Controllers.AuthenticationController.CreateIdentityProvider(Authentication.DomainService.Shared.RequestModel.SaveIdentityProviderRequest)">
+        <member name="M:Api.Controllers.AuthenticationController.CreateIdentityProvider(Authentication.DomainService.Shared.RequestModel.SaveIdentityProviderRequest,Iam.DomainService.Billing.IIamBillingGuard)">
             <summary>
             Create identity provider configuration
             Registers new OAuth 2.0 / OIDC provider for tenant
@@ -626,6 +642,14 @@
             <see cref="M:Api.Middleware.SecurityHeadersMiddleware.Apply(Microsoft.AspNetCore.Http.HttpContext,System.String)"/> leaves Cache-Control to the auth handlers).
             </summary>
         </member>
+        <member name="T:Api.Security.ApiVerificationSetup">
+            <summary>
+            Switches the shared captcha and MFA check of Genesis on for the API host (not the Worker). Genesis adds the
+            middleware to the pipeline; this class only registers what blocks-iam brings: the captcha secret from Blocks
+            Secrets, its own MFA service in place of the HTTP version (so blocks-iam never calls itself), and the rule counter
+            of <c>POST mfa/config</c>.
+            </summary>
+        </member>
         <member name="T:Api.Security.ContentSecurityPolicy">
             <summary>
             Builds the SPA's Content-Security-Policy from configuration.
@@ -825,6 +849,12 @@
         </member>
         <member name="M:Api.Security.StyleNonce.MayServeShell(System.String)">
             <summary>True for "/index.html" and extension-less paths outside /api (SPA routes).</summary>
+        </member>
+        <member name="T:Api.Security.SwaggerOperationIdSetup">
+            <summary>
+            Keeps the Swagger document as it was before the API names of the shared check: without this, every route name
+            would become an <c>operationId</c> and change generated clients.
+            </summary>
         </member>
         <member name="M:Blocks.Api.Controllers.AuthorizationController.OidcLogin(Authentication.DomainService.Authentication.OidcLoginRequest)">
             <summary>
