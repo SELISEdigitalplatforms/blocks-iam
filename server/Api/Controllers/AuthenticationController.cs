@@ -136,8 +136,8 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// challenge to this browser with an HttpOnly cookie. The answer is the same for every email: 200 with
     /// challengeId, expiresInSeconds (300) and resendAfterSeconds (60). Off until the project turns on
     /// isEmailOtpSignUpEnabled (iam/signup-settings) or allowEmailOtp (iam/login-policy).
-    /// Errors: 400 invalid_request or captcha, 403 login_method_not_allowed, 429 otp_rate_limited (Retry-After),
-    /// 503 otp_unavailable.
+    /// Errors (status codes and limits: README, "Email code (OTP) sign-up and sign-in"): invalid_request, captcha,
+    /// login_method_not_allowed, otp_rate_limited, otp_unavailable.
     /// </summary>
     [HttpPost("otp/start")]
     [AllowAnonymous]
@@ -152,7 +152,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// <summary>
     /// Email code step 1 again: a new code under the same challenge id, 60 s after the last send, from the browser
     /// that started it. The expiry and the wrong-code count do not reset. Errors as start, plus
-    /// 400 otp_challenge_invalid, 403 otp_browser_mismatch and 429 otp_resend_too_soon (Retry-After).
+    /// otp_challenge_invalid, otp_browser_mismatch and otp_resend_too_soon.
     /// </summary>
     [HttpPost("otp/resend")]
     [AllowAnonymous]
