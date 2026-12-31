@@ -63,6 +63,11 @@ ApplyFrontendRuntimeSettings(builder.Configuration, wwwrootPath);
 
 services.RegisterAllServices();
 
+// The shared captcha and MFA check of Genesis for named APIs, in this host only (Genesis adds its middleware), and a
+// Swagger document that stays without operation IDs although the protected APIs now have route names.
+ApiVerificationSetup.Configure(services);
+SwaggerOperationIdSetup.Configure(services);
+
 // Billing in-process (SeliseBlocks.BillingDriver.OS), after Genesis: billing decides plan-limited operations (iam.identity-provider.create)
 // on the root tenant's database, when Billing:Enabled is true. Without that setting nothing of billing is registered and
 // every billing check proceeds.

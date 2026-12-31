@@ -212,7 +212,7 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     /// Update password for authenticated user
     /// Requires current password for security validation
     /// </summary>
-    [HttpPost("change-password")]
+    [HttpPost("change-password", Name = "iam.account.change-password")]
     [ProtectedEndPoint("blocks-iam::auth::change-password")]
     [RootConsoleApi]
     public async Task<IActionResult> UpdatePassword([FromBody] ChangePasswordRequest request)

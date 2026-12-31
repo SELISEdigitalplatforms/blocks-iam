@@ -79,9 +79,13 @@ public class MfaController : ControllerBase
 
     [HttpPost("config")]
     [ProtectedEndPoint("blocks-iam::iam::mutate-mfa-configs")]
-    public async Task<IActionResult> UpdateMfaConfig([FromBody] UpdateMfaPolicyRequest request, CancellationToken ct)
+    public async Task<IActionResult> UpdateMfaConfig(
+        [FromBody] UpdateMfaPolicyRequest request,
+        CancellationToken ct,
+        [FromServices] Authentication.DomainService.ApiVerification.IApiVerificationMfaRuleCounter? apiVerificationRules = null)
     {
         var current = await _mfaConfigurationService.GetAsync() ?? new Configuration { UserMfaType = new List<UserMfaType>() };
+        var wasUsable = IsMfaUsableForEnvironment(current);
 
         // Any organization: the policy applies to every user of the project.
         var unknownRoles = await _grantExistence.CheckIfWiredAsync(
@@ -103,10 +107,26 @@ public class MfaController : ControllerBase
         if (request.BackupCodesCount.HasValue) current.BackupCodesCount = request.BackupCodesCount.Value;
         if (request.MfaTemplate != null) current.MfaTemplate = request.MfaTemplate;
 
+        // Rules of the shared check that require MFA need a usable method: refuse only the change from usable to not
+        // usable, and count the rules only then.
+        if (wasUsable && !IsMfaUsableForEnvironment(current) && apiVerificationRules != null)
+        {
+            var rules = await apiVerificationRules.CountMfaRulesAsync(ct);
+            if (rules > 0)
+            {
+                return Conflict(new { error = "mfa_required_by_api_rules", count = rules });
+            }
+        }
+
         await _mfaConfigurationService.SaveAsync(current);
 
         await AuditPolicyAsync("mfa_policy_updated", request);
         return Ok(current);
+
+        // Usable for the environment: MFA is on and allows email or authenticator codes.
+        static bool IsMfaUsableForEnvironment(Configuration configuration) =>
+            configuration.EnableMfa
+            && configuration.UserMfaType?.Exists(t => t is UserMfaType.Email or UserMfaType.TOTP) == true;
     }
 
     // Self-service: a user enrolls their own TOTP. Own-identity is enforced by operating

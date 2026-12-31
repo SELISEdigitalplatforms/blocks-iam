@@ -15,7 +15,7 @@ public class SignupLinksController : ControllerBase
         _generationService = generationService;
     }
 
-    [HttpPost("signup-links")]
+    [HttpPost("signup-links", Name = "iam.signup-link.create")]
     [ProtectedEndPoint("blocks-iam::iam::manage-signup-links")]
     public async Task<IActionResult> Generate([FromBody] GenerateSignupLinkRequest request)
     {
@@ -41,7 +41,7 @@ public class SignupLinksController : ControllerBase
         return Ok(response);
     }
 
-    [HttpPost("signup-links/{linkId}/revoke")]
+    [HttpPost("signup-links/{linkId}/revoke", Name = "iam.signup-link.revoke")]
     [ProtectedEndPoint("blocks-iam::iam::manage-signup-links")]
     public async Task<IActionResult> Revoke([FromRoute] string linkId)
     {
@@ -61,7 +61,7 @@ public class SignupLinksController : ControllerBase
         return Ok(result);
     }
 
-    [HttpPost("signup-links/revoke-by-configuration")]
+    [HttpPost("signup-links/revoke-by-configuration", Name = "iam.signup-link.revoke-by-configuration")]
     [ProtectedEndPoint("blocks-iam::iam::manage-signup-links")]
     public async Task<IActionResult> RevokeByConfiguration([FromBody] RevokeSignupLinksByConfigurationRequest request)
     {

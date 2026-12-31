@@ -137,6 +137,15 @@ Genesis's member access check narrows a console user's environment session to th
 - **Token lifetimes must be in order**: access <= refresh (idle) <= maximum refresh, and remember-me refresh >= access. `POST /api/auth/config` checks the values that would be stored, and only when the request changes one of them. `POST /api/oidc-clients` checks a client's own `tokenLifetimes`, with the project value for an empty field. Both answer 400 with both numbers in the message.
 - **Scopes of an identity provider.** A provider created without a discovery URL, and every Google and Microsoft one, is stored with `openid profile email` followed by the other scopes that were sent. One with a discovery URL keeps the scopes as sent. On update, an empty scope keeps the stored one.
 
+### Shared captcha and MFA check
+
+A project can require captcha, MFA or both on selected IAM APIs. The check itself is in Genesis (`AddApiVerification` in `Api/Security/ApiVerificationSetup.cs`, API host only); the rules are saved in blocks-os and read from the environment's `ApiVerificationRules`. Without a rule every API answers as before.
+
+- **Named APIs.** Only an action with a route name can be protected, for example `[HttpPost("users/create", Name = "iam.user.create")]`. The 23 names are listed in `XUnitTest/Api/ApiNameTests.cs`; adding, renaming or moving one means changing that list on purpose. Names must stay unique without regard to case, and never go on sign-in, MFA setup or an API that already checks captcha or MFA. The Swagger document does not change: `SwaggerOperationIdSetup` keeps it without `operationId` (`SwaggerNamesTests`).
+- **MFA for other services.** `GET /api/mfa/api-verification/status` answers `{ "usable": true | false }` and `POST /api/mfa/api-verification/verify` with `{ "mfaId": "...", "code": "..." }` answers `{ "result": "valid" | "invalid" | "setup_required" | "locked" }`. Both act only for the user of the token, answer 401 without a user, 503 `{ "error": "verification_unavailable" }` when a read fails, and carry `Cache-Control: no-store`. The challenge is the one from `POST /api/mfa/generate`; codes, used authenticator time steps and the failed-attempt lockout are shared with sign-in. Inside IAM the same service runs in process, with no HTTP call. Member access: both paths need `["open"]` in `project-feature-guards:blocks-iam`.
+- **Captcha secret.** Read from Blocks Secrets for the current environment on every call (`ApiVerificationCaptchaSecret`); a missing secret refuses the call as unavailable.
+- **MFA still needed.** `POST /api/mfa/config` answers `409 { "error": "mfa_required_by_api_rules", "count": n }` and saves nothing when the save would leave the environment without MFA enabled for email or authenticator codes while `n` rules (of any service) require MFA.
+
 ### Outbound calls to configured URLs
 
 OIDC discovery (`wellKnownUrl`, `externalDiscoveryEndpoint`), sign-in providers (`tokenUrl`, `userInfoUrl`) and back-channel logout call URLs that a tenant user configured. All connect only to public addresses and do not follow redirects; loopback, private, link-local and cloud metadata addresses are refused when the connection is made.
@@ -248,6 +257,8 @@ Identity sourcing is non-negotiable: the **tenant** comes from `BlocksContext` (
 **user and organization come from the Redis record only** — never from anything the caller supplies.
 Roles and permissions are re-resolved live at mint time, so a permission revoked after the grant was
 written is absent from the token.
+
+Tokens from this exchange (user and impersonated grants) carry the signed boolean claim `blocks_background: true`, which the shared captcha and MFA check uses for its "Background work" option; no other token has it, and nothing the caller sends can add it.
 
 Deployment: keep this endpoint on the **internal listener, not public ingress**, and verify **NTP** on
 all IAM nodes — the ±60s signature window makes clock drift a hard auth failure.
