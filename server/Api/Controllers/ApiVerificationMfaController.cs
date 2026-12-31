@@ -62,8 +62,9 @@ public sealed class ApiVerificationMfaController : ControllerBase
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !HttpContext.RequestAborted.IsCancellationRequested)
         {
-            // The exception type only: a message may carry details of the store that failed.
+            // The service never puts a code, challenge ID or secret into an exception.
             _logger.LogWarning(
+                ex,
                 "API verification MFA {Step} unavailable in environment {TenantId} for user {UserId}: {Failure}",
                 step, context.TenantId, context.UserId, ex.GetType().Name);
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = Unavailable });

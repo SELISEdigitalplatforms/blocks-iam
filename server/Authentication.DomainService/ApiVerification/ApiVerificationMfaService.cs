@@ -104,7 +104,7 @@ public sealed class ApiVerificationMfaService : IApiVerificationMfa
         }
 
         // 4. This user's own open challenge of the current method, read without using it up. Not counted otherwise.
-        var stored = await _cacheClient.GetStringValueAsync(mfaId!).ConfigureAwait(false);
+        var stored = await _cacheClient.GetStringValueAsync(mfaId).ConfigureAwait(false);
         var expectedCode = method.Type == UserMfaType.Email ? EmailChallengeCode(stored, caller.UserId) : null;
         var isOwnChallenge = method.Type == UserMfaType.Email
             ? expectedCode != null
@@ -118,8 +118,8 @@ public sealed class ApiVerificationMfaService : IApiVerificationMfa
         var configuration = await _authenticationRepository.GetAuthenticationConfigurationAsync().ConfigureAwait(false)
             ?? new IdentityConfiguration();
         var attempt = await _attemptGate.CheckAsync(caller.UserId, configuration, () => method.Type == UserMfaType.Email
-            ? UseEmailCodeAsync(mfaId!, expectedCode!, code!)
-            : UseTotpCodeAsync(caller.UserId, mfaId!, method.TotpSecretReference!, code!, cancellationToken)).ConfigureAwait(false);
+            ? UseEmailCodeAsync(mfaId, expectedCode!, code)
+            : UseTotpCodeAsync(caller.UserId, mfaId, method.TotpSecretReference!, code, cancellationToken)).ConfigureAwait(false);
 
         // 6. The attempt that reached the limit is answered as locked, like every later one.
         if (attempt.Result == GuardedAttemptResult.Locked || attempt.LockedNow != null)

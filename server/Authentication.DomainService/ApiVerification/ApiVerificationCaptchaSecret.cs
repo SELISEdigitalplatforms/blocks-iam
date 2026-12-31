@@ -55,8 +55,9 @@ public sealed class ApiVerificationCaptchaSecret : IApiVerificationCaptchaSecret
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The exception type only: the secret service's messages are not ours to log.
+            // The secret service's exceptions name the secret ID and the failure, never the value.
             _logger.LogWarning(
+                ex,
                 "API verification captcha secret {SecretId} in environment {TenantId} cannot be read: {Failure}",
                 secretId, tenantId, ex.GetType().Name);
             return null;
