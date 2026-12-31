@@ -667,7 +667,7 @@ namespace Authentication.DomainService.Authentication
                 // anything to offer. Provider details stay in ssoInfo (the place that was asked about).
                 SignIn = new
                 {
-                    Embedded = new { byPlace.Embedded.Password, byPlace.Embedded.Social },
+                    Embedded = new { byPlace.Embedded.Password, byPlace.Embedded.Social, EmailOtp = byPlace.EmbeddedEmailOtp },
                     Oidc = new { byPlace.Oidc.Password, byPlace.Oidc.Social, EmailFirst = await IsEmailFirstAsync(byPlace.Oidc) }
                 }
             });

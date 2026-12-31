@@ -78,6 +78,19 @@ namespace Iam.DomainService.Utilities
         }
 
         /// <summary>
+        /// Binds an email code (OTP) challenge to the browser that asked for it: the challenge id travels in the
+        /// request body, the matching secret only in this HttpOnly cookie.
+        /// </summary>
+        public const string EmailOtpCookieName = "blocks-email-otp";
+
+        public static string BuildEmailOtpCookieKey(string? tenantId)
+        {
+            return string.IsNullOrWhiteSpace(tenantId)
+                ? EmailOtpCookieName
+                : $"{EmailOtpCookieName}-{tenantId}";
+        }
+
+        /// <summary>
         /// Binds a paused account link ("This email already has an account") to the browser that started it, the same
         /// way <see cref="SsoSignupCookieName"/> binds a paused sign-up.
         /// </summary>

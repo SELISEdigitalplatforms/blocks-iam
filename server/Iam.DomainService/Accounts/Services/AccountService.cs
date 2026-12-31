@@ -1620,6 +1620,10 @@ namespace Iam.DomainService.Accounts
             settings.IsSSoSignUpEnabled = request.IsSSoSignUpEnabled;
             settings.DefaultPermissionsForNewUserOnSignUp = request.DefaultPermissionsForNewUserOnSignUp;
             settings.DefaultRolesForNewUserOnSignUp = request.DefaultRolesForNewUserOnSignUp;
+            if (request.IsEmailOtpSignUpEnabled.HasValue)
+            {
+                settings.IsEmailOtpSignUpEnabled = request.IsEmailOtpSignUpEnabled.Value;
+            }
             settings.LastUpdatedBy = BlocksContext.GetContext()?.UserId;
             settings.LastUpdatedDate = DateTime.UtcNow;
 
@@ -1638,6 +1642,7 @@ namespace Iam.DomainService.Accounts
                     { "isSignUpEnable", false },
                     { "isEmailPasswordSignUpEnabled", false },
                     { "isSSoSignUpEnabled", false },
+                    { "isEmailOtpSignUpEnabled", false },
                     { "defaultRolesForNewUser", new List<string>() },
                     { "defaultPermissionsForNewUser", new List<string>() }
                 };
@@ -1648,6 +1653,8 @@ namespace Iam.DomainService.Accounts
                 { "isSignUpEnable", tenantConfiguration.IsEmailPasswordSignUpEnabled || tenantConfiguration.IsSSoSignUpEnabled },
                 { "isEmailPasswordSignUpEnabled", tenantConfiguration.IsEmailPasswordSignUpEnabled },
                 { "isSSoSignUpEnabled", tenantConfiguration.IsSSoSignUpEnabled },
+                // Not part of isSignUpEnable: that one drives the hosted sign-up page, which offers no email code.
+                { "isEmailOtpSignUpEnabled", tenantConfiguration.IsEmailOtpSignUpEnabled },
                 { "defaultRolesForNewUser", tenantConfiguration.DefaultRolesForNewUserOnSignUp },
                 { "defaultPermissionsForNewUser", tenantConfiguration.DefaultPermissionsForNewUserOnSignUp }
             };

@@ -1887,6 +1887,63 @@ namespace XUnitTest.IamTests.Accounts.Services
             ((bool)result["isSSoSignUpEnabled"]).Should().BeFalse();
         }
 
+        // ---------- #822 email code (OTP) sign-up switch ----------
+
+        [Fact]
+        public async Task EmailOtp_H1_NeverSaved_ReadsFalse_OnBothReads()
+        {
+            var service = CreateService();
+            _repositoryMock.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(TestDataBuilder.CreateTenantConfiguration());
+
+            var result = await service.GetSignUpSettingAsync();
+
+            ((bool)result["isEmailOtpSignUpEnabled"]).Should().BeFalse();
+
+            _repositoryMock.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync((IamTenantConfiguration?)null);
+            ((bool)(await service.GetSignUpSettingAsync())["isEmailOtpSignUpEnabled"]).Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task EmailOtp_OnDoesNotChangeIsSignUpEnable_WhichKeepsItsPasswordOrSsoMeaning()
+        {
+            var service = CreateService();
+            var configuration = TestDataBuilder.CreateTenantConfiguration(isEmailPasswordSignUpEnabled: false, isSsoSignUpEnabled: false);
+            configuration.IsEmailOtpSignUpEnabled = true;
+            _repositoryMock.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(configuration);
+
+            var result = await service.GetSignUpSettingAsync();
+
+            ((bool)result["isEmailOtpSignUpEnabled"]).Should().BeTrue();
+            ((bool)result["isSignUpEnable"]).Should().BeFalse();
+        }
+
+        [Theory]
+        [InlineData(null, true, true)]
+        [InlineData(null, false, false)]
+        [InlineData(true, false, true)]
+        [InlineData(false, true, false)]
+        public async Task EmailOtp_H2_C16_Save_SetsTheSwitchOnlyWhenSent(bool? sent, bool stored, bool expected)
+        {
+            var service = CreateService();
+            var configuration = TestDataBuilder.CreateTenantConfiguration();
+            configuration.IsEmailOtpSignUpEnabled = stored;
+            _repositoryMock.Setup(r => r.GetTenantConfigurationAsync()).ReturnsAsync(configuration);
+            IamTenantConfiguration? saved = null;
+            _repositoryMock.Setup(r => r.SaveSignUpSettingAsync(It.IsAny<IamTenantConfiguration>()))
+                .Callback<Blocks.Genesis.Entities.Iam.TenantConfiguration>(c => saved = (IamTenantConfiguration)c)
+                .Returns(Task.CompletedTask);
+
+            var result = await service.SaveSignUpSettingAsync(new SaveSignUpSettingRequest
+            {
+                IsEmailPasswordSignUpEnabled = true,
+                IsEmailOtpSignUpEnabled = sent
+            });
+
+            result.IsSuccess.Should().BeTrue();
+            saved!.IsEmailOtpSignUpEnabled.Should().Be(expected);
+            saved.IsEmailPasswordSignUpEnabled.Should().BeTrue();
+        }
+
         #endregion
 
         #region UnlockAccount

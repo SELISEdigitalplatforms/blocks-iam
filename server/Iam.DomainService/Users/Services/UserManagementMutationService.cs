@@ -365,6 +365,23 @@ namespace Iam.DomainService.Users
                 user.MfaEnabled);
         }
 
+        public async Task PublishSelfSignupCreatedAsync(User user, string method)
+        {
+            ArgumentNullException.ThrowIfNull(user);
+
+            // Explicit organization, as on the SSO path: BlocksContext carries none on an anonymous sign-up.
+            var organizationId = user.OrganizationIds?.FirstOrDefault();
+            await PublishActionAsync(IamActionNames.UserCreated, new
+            {
+                userId = user.ItemId,
+                roles = organizationId == null ? [] : AccessGrantRules.GrantsIn(user.Roles, organizationId).ToList(),
+                permissions = organizationId == null ? [] : AccessGrantRules.GrantsIn(user.Permissions, organizationId).ToList(),
+                creationType = user.UserCreationType.ToString(),
+                mfaEnabled = user.MfaEnabled
+            }, organizationId);
+            await PublishUserSignedUpAsync(user, method);
+        }
+
         /// <summary>
         /// Anonymous signup has no organization in <c>BlocksContext</c>, so the organization the user joined is
         /// passed explicitly. The payload holds ids and flags only: no email, name, phone or secret.

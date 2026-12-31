@@ -13,6 +13,13 @@ namespace Authentication.DomainService.OAuth
         /// its refresh record say how the session was actually established.
         /// </summary>
         public const string SignupLink = "signup_link";
+
+        /// <summary>
+        /// Internal label for a sign-in proven by an emailed code (<c>POST auth/otp/verify</c>). Never accepted by
+        /// the public token endpoint and never listed in <c>allowedGrantTypes</c>. Not MFA-exempt: a user with a second
+        /// factor still has to give it.
+        /// </summary>
+        public const string EmailOtp = "email_otp";
         public const string AuthCode = "authorization_code";
         public const string BiometricAuthorization = "biometric_authorization";
         public const string ClientCredential = "client_credentials";

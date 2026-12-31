@@ -43,6 +43,19 @@ namespace Iam.DomainService.Shared.Entities
         /// Only exposed on the admin email-rules read.
         /// </summary>
         public TenantEmailRules? EmailRules { get; set; }
+
+        /// <summary>
+        /// Whether a new user may create an account with a code mailed to their email (<c>POST auth/otp/*</c>). Off by
+        /// default: a document written before this field existed reads as false, so no migration is needed.
+        /// </summary>
+        public bool IsEmailOtpSignUpEnabled { get; set; }
+
+        /// <summary>
+        /// Whether an existing user may sign in with a code mailed to their email, from the app's own form. Off by
+        /// default, like <see cref="IsEmailOtpSignUpEnabled"/>. Saved through <c>POST iam/login-policy</c> as
+        /// <c>allowEmailOtp</c>.
+        /// </summary>
+        public bool IsEmailOtpSignInEnabled { get; set; }
     }
 
     /// <summary>
