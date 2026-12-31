@@ -112,7 +112,7 @@ namespace XUnitTest.IamTests.Accounts
                 Active = false,
                 IsVerified = false,
                 Status = UserLifecycleStatus.PendingVerification,
-                Password = "typed-at-signup-hash",
+                Password = Guid.NewGuid().ToString("n"),
                 OrganizationIds = ["org-1"],
                 Roles = new() { { "org-1", ["member"] } },
                 Permissions = new() { { "org-1", ["notes::read"] } }

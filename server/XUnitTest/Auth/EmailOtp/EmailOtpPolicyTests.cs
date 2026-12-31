@@ -14,7 +14,8 @@ public sealed class EmailOtpPolicyTests : IDisposable
 {
     private readonly Mock<IIdentityAccessManagementRepository> _repo = new();
     private readonly Mock<ITenants> _tenants = new();
-    private Tenant? _tenant = Tenant("salt", isRoot: false);
+    private static readonly string Salt = Guid.NewGuid().ToString("n");
+    private Tenant? _tenant = Tenant(Salt, isRoot: false);
 
     public EmailOtpPolicyTests()
     {
@@ -76,7 +77,7 @@ public sealed class EmailOtpPolicyTests : IDisposable
 
         gate.Refusal.Should().BeNull();
         gate.Tenant!.TenantId.Should().Be("T1");
-        gate.Tenant.TenantSalt.Should().Be("salt");
+        gate.Tenant.TenantSalt.Should().Be(Salt);
         gate.Tenant.SignUpOn.Should().Be(signUp);
         gate.Tenant.SignInOn.Should().Be(signIn);
         gate.Tenant.Tenant.Should().BeSameAs(_tenant);
@@ -109,7 +110,7 @@ public sealed class EmailOtpPolicyTests : IDisposable
     [Fact]
     public async Task C11_D10_RootTenant_IsLoginMethodNotAllowed_WithoutReadingTheConfiguration()
     {
-        _tenant = Tenant("salt", isRoot: true);
+        _tenant = Tenant(Salt, isRoot: true);
         Configure(true, true);
 
         ShouldBeRefused(await OpenAsync(), 403, "login_method_not_allowed");

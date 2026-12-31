@@ -30,13 +30,15 @@ public sealed class EmailOtpSecretsTests
     [Fact]
     public void CodeHmac_IsKeyedWithTheSalt_AndBoundToTheChallenge()
     {
-        var hmac = EmailOtpSecrets.CodeHmac("salt-1", "c1", "123456");
+        var key = Guid.NewGuid().ToString("n");
+        var other = Guid.NewGuid().ToString("n");
+        var hmac = EmailOtpSecrets.CodeHmac(key, "c1", "123456");
 
         hmac.Should().HaveLength(64).And.NotContain("123456");
-        EmailOtpSecrets.CodeHmac("salt-1", "c1", "123456").Should().Be(hmac);
-        EmailOtpSecrets.CodeHmac("salt-2", "c1", "123456").Should().NotBe(hmac);
-        EmailOtpSecrets.CodeHmac("salt-1", "c2", "123456").Should().NotBe(hmac);
-        EmailOtpSecrets.CodeHmac("salt-1", "c1", "123457").Should().NotBe(hmac);
+        EmailOtpSecrets.CodeHmac(key, "c1", "123456").Should().Be(hmac);
+        EmailOtpSecrets.CodeHmac(other, "c1", "123456").Should().NotBe(hmac);
+        EmailOtpSecrets.CodeHmac(key, "c2", "123456").Should().NotBe(hmac);
+        EmailOtpSecrets.CodeHmac(key, "c1", "123457").Should().NotBe(hmac);
     }
 
     [Fact]

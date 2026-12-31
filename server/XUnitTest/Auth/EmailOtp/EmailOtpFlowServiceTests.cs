@@ -23,7 +23,7 @@ namespace XUnitTest.Auth.EmailOtp;
 /// </summary>
 public sealed class EmailOtpFlowServiceTests : IDisposable
 {
-    private const string Salt = "tenant-salt-1";
+    private static readonly string Salt = Guid.NewGuid().ToString("n");
     private const string Email = "new@example.com";
 
     private readonly RealRedis _redis = new();

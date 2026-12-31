@@ -94,7 +94,7 @@ public sealed class EmailOtpVerifyTimingTests : IDisposable
 
         var configuration = new IamTenantConfiguration { IsEmailOtpSignUpEnabled = true, DefaultRolesForNewUserOnSignUp = ["member"] };
         var policy = new Mock<IEmailOtpPolicy>();
-        policy.Setup(p => p.OpenAsync()).ReturnsAsync(new EmailOtpGate(new EmailOtpTenant { TenantId = tenant, TenantSalt = "salt", Configuration = configuration }, null));
+        policy.Setup(p => p.OpenAsync()).ReturnsAsync(new EmailOtpGate(new EmailOtpTenant { TenantId = tenant, TenantSalt = Guid.NewGuid().ToString("n"), Configuration = configuration }, null));
         var captcha = new Mock<ICaptchaEvaluator>();
         captcha.Setup(c => c.GetEnforcedConfigurationAsync()).ReturnsAsync((CaptchaConfiguration?)null);
         var codes = new List<string>();

@@ -11,7 +11,7 @@ namespace XUnitTest.Auth.EmailOtp;
 /// </summary>
 public sealed class EmailOtpChallengeStoreRedisTests : IDisposable
 {
-    private const string Salt = "tenant-salt";
+    private static readonly string Salt = Guid.NewGuid().ToString("n");
     private readonly RealRedis _redis = new();
 
     public void Dispose() => _redis.Dispose();

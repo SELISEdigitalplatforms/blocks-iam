@@ -22,6 +22,7 @@ namespace XUnitTest.Auth.EmailOtp;
 public sealed class EmailOtpSignInTests : IDisposable
 {
     private const string Email = "new@example.com";
+    private static readonly string StoredHash = Guid.NewGuid().ToString("n");
 
     private readonly RealRedis _redis = new();
     private readonly Mock<IEmailOtpAccountService> _accounts = new();
@@ -56,13 +57,13 @@ public sealed class EmailOtpSignInTests : IDisposable
     private static EmailOtpTenant Tenant(bool signUp, bool signIn, string tenantId = "T1") => new()
     {
         TenantId = tenantId,
-        TenantSalt = "salt",
+        TenantSalt = Guid.NewGuid().ToString("n"),
         Configuration = new IamTenantConfiguration { IsEmailOtpSignUpEnabled = signUp, IsEmailOtpSignInEnabled = signIn }
     };
 
     private static User Active(string id = "u1") => new()
     {
-        ItemId = id, Email = Email, Active = true, IsVerified = true, Status = UserLifecycleStatus.Active, Password = "hash", Language = "en-GB"
+        ItemId = id, Email = Email, Active = true, IsVerified = true, Status = UserLifecycleStatus.Active, Password = StoredHash, Language = "en-GB"
     };
 
     private static User Pending() => new()
@@ -93,7 +94,7 @@ public sealed class EmailOtpSignInTests : IDisposable
 
         status.Should().Be(200);
         value.Should().Be("tokens:u1");
-        user.Password.Should().Be("hash");
+        user.Password.Should().Be(StoredHash);
         _accounts.Verify(a => a.ActivatePendingAsync(It.IsAny<User>()), Times.Never);
         _accounts.Verify(a => a.CreateVerifiedUserAsync(It.IsAny<string>(), It.IsAny<TenantConfiguration>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
     }

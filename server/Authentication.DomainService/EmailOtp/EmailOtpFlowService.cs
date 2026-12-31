@@ -75,44 +75,26 @@ namespace Authentication.DomainService.EmailOtp
 
         private IEmailOtpChallengeStore Challenges => _infrastructure.Challenges;
 
-        public async Task<IActionResult> StartAsync(StartEmailOtpRequest? request, HttpContext httpContext)
-        {
-            ArgumentNullException.ThrowIfNull(httpContext);
-            try
-            {
-                return await StartCoreAsync(request, httpContext);
-            }
-            catch (EmailOtpUnavailableException ex)
-            {
-                _logger.LogWarning(ex, "Email code start refused: Redis is unavailable");
-                return EmailOtpResults.Unavailable();
-            }
-        }
+        public Task<IActionResult> StartAsync(StartEmailOtpRequest? request, HttpContext httpContext) =>
+            GuardAsync("start", httpContext, () => StartCoreAsync(request, httpContext));
 
-        public async Task<IActionResult> ResendAsync(ResendEmailOtpRequest? request, HttpContext httpContext)
-        {
-            ArgumentNullException.ThrowIfNull(httpContext);
-            try
-            {
-                return await ResendCoreAsync(request, httpContext);
-            }
-            catch (EmailOtpUnavailableException ex)
-            {
-                _logger.LogWarning(ex, "Email code resend refused: Redis is unavailable");
-                return EmailOtpResults.Unavailable();
-            }
-        }
+        public Task<IActionResult> ResendAsync(ResendEmailOtpRequest? request, HttpContext httpContext) =>
+            GuardAsync("resend", httpContext, () => ResendCoreAsync(request, httpContext));
 
-        public async Task<IActionResult> VerifyAsync(VerifyEmailOtpRequest? request, HttpContext httpContext)
+        public Task<IActionResult> VerifyAsync(VerifyEmailOtpRequest? request, HttpContext httpContext) =>
+            GuardAsync("verify", httpContext, () => VerifyCoreAsync(request, httpContext));
+
+        /// <summary>Redis did not answer: no code, user or token is issued, and the step answers 503.</summary>
+        private async Task<IActionResult> GuardAsync(string step, HttpContext httpContext, Func<Task<IActionResult>> run)
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             try
             {
-                return await VerifyCoreAsync(request, httpContext);
+                return await run();
             }
             catch (EmailOtpUnavailableException ex)
             {
-                _logger.LogWarning(ex, "Email code verification refused: Redis is unavailable");
+                _logger.LogWarning(ex, "Email code {Step} refused: Redis is unavailable", step);
                 return EmailOtpResults.Unavailable();
             }
         }
