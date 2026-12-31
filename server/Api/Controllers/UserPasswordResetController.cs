@@ -22,7 +22,7 @@ public class UserPasswordResetController : ControllerBase
         _adminPasswordResetService = adminPasswordResetService;
     }
 
-    [HttpPost("users/reset-password")]
+    [HttpPost("users/reset-password", Name = "iam.user.reset-password")]
     [ProtectedEndPoint(ResetUserPasswordPermission)]
     public async Task<IActionResult> SendResetMail([FromBody] AdminPasswordResetRequest request)
     {

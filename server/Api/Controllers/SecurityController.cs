@@ -102,7 +102,7 @@ namespace Api.Controllers
             return Ok(details);
         }
 
-        [HttpPost("sessions/{sessionId}/revoke")]
+        [HttpPost("sessions/{sessionId}/revoke", Name = "iam.session.revoke")]
         [ProtectedEndPoint("blocks-iam::iam::mutate-security-audit")]
         [RootConsoleApi]
         public async Task<IActionResult> RevokeSession(

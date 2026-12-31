@@ -247,6 +247,13 @@ namespace Authentication.DomainService.OAuth
                 }
             }
 
+            // The background mark of the shared captcha and MFA check: only a token from the token exchange (both user
+            // cases), decided by the grant type the server set. Absent, not false, on every other token.
+            if (string.Equals(tokenRequest.GrantType, GrantTypes.TokenExchange, StringComparison.Ordinal))
+            {
+                claimsIdentity.AddClaim(new Claim(BlocksContext.BACKGROUND_CLAIM, "true", ClaimValueTypes.Boolean));
+            }
+
             if (tokenRequest.IsImpersonation)
             {
                 claimsIdentity.AddClaim(new Claim(BlocksContext.IMPERSONATED_CLAIM, "true", ClaimValueTypes.Boolean));

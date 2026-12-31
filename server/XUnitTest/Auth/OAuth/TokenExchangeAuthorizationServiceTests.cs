@@ -1123,5 +1123,74 @@ namespace XUnitTest.Auth.OAuth
             claims["tenant_id"].Should().ContainSingle().Which.Should().Be(TenantId);
         }
 
+
+        // ------------------------------------------------------------------ 31. background mark (#819 §6.2)
+
+        private static JwtSecurityToken ReadToken(string accessToken) => new JwtSecurityTokenHandler().ReadJwtToken(accessToken);
+
+        [Fact] // H2
+        public async Task UserGrant_ShouldCarryTheBackgroundMark_AsASignedBoolean()
+        {
+            var result = await Create().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().BeNullOrWhiteSpace();
+            var marks = ReadToken(result.AccessToken!).Claims.Where(c => c.Type == BlocksContext.BACKGROUND_CLAIM).ToList();
+            marks.Should().ContainSingle();
+            marks[0].Value.Should().Be("true");
+            marks[0].ValueType.Should().Be(ClaimValueTypes.Boolean);
+
+            // The payload holds the JSON boolean, not the text "true".
+            ReadToken(result.AccessToken!).Payload[BlocksContext.BACKGROUND_CLAIM].Should().Be(true);
+        }
+
+        [Fact] // H2, C1: nothing else in the token changes
+        public async Task UserGrant_ShouldKeepEveryOtherClaim()
+        {
+            var result = await Create().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            var claims = ClaimsOf(result.AccessToken!);
+            claims.Keys.Except([BlocksContext.BACKGROUND_CLAIM, "nbf", "exp", "iat", "iss", "aud"])
+                .Should().BeEquivalentTo(
+                    BlocksContext.SUBJECT_CLAIM, BlocksContext.USER_ID_CLAIM,
+                    BlocksContext.ORGANIZATION_ID_CLAIM, "token_version", "security_stamp", BlocksContext.ROLES_CLAIM,
+                    BlocksContext.PERMISSION_CLAIM, BlocksContext.TENANT_ID_CLAIM);
+            result.RefreshToken.Should().BeNull();
+        }
+
+        [Fact] // H3
+        public async Task ImpersonatedGrant_ShouldCarryTheBackgroundMark_NextToTheUnchangedImpersonationClaims()
+        {
+            StoreImpersonatedGrant();
+            RootTenantExists();
+            SessionIs();
+
+            var result = await Create().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.Error.Should().BeNullOrWhiteSpace();
+            var claims = ClaimsOf(result.AccessToken!);
+            claims[BlocksContext.BACKGROUND_CLAIM].Should().ContainSingle().Which.Should().Be("true");
+            claims[BlocksContext.IMPERSONATED_CLAIM].Should().ContainSingle().Which.Should().Be("true");
+            claims[BlocksContext.ORIGINAL_TENANT_ID_CLAIM].Should().ContainSingle().Which.Should().Be(RootTenantId);
+            claims[BlocksContext.IMPERSONATION_SESSION_ID_CLAIM].Should().ContainSingle().Which.Should().Be(SessionId);
+        }
+
+        [Fact] // C1: a client grant has no user and is issued by the client issuer, never with the mark
+        public async Task ClientGrant_ShouldNotUseTheUserTokenPath_SoItGetsNoMark()
+        {
+            StoreClientGrant();
+            StoreClient();
+            _clientAccessTokenIssuer
+                .Setup(i => i.IssueForClientAsync(It.IsAny<IdentityConfiguration>(), It.IsAny<ClientCredential>()))
+                .ReturnsAsync(new Authentication.DomainService.OAuth.ResponseModel.TokenResponse
+                {
+                    AccessToken = "client-token", TokenType = "Bearer", ExpiresIn = 300, StatusCode = 200
+                });
+
+            var result = await Create().AuthenticateAsync(Request(), new IdentityConfiguration());
+
+            result.AccessToken.Should().Be("client-token");
+            _jwtAccessTokenProvider.Verify(p => p.GetJwtAccessToken(
+                It.IsAny<IdentityConfiguration>(), It.IsAny<Tenant>(), It.IsAny<User>(), It.IsAny<TokenRequest>(), It.IsAny<StateInfo?>()), Times.Never);
+        }
 }
 }
