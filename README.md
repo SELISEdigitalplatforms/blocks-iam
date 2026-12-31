@@ -123,9 +123,9 @@ Genesis's member access check narrows a console user's environment session to th
 
 `POST /api/security/users/{userId}/sessions/revoke` with `{ "reason": "..." }` (3 to 500 characters after trimming) ends every session of another user of the environment. It answers `{ "revokedSessions": n, "failedSessions": m }`; a session that was already gone counts in neither.
 
-- Permission `blocks-iam::iam::revoke-user-sessions`. Only an environment session (the console inside an environment) may call it, never for its own user (use `POST /api/auth/logout-all`), and only for a user it may manage. A user who is also a member of another organization needs the console acting for the whole environment or a tenant-wide top user.
+- Permission `blocks-iam::iam::mutate-security-audit`, the same as ending a single session. Only an environment session (the console inside an environment) may call it, never for its own user (use `POST /api/auth/logout-all`), and only for a user it may manage. A user who is also a member of another organization needs the console acting for the whole environment or a tenant-wide top user.
 - Each session ends through the single-session sign-out, which stores its `user_revoked_session` audit record with the reason. The user gets one "Session ended" notification for the whole action, with the reason, and none when nothing ended.
-- Member access: list it under `users::status` in `project-feature-guards:blocks-iam`, like ending a single session.
+- Member access: nothing to add. The permission is already listed under `users::status` in `project-feature-guards:blocks-iam`.
 
 ### Checks when roles, permissions and sign-in settings are saved
 
