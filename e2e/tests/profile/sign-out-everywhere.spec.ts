@@ -1,6 +1,6 @@
 import type { Page, Request } from "@playwright/test";
 import { test, expect } from "../../support/test-base";
-import { ensureAuthenticated, loginFresh, loginThroughOidc } from "../../support/login-helper";
+import { ensureAuthenticated, loginThroughOidc } from "../../support/login-helper";
 import { iamApi } from "../../support/iam-api";
 
 // blocks-iam#802 §10: "Sign out everywhere" on the own Sessions tab, and the admin endpoint
@@ -135,7 +135,8 @@ test.describe("sign out everywhere", () => {
       const noted: string[] = [];
 
       await test.step("[Positive] a second, empty context signs in; both current sessions differ", async () => {
-        await loginFresh(secondPage);
+        // Open /login directly: "/" passes through /app/profile on its way to /login, which the helper reads as signed in.
+        await loginThroughOidc(secondPage);
         const other = await currentSession(secondPage);
         noted.push(own.sessionId, other.sessionId);
         expect(other.sessionId).not.toBe(own.sessionId);
