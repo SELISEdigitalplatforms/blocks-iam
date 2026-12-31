@@ -80,10 +80,13 @@ namespace Authentication.DomainService.Authentication.LoginPolicies
                 return new LoginOptionsByPlace(unlimited, unlimited);
             }
 
-            var tenantPolicy = (await _resourceRepository.GetTenantConfigurationAsync())?.LoginPolicy;
+            // One read of the configuration serves the policy and the email code switch.
+            var configuration = await _resourceRepository.GetTenantConfigurationAsync();
+            var tenantPolicy = configuration?.LoginPolicy;
             return new LoginOptionsByPlace(
                 LoginPolicyRules.Options(tenantPolicy, LoginChannel.Embedded, client?.LoginPolicy, socialProviders),
-                LoginPolicyRules.Options(tenantPolicy, LoginChannel.Oidc, client?.LoginPolicy, socialProviders));
+                LoginPolicyRules.Options(tenantPolicy, LoginChannel.Oidc, client?.LoginPolicy, socialProviders),
+                LoginPolicyRules.EmailOtpSignInOffered(tenantPolicy, configuration?.IsEmailOtpSignInEnabled ?? false));
         }
 
         public async Task<LoginPolicyDecision> CheckChannelAsync(LoginChannel channel)

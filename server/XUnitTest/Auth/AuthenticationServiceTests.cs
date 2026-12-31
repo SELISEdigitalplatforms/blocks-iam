@@ -772,7 +772,23 @@ namespace XUnitTest.Auth
             JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value, WebJson).Should().Be(
                 "{\"allowedGrantTypes\":[\"authorization_code\",\"client_credentials\",\"refresh_token\",\"password\"]," +
                 "\"ssoInfo\":null," +
-                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false},\"oidc\":{\"password\":true,\"social\":false,\"emailFirst\":false}}}");
+                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false,\"emailOtp\":false},\"oidc\":{\"password\":true,\"social\":false,\"emailFirst\":false}}}");
+        }
+
+        [Fact]
+        public async Task EmailOtp_H15_EmbeddedEmailOtpOn_IsReportedAsSignInEmbeddedEmailOtp()
+        {
+            LoginPolicy.OptionsByPlace = new LoginOptionsByPlace(
+                Embedded: new LoginOptions(true, false, []),
+                Oidc: new LoginOptions(true, false, []),
+                EmbeddedEmailOtp: true);
+
+            var result = await Create().GetLoginOptionsAsync();
+
+            var json = JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value, WebJson);
+            json.Should().Contain("\"embedded\":{\"password\":true,\"social\":false,\"emailOtp\":true}");
+            // An internal grant label only: never offered as a grant type.
+            json.Should().NotContain("email_otp");
         }
 
         [Fact]
@@ -788,7 +804,7 @@ namespace XUnitTest.Auth
             JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value, WebJson).Should().Be(
                 "{\"allowedGrantTypes\":[\"authorization_code\",\"client_credentials\",\"refresh_token\"]," +
                 "\"ssoInfo\":null," +
-                "\"signIn\":{\"embedded\":{\"password\":false,\"social\":false},\"oidc\":{\"password\":false,\"social\":true,\"emailFirst\":false}}}");
+                "\"signIn\":{\"embedded\":{\"password\":false,\"social\":false,\"emailOtp\":false},\"oidc\":{\"password\":false,\"social\":true,\"emailFirst\":false}}}");
         }
 
         [Fact]
@@ -805,7 +821,7 @@ namespace XUnitTest.Auth
             var result = await service.GetLoginOptionsAsync(appClientId: "app-1");
 
             JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value, WebJson).Should().EndWith(
-                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false},\"oidc\":{\"password\":false,\"social\":true,\"emailFirst\":false}}}");
+                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false,\"emailOtp\":false},\"oidc\":{\"password\":false,\"social\":true,\"emailFirst\":false}}}");
             policy.Verify(p => p.GetOptionsByPlaceAsync(appClient), Times.Once);
             policy.Verify(p => p.GetOptionsAsync(It.IsAny<LoginChannel>(), It.IsAny<OidcClientRegistration?>()), Times.Never);
         }
@@ -1737,7 +1753,7 @@ namespace XUnitTest.Auth
             JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value, WebJson).Should().Be(
                 "{\"allowedGrantTypes\":[\"authorization_code\",\"client_credentials\",\"refresh_token\",\"password\"]," +
                 "\"ssoInfo\":null," +
-                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false},\"oidc\":{\"password\":true,\"social\":true,\"emailFirst\":true}}}");
+                "\"signIn\":{\"embedded\":{\"password\":true,\"social\":false,\"emailOtp\":false},\"oidc\":{\"password\":true,\"social\":true,\"emailFirst\":true}}}");
         }
     }
 }

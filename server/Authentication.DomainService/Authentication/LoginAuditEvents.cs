@@ -48,6 +48,18 @@ namespace Authentication.DomainService.Authentication
 
         #endregion
 
+        #region Email OTP
+
+        public const string EmailOtpStarted = "email_otp_started";
+        public const string EmailOtpResent = "email_otp_resent";
+        public const string EmailOtpVerified = "email_otp_verified";
+        public const string EmailOtpWrongCode = "email_otp_wrong_code";
+        public const string EmailOtpBrowserMismatch = "email_otp_browser_mismatch";
+        public const string EmailOtpLimited = "email_otp_limited";
+        public const string EmailOtpSignUpCompleted = "email_otp_sign_up_completed";
+
+        #endregion
+
         #region Impersonation
 
         public const string ImpersonationStarted = "impersonation_started";

@@ -2,6 +2,7 @@ using Blocks.Genesis;
 using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Services;
+using Iam.DomainService.Users.RequestModel;
 using Iam.DomainService.Users.ResponseModel;
 
 namespace Iam.DomainService.Accounts
@@ -13,6 +14,12 @@ namespace Iam.DomainService.Accounts
 
         /// <summary>Saves the tenant's sign-in policy. Refuses a policy that would let nobody sign in.</summary>
         Task<BaseResponse> SaveAsync(TenantLoginPolicy request);
+
+        /// <summary>
+        /// As <see cref="SaveAsync(TenantLoginPolicy)"/>, plus the email code sign-in switch when it is sent (null keeps
+        /// the stored value). The switch does not count towards "one method must stay on".
+        /// </summary>
+        Task<BaseResponse> SaveAsync(SaveLoginPolicyRequest request);
     }
 
     public sealed class LoginPolicySettingsService : ILoginPolicySettingsService
@@ -34,11 +41,19 @@ namespace Iam.DomainService.Accounts
             return new GetLoginPolicyResponse
             {
                 IsSuccess = true,
-                LoginPolicy = configuration?.LoginPolicy ?? new TenantLoginPolicy()
+                LoginPolicy = LoginPolicyModel.From(configuration?.LoginPolicy, configuration?.IsEmailOtpSignInEnabled ?? false)
             };
         }
 
-        public async Task<BaseResponse> SaveAsync(TenantLoginPolicy request)
+        public Task<BaseResponse> SaveAsync(TenantLoginPolicy request) => SaveAsync(request, emailOtpSignIn: null);
+
+        public Task<BaseResponse> SaveAsync(SaveLoginPolicyRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            return SaveAsync(request.ToTenantLoginPolicy(), request.AllowEmailOtp);
+        }
+
+        private async Task<BaseResponse> SaveAsync(TenantLoginPolicy request, bool? emailOtpSignIn)
         {
             // Tenant-wide, like the signup settings next to it, so it belongs to the system user.
             if (!await _accessGrant.AuthorizeSystemOnlyIfWiredAsync("login-policy"))
@@ -66,7 +81,15 @@ namespace Iam.DomainService.Accounts
                 AllowSocial = request.AllowSocial
             };
 
-            await _repository.SaveLoginPolicyAsync(policy, BlocksContext.GetContext()?.UserId);
+            var updatedBy = BlocksContext.GetContext()?.UserId;
+            if (emailOtpSignIn.HasValue)
+            {
+                await _repository.SaveLoginPolicyAsync(policy, emailOtpSignIn.Value, updatedBy);
+            }
+            else
+            {
+                await _repository.SaveLoginPolicyAsync(policy, updatedBy);
+            }
             return new BaseResponse { IsSuccess = true };
         }
     }

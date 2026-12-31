@@ -47,6 +47,30 @@
             Issues access and refresh tokens on success
             </summary>
         </member>
+        <member name="M:Api.Controllers.AuthenticationController.StartEmailOtp(Authentication.DomainService.EmailOtp.StartEmailOtpRequest,Authentication.DomainService.EmailOtp.IEmailOtpFlowService)">
+            <summary>
+            Email code (OTP) sign-up and sign-in, step 1: mails a 6-digit code when verifying could succeed and binds the
+            challenge to this browser with an HttpOnly cookie. The answer is the same for every email: 200 with
+            challengeId, expiresInSeconds (300) and resendAfterSeconds (60). Off until the project turns on
+            isEmailOtpSignUpEnabled (iam/signup-settings) or allowEmailOtp (iam/login-policy).
+            Errors: 400 invalid_request or captcha, 403 login_method_not_allowed, 429 otp_rate_limited (Retry-After),
+            503 otp_unavailable.
+            </summary>
+        </member>
+        <member name="M:Api.Controllers.AuthenticationController.ResendEmailOtp(Authentication.DomainService.EmailOtp.ResendEmailOtpRequest,Authentication.DomainService.EmailOtp.IEmailOtpFlowService)">
+            <summary>
+            Email code step 1 again: a new code under the same challenge id, 60 s after the last send, from the browser
+            that started it. The expiry and the wrong-code count do not reset. Errors as start, plus
+            400 otp_challenge_invalid, 403 otp_browser_mismatch and 429 otp_resend_too_soon (Retry-After).
+            </summary>
+        </member>
+        <member name="M:Api.Controllers.AuthenticationController.VerifyEmailOtp(Authentication.DomainService.EmailOtp.VerifyEmailOtpRequest,Authentication.DomainService.EmailOtp.IEmailOtpFlowService)">
+            <summary>
+            Email code step 2: { challengeId, code } from the browser that started it, or { mfaId, mfaCode, mfaType } to
+            finish a second factor. Success and MFA-required answers are those of POST auth/login. A new email is signed
+            up only here, after the code is proven.
+            </summary>
+        </member>
         <member name="M:Api.Controllers.AuthenticationController.InitiateAccountRecovery(Iam.DomainService.Accounts.RecoveryUserRequest)">
             <summary>
             Initiate account recovery (password reset flow).
@@ -181,7 +205,7 @@
             claims only (sub, profile and email claims); Blocks-specific data stays on GET auth/me.
             </summary>
         </member>
-        <member name="M:Api.Controllers.AuthenticationController.CreateIdentityProvider(Authentication.DomainService.Shared.RequestModel.SaveIdentityProviderRequest)">
+        <member name="M:Api.Controllers.AuthenticationController.CreateIdentityProvider(Authentication.DomainService.Shared.RequestModel.SaveIdentityProviderRequest,Iam.DomainService.Billing.IIamBillingGuard)">
             <summary>
             Create identity provider configuration
             Registers new OAuth 2.0 / OIDC provider for tenant
@@ -490,7 +514,7 @@
             <summary>Body of <see cref="M:Api.Controllers.IdpController.PasswordCheck(Api.Controllers.PasswordCheckRequest)"/>.</summary>
         </member>
         <member name="T:Api.Controllers.LoginPolicyController">
-            <summary>The tenant's sign-in policy: where (embedded, OIDC) and how (password, social) users may sign in.</summary>
+            <summary>The tenant's sign-in policy: where (embedded, OIDC) and how (password, social, email code) users may sign in.</summary>
         </member>
         <member name="T:Api.Controllers.OidcClientsController">
             <summary>

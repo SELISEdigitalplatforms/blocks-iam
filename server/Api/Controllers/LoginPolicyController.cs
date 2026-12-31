@@ -1,13 +1,13 @@
 using Blocks.Genesis;
-using Blocks.Genesis.Entities.Iam;
 using Iam.DomainService.AccessGrant;
 using Iam.DomainService.Accounts;
+using Iam.DomainService.Users.RequestModel;
 using Iam.DomainService.Users.ResponseModel;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Api.Controllers
 {
-    /// <summary>The tenant's sign-in policy: where (embedded, OIDC) and how (password, social) users may sign in.</summary>
+    /// <summary>The tenant's sign-in policy: where (embedded, OIDC) and how (password, social, email code) users may sign in.</summary>
     [ApiController]
     [Route("iam/login-policy")]
     public class LoginPolicyController : ControllerBase
@@ -25,7 +25,7 @@ namespace Api.Controllers
 
         [HttpPost]
         [ProtectedEndPoint("blocks-iam::iam::mutate-tenant-configs")]
-        public async Task<IActionResult> Save([FromBody] TenantLoginPolicy request)
+        public async Task<IActionResult> Save([FromBody] SaveLoginPolicyRequest request)
         {
             var result = await _loginPolicySettings.SaveAsync(request);
             if (result.IsSuccess)

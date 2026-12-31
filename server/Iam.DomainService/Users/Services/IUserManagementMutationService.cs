@@ -35,6 +35,13 @@ namespace Iam.DomainService.Users
         /// user was saved. <paramref name="method"/> is one of <c>IamActionNames.SignupMethods</c>. Never throws.
         /// </summary>
         Task PublishUserSignedUpAsync(User user, string method);
+
+        /// <summary>
+        /// For a self-signup that wrote the user directly (email code sign-up): the user-created action, with the
+        /// roles and permissions of the user's organization, then <see cref="PublishUserSignedUpAsync"/>. Call once,
+        /// only after the new user was saved.
+        /// </summary>
+        Task PublishSelfSignupCreatedAsync(User user, string method);
         Task<BaseMutationResponse> UpdateUserAsync(UpdateUserRequest command);
 
         Task<BaseMutationResponse> UpdateMyAccountAsync(UpdateMyAccountRequest command);

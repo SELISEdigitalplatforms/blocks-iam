@@ -26,8 +26,12 @@ namespace Authentication.DomainService.Authentication.LoginPolicies
     /// <summary>What a login page may offer: the password form, social buttons, and which providers.</summary>
     public sealed record LoginOptions(bool Password, bool Social, IReadOnlyList<IdentityProvider> Providers);
 
-    /// <summary>What a login page may offer in each place, for one tenant and (optionally) one OIDC client.</summary>
-    public sealed record LoginOptionsByPlace(LoginOptions Embedded, LoginOptions Oidc)
+    /// <summary>
+    /// What a login page may offer in each place, for one tenant and (optionally) one OIDC client.
+    /// <see cref="EmbeddedEmailOtp"/>: the app's own form may offer email code sign-in (see
+    /// <see cref="LoginPolicyRules.EmailOtpSignInOffered"/>).
+    /// </summary>
+    public sealed record LoginOptionsByPlace(LoginOptions Embedded, LoginOptions Oidc, bool EmbeddedEmailOtp = false)
     {
         public LoginOptions For(LoginChannel channel) => channel == LoginChannel.Oidc ? Oidc : Embedded;
     }
@@ -113,6 +117,13 @@ namespace Authentication.DomainService.Authentication.LoginPolicies
 
             return client.SelectedProviderIds.Contains(provider.ItemId, StringComparer.Ordinal);
         }
+
+        /// <summary>
+        /// Whether an app's own form may offer email code sign-in: embedded login and the project's email code sign-in
+        /// switch are both on. The root tenant never offers it; its caller checks that.
+        /// </summary>
+        public static bool EmailOtpSignInOffered(TenantLoginPolicy? tenant, bool isEmailOtpSignInEnabled) =>
+            isEmailOtpSignInEnabled && CheckChannel(tenant, LoginChannel.Embedded).IsAllowed;
 
         public static LoginOptions Options(
             TenantLoginPolicy? tenant,

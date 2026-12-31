@@ -1,4 +1,5 @@
 using Authentication.DomainService.Authentication;
+using Authentication.DomainService.EmailOtp;
 using Authentication.DomainService.Utilities;
 using Authentication.DomainService.Authentication.RequestModel;
 using Authentication.DomainService.Entities;
@@ -128,6 +129,54 @@ public class AuthenticationController : ControllerBase // NOSONAR S6960 — alre
     {
         var result = await _authenticationFlowService.ExecuteEmbeddedLoginAsync(request, Request);
         return await _authenticationService.BuildFlowResultAsync(result, HttpContext);
+    }
+
+    /// <summary>
+    /// Email code (OTP) sign-up and sign-in, step 1: mails a 6-digit code when verifying could succeed and binds the
+    /// challenge to this browser with an HttpOnly cookie. The answer is the same for every email: 200 with
+    /// challengeId, expiresInSeconds (300) and resendAfterSeconds (60). Off until the project turns on
+    /// isEmailOtpSignUpEnabled (iam/signup-settings) or allowEmailOtp (iam/login-policy).
+    /// Errors: 400 invalid_request or captcha, 403 login_method_not_allowed, 429 otp_rate_limited (Retry-After),
+    /// 503 otp_unavailable.
+    /// </summary>
+    [HttpPost("otp/start")]
+    [AllowAnonymous]
+    public Task<IActionResult> StartEmailOtp(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] StartEmailOtpRequest? request,
+        [FromServices] IEmailOtpFlowService emailOtp)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return emailOtp.StartAsync(request, HttpContext);
+    }
+
+    /// <summary>
+    /// Email code step 1 again: a new code under the same challenge id, 60 s after the last send, from the browser
+    /// that started it. The expiry and the wrong-code count do not reset. Errors as start, plus
+    /// 400 otp_challenge_invalid, 403 otp_browser_mismatch and 429 otp_resend_too_soon (Retry-After).
+    /// </summary>
+    [HttpPost("otp/resend")]
+    [AllowAnonymous]
+    public Task<IActionResult> ResendEmailOtp(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ResendEmailOtpRequest? request,
+        [FromServices] IEmailOtpFlowService emailOtp)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return emailOtp.ResendAsync(request, HttpContext);
+    }
+
+    /// <summary>
+    /// Email code step 2: { challengeId, code } from the browser that started it, or { mfaId, mfaCode, mfaType } to
+    /// finish a second factor. Success and MFA-required answers are those of POST auth/login. A new email is signed
+    /// up only here, after the code is proven.
+    /// </summary>
+    [HttpPost("otp/verify")]
+    [AllowAnonymous]
+    public Task<IActionResult> VerifyEmailOtp(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] VerifyEmailOtpRequest? request,
+        [FromServices] IEmailOtpFlowService emailOtp)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return emailOtp.VerifyAsync(request, HttpContext);
     }
 
     /// <summary>

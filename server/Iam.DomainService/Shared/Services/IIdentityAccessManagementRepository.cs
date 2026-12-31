@@ -58,6 +58,9 @@ namespace Iam.DomainService.Services
         Task<UserKeyMap?> GetUserKeyMapByKeyAsync(string key);
         Task SaveSignUpSettingAsync(TenantConfiguration tenantConfiguration);
         Task SaveLoginPolicyAsync(TenantLoginPolicy loginPolicy, string? updatedBy);
+
+        /// <summary>As <see cref="SaveLoginPolicyAsync(TenantLoginPolicy, string?)"/>, with the email code sign-in switch in the same write.</summary>
+        Task SaveLoginPolicyAsync(TenantLoginPolicy loginPolicy, bool isEmailOtpSignInEnabled, string? updatedBy);
         Task<IamTenantConfiguration> GetTenantConfigurationAsync();
         /// <summary>Removes a role slug from the tenant's signup default roles.</summary>
         Task<bool> PullSignUpDefaultRoleAsync(string slug);

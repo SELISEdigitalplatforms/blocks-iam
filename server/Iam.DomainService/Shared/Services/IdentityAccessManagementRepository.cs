@@ -266,14 +266,21 @@ namespace Iam.DomainService.Services
 
         public async Task SaveSignUpSettingAsync(TenantConfiguration tenantConfiguration)
         {
-            await _tenantConfigurationStore.UpdateAsync(
-                Builders<TenantConfiguration>.Update
-                    .Set(t => t.IsEmailPasswordSignUpEnabled, tenantConfiguration.IsEmailPasswordSignUpEnabled)
-                    .Set(t => t.IsSSoSignUpEnabled, tenantConfiguration.IsSSoSignUpEnabled)
-                    .Set(t => t.DefaultRolesForNewUserOnSignUp, tenantConfiguration.DefaultRolesForNewUserOnSignUp)
-                    .Set(t => t.DefaultPermissionsForNewUserOnSignUp, tenantConfiguration.DefaultPermissionsForNewUserOnSignUp)
-                    .Set(t => t.LastUpdatedBy, tenantConfiguration.LastUpdatedBy)
-                    .Set(t => t.LastUpdatedDate, tenantConfiguration.LastUpdatedDate));
+            var update = Builders<TenantConfiguration>.Update
+                .Set(t => t.IsEmailPasswordSignUpEnabled, tenantConfiguration.IsEmailPasswordSignUpEnabled)
+                .Set(t => t.IsSSoSignUpEnabled, tenantConfiguration.IsSSoSignUpEnabled)
+                .Set(t => t.DefaultRolesForNewUserOnSignUp, tenantConfiguration.DefaultRolesForNewUserOnSignUp)
+                .Set(t => t.DefaultPermissionsForNewUserOnSignUp, tenantConfiguration.DefaultPermissionsForNewUserOnSignUp)
+                .Set(t => t.LastUpdatedBy, tenantConfiguration.LastUpdatedBy)
+                .Set(t => t.LastUpdatedDate, tenantConfiguration.LastUpdatedDate);
+
+            // The IAM-only switch rides along when the caller read the IAM shape (AccountService always does).
+            if (tenantConfiguration is IamTenantConfiguration iamConfiguration)
+            {
+                update = update.Set(nameof(IamTenantConfiguration.IsEmailOtpSignUpEnabled), iamConfiguration.IsEmailOtpSignUpEnabled);
+            }
+
+            await _tenantConfigurationStore.UpdateAsync(update);
         }
 
         public async Task SaveLoginPolicyAsync(TenantLoginPolicy loginPolicy, string? updatedBy)
@@ -281,6 +288,16 @@ namespace Iam.DomainService.Services
             await _tenantConfigurationStore.UpdateAsync(
                 Builders<TenantConfiguration>.Update
                     .Set(t => t.LoginPolicy, loginPolicy)
+                    .Set(t => t.LastUpdatedBy, updatedBy)
+                    .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
+        }
+
+        public async Task SaveLoginPolicyAsync(TenantLoginPolicy loginPolicy, bool isEmailOtpSignInEnabled, string? updatedBy)
+        {
+            await _tenantConfigurationStore.UpdateAsync(
+                Builders<IamTenantConfiguration>.Update
+                    .Set(t => t.LoginPolicy, loginPolicy)
+                    .Set(t => t.IsEmailOtpSignInEnabled, isEmailOtpSignInEnabled)
                     .Set(t => t.LastUpdatedBy, updatedBy)
                     .Set(t => t.LastUpdatedDate, DateTime.UtcNow));
         }

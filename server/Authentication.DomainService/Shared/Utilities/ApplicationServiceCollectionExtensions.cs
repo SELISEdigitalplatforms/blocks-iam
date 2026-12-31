@@ -1,6 +1,7 @@
 ﻿using Blocks.Genesis.Notifications;
 using Blocks.Genesis.DataAccess;
 using Authentication.DomainService.Authentication;
+using Authentication.DomainService.EmailOtp;
 using Authentication.DomainService.OAuth;
 using Authentication.DomainService.OAuth.Services;
 using Authentication.DomainService.OAuth.SocialServices;
@@ -99,6 +100,17 @@ namespace Authentication.DomainService.Utilities
             serviceCollection.AddSingleton<ISsoSignupConfirmationService, SsoSignupConfirmationService>();
             serviceCollection.AddSingleton<ISsoAccountLinkService, SsoAccountLinkService>();
             serviceCollection.AddSingleton<IAccountVerificationCodeSender, AccountVerificationCodeSender>();
+            // Email code (OTP) sign-up and sign-in: POST auth/otp/start, resend and verify.
+            serviceCollection.AddSingleton<IEmailOtpAccountService, EmailOtpAccountService>();
+            serviceCollection.AddSingleton<IEmailOtpChallengeStore, EmailOtpChallengeStore>();
+            serviceCollection.AddSingleton<IEmailOtpLimiter, EmailOtpLimiter>();
+            serviceCollection.AddSingleton<IEmailOtpMailer, EmailOtpMailer>();
+            serviceCollection.AddSingleton<IEmailOtpPolicy, EmailOtpPolicy>();
+            serviceCollection.AddSingleton<IEmailOtpAudit, EmailOtpAudit>();
+            serviceCollection.AddSingleton<IEmailOtpTokenIssuer, EmailOtpTokenIssuer>();
+            serviceCollection.AddSingleton<IEmailOtpSignIn, EmailOtpSignIn>();
+            serviceCollection.AddSingleton<EmailOtpInfrastructure>();
+            serviceCollection.AddSingleton<IEmailOtpFlowService, EmailOtpFlowService>();
             serviceCollection.AddSingleton<IExternalIdentityLinkRepository, ExternalIdentityLinkRepository>();
             serviceCollection.AddSingleton<IMicrosoftOpenIdMetadataProvider, MicrosoftOpenIdMetadataProvider>();
             serviceCollection.AddSingleton<IMicrosoftIdTokenValidator, MicrosoftIdTokenValidator>();

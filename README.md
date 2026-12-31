@@ -185,6 +185,19 @@ A project can send people with a given email domain to a social sign-in (for exa
   - The page and each field are optional. A field that is sent must not be blank (400 `errors["Pages.EmailFirst.<Field>"]`).
 - **Logging.** IAM's own log lines never hold a typed email or hint in full. The local part is masked (`***@example.com`).
 
+### Email code (OTP) sign-up and sign-in
+
+For apps with their own login form. Both switches are off until a project admin turns them on, and the root tenant never offers it.
+
+- **Settings** (permission `blocks-iam::iam::mutate-tenant-configs`, system user): `isEmailOtpSignUpEnabled` on `POST/GET /api/iam/signup-settings` (and `/admin`), `allowEmailOtp` on `POST/GET /api/iam/login-policy`. An omitted or `null` value keeps the stored one. `isSignUpEnable` keeps meaning password or SSO sign-up. Email codes never count as the method that must stay on.
+- **`GET /api/auth/login-options`** adds `signIn.embedded.emailOtp`: `true` only when embedded login and email code sign-in are both on.
+- **`POST /api/auth/otp/start`** `{ "email", "captchaCode"? }` answers every email alike: `200 { isSuccess, challengeId, expiresInSeconds: 300, resendAfterSeconds: 60 }` plus the HttpOnly cookie `blocks-email-otp-{tenantId}` (Secure, `SameSite=Lax`, `Path=/`). A 6-digit code is mailed only when verifying could succeed.
+- **`POST /api/auth/otp/resend`** `{ "challengeId" }`: a new code under the same id, 60 s after the last send; the expiry and the wrong-code count stay.
+- **`POST /api/auth/otp/verify`** `{ "challengeId", "code" }`, or `{ "mfaId", "mfaCode", "mfaType" }` to finish a second factor. Answers exactly as `POST /api/auth/login`. A new email is signed up only here, once the code is proven.
+- **Browser binding.** The code works only with the cookie of the browser that asked for it. The app and IAM must be same-site; a cross-site app proxies these calls through its own backend and forwards the cookie both ways.
+- **Limits.** 5 wrong codes per challenge, 5 sends per email and 50 per IP per hour (`EmailOtp:MaxSendsPerIpPerHour`), with `Retry-After` on `429`. Before turning it on, set `ForwardedHeaders:KnownNetworks` in that environment, or all users share the proxy's IP limit.
+- **Redis.** Challenges live under `iam:{tenantId}:email-otp:challenge:{id}` for at most 300 s, with only the code's HMAC and the cookie secret's SHA-256. Without Redis the endpoints answer `503 otp_unavailable`.
+
 ## Role assignment
 
 After the endpoint permission check, organization callers may assign live roles they already
