@@ -147,7 +147,7 @@ namespace Api.Controllers
         /// <response code="403"><c>Access_Grant_Not_Allowed</c>: not an environment session, or the caller may not manage the user.</response>
         /// <response code="404"><c>user_not_found</c>.</response>
         [HttpPost("users/{userId}/sessions/revoke")]
-        [ProtectedEndPoint("blocks-iam::iam::revoke-user-sessions")]
+        [ProtectedEndPoint("blocks-iam::iam::mutate-security-audit")]
         public async Task<IActionResult> RevokeUserSessions(
             [FromRoute] string userId,
             [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RevokeUserSessionsRequest? req)

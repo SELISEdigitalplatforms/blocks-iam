@@ -55,8 +55,8 @@ public sealed class MemberAccessAdoptionTests : IAsyncDisposable
             ["blocks-iam::iam::create-users"] = ["users::create"],
             ["blocks-iam::iam::roles"] = ["roles::view", "users::view", "secrets::view"],
             ["blocks-iam::auth::change-password"] = ["open"],
-            // #802 rollout step 3: ending all sessions of a user, like ending a single one.
-            ["blocks-iam::iam::revoke-user-sessions"] = ["users::status"],
+            // Ending one session of a user and ending all of them (#802) share this permission.
+            ["blocks-iam::iam::mutate-security-audit"] = ["users::status"],
             ["GET /api/iam/me"] = ["open"],
             ["POST /api/iam/me"] = ["open"],
             ["POST /api/auth/logout"] = ["open"],

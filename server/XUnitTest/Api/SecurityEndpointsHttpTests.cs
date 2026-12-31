@@ -345,14 +345,14 @@ public sealed class SecurityEndpointsHttpTests : IAsyncDisposable
     }
 
     [Fact]
-    public void C2_RevokeAll_ChecksItsOwnPermission_AndIsNotOpenToARootToken()
+    public void C2_RevokeAll_ChecksTheSingleSessionPermission_AndIsNotOpenToARootToken()
     {
         var action = typeof(SecurityController).GetMethod(nameof(SecurityController.RevokeUserSessions))!;
 
         action.GetCustomAttributes().OfType<ProtectedEndPointAttribute>().Should().ContainSingle()
-            .Which.ResourceName.Should().Be("blocks-iam::iam::revoke-user-sessions", "not mutate-security-audit, which only ends single sessions");
+            .Which.ResourceName.Should().Be("blocks-iam::iam::mutate-security-audit", "ending all sessions needs no permission beyond ending one");
         action.GetCustomAttribute<RootConsoleApiAttribute>().Should().BeNull();
-        Iam.DomainService.Users.UserPermissions.All.Should().NotContain("blocks-iam::iam::revoke-user-sessions",
+        Iam.DomainService.Users.UserPermissions.All.Should().NotContain("blocks-iam::iam::mutate-security-audit",
             "that list decides who counts as a user manager");
     }
 
