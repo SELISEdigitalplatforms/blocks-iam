@@ -344,6 +344,15 @@ public sealed class EmailOtpChallengeStoreRedisTests : IDisposable
     }
 
     [Fact]
+    public void AScriptThatReturnedNothing_ReadsAsUnavailable()
+    {
+        var act = () => EmailOtpChallengeStore.AsArray(RedisResult.Create((RedisResult[])null!));
+
+        act.Should().Throw<EmailOtpUnavailableException>();
+        EmailOtpChallengeStore.AsArray(RedisResult.Create([RedisResult.Create(1)])).Should().ContainSingle();
+    }
+
+    [Fact]
     public void Key_WithoutTenant_Throws()
     {
         var act = () => EmailOtpChallengeStore.Key(" ", "c1");

@@ -86,8 +86,8 @@ return 0";
         private Task<EmailOtpLimitResult> HitAsync(string key, int limit) =>
             EmailOtpChallengeStore.GuardAsync(async () =>
             {
-                var result = (RedisResult[])(await Database().ScriptEvaluateAsync(
-                    HitScript, [key], [EmailOtpLimits.LimitWindowSeconds]))!;
+                var result = EmailOtpChallengeStore.AsArray(await Database().ScriptEvaluateAsync(
+                    HitScript, [key], [EmailOtpLimits.LimitWindowSeconds]));
                 var count = (long)result[0];
                 var secondsLeft = Math.Max(1, (int)result[1]);
                 return new EmailOtpLimitResult(count <= limit, secondsLeft);

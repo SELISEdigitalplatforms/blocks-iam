@@ -190,10 +190,10 @@ return {0, 0}";
         public Task<EmailOtpCheckResult> CheckCodeAsync(string tenantId, string challengeId, string secretHash, string codeHmac, int maxWrongCodes) =>
             GuardAsync(async () =>
             {
-                var result = (RedisResult[])(await Database().ScriptEvaluateAsync(
+                var result = AsArray(await Database().ScriptEvaluateAsync(
                     CheckScript,
                     [Key(tenantId, challengeId)],
-                    [secretHash, codeHmac, maxWrongCodes]))!;
+                    [secretHash, codeHmac, maxWrongCodes]));
                 var status = (int)result[0];
                 var wrong = (int)result[2];
                 return status switch
@@ -209,10 +209,10 @@ return {0, 0}";
         public Task<EmailOtpResendResult> ResendAsync(string tenantId, string challengeId, string secretHash, string codeHmac, long nowUnix, int cooldownSeconds) =>
             GuardAsync(async () =>
             {
-                var result = (RedisResult[])(await Database().ScriptEvaluateAsync(
+                var result = AsArray(await Database().ScriptEvaluateAsync(
                     ResendScript,
                     [Key(tenantId, challengeId)],
-                    [secretHash, codeHmac, nowUnix, cooldownSeconds]))!;
+                    [secretHash, codeHmac, nowUnix, cooldownSeconds]));
                 return (int)result[0] switch
                 {
                     0 => new EmailOtpResendResult(EmailOtpResendStatus.Resent),
@@ -226,6 +226,10 @@ return {0, 0}";
             GuardAsync(() => Database().KeyDeleteAsync(Key(tenantId, challengeId)));
 
         private IDatabase Database() => _cacheClient.CacheDatabase();
+
+        /// <summary>The array a script returned; a script that returned nothing reads as Redis not answering.</summary>
+        public static RedisResult[] AsArray(RedisResult raw) =>
+            (RedisResult[]?)raw ?? throw new EmailOtpUnavailableException("Redis returned no result.");
 
         internal static async Task<T> GuardAsync<T>(Func<Task<T>> action)
         {
