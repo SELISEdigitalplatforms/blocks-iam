@@ -60,7 +60,7 @@ type LoginOptions = {
   allowedGrantTypes?: string[];
   ssoInfo?: unknown;
   signIn?: {
-    embedded?: { password?: boolean; social?: boolean };
+    embedded?: { password?: boolean; social?: boolean; emailOtp?: boolean };
     oidc?: { password?: boolean; social?: boolean; emailFirst?: boolean };
   };
 };
@@ -203,7 +203,9 @@ test.describe("Email-domain SSO routing API, anonymous and write-free (blocks-ia
       expect(res.status).toBe(200);
       expect(Object.keys(res.json)).toEqual(["allowedGrantTypes", "ssoInfo", "signIn"]);
       expect(Array.isArray(res.json.allowedGrantTypes)).toBe(true);
-      expect(Object.keys(res.json.signIn?.embedded ?? {})).toEqual(["password", "social"]);
+      // blocks-iam#822 §6 / H15: login-options adds signIn.embedded.emailOtp, never true on the root tenant (C11).
+      expect(Object.keys(res.json.signIn?.embedded ?? {})).toEqual(["password", "social", "emailOtp"]);
+      expect(res.json.signIn?.embedded?.emailOtp).toBe(false);
       expect(Object.keys(res.json.signIn?.oidc ?? {})).toEqual([
         "password",
         "social",
